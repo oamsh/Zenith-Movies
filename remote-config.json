@@ -1,11 +1,11 @@
 {
   "schemaVersion": 1,
-  "configVersion": 2,
+  "configVersion": 3,
   "minAppVersionCode": 1,
   "theme": {
-  "accentColorHex": "#2962FF",
-  "secondaryAccentHex": "#448AFF"
-},
+    "accentColorHex": "#E50914",
+    "secondaryAccentHex": "#FF4B5C"
+  },
   "sectionOrder": [
     "hero",
     "trending",
