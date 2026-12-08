@@ -1,0 +1,29 @@
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp"
+    android:height="24dp"
+    android:viewportWidth="24"
+    android:viewportHeight="24">
+    <!-- Duotone Fill Circle (25% opacity) -->
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:fillAlpha="0.25"
+        android:pathData="M12,12m-9,0a9,9 0 1,1 18,0a9,9 0 1,1 -18,0"/>
+    <!-- Outer Circle Stroke -->
+    <path
+        android:strokeColor="#FFFFFFFF"
+        android:strokeWidth="1.8"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round"
+        android:pathData="M12,12m-9,0a9,9 0 1,1 18,0a9,9 0 1,1 -18,0"/>
+    <!-- Dot -->
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:pathData="M12,8m-1,0a1,1 0 1,1 2,0a1,1 0 1,1 -2,0"/>
+    <!-- Stem -->
+    <path
+        android:strokeColor="#FFFFFFFF"
+        android:strokeWidth="1.8"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round"
+        android:pathData="M12,11.5v5"/>
+</vector>

@@ -1,0 +1,36 @@
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp"
+    android:height="24dp"
+    android:viewportWidth="24"
+    android:viewportHeight="24">
+    <!-- Duotone Fill Layer (25% opacity) -->
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:fillAlpha="0.25"
+        android:pathData="M3.5,8.5h17v10a2,2 0,0 1,-2,2H5.5a2,2 0,0 1,-2,-2z"/>
+    <!-- Clapperboard Outline -->
+    <path
+        android:strokeColor="#FFFFFFFF"
+        android:strokeWidth="1.8"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round"
+        android:pathData="M3.5,5.5a2,2 0,0 1,2,-2h13a2,2 0,0 1,2,2v13a2,2 0,0 1,-2,2H5.5a2,2 0,0 1,-2,-2z"/>
+    <!-- Clapper Divider -->
+    <path
+        android:strokeColor="#FFFFFFFF"
+        android:strokeWidth="1.8"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round"
+        android:pathData="M3.5,8.5h17"/>
+    <!-- Clapper Slashes -->
+    <path
+        android:strokeColor="#FFFFFFFF"
+        android:strokeWidth="1.8"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round"
+        android:pathData="M8,3.5l2.5,5 M13.5,3.5l2.5,5"/>
+    <!-- Center Play Icon -->
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:pathData="M10.5,12l4.5,2.5l-4.5,2.5z"/>
+</vector>

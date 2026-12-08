@@ -1,0 +1,1423 @@
+package com.oam.zenithmovies.ui.screens.home
+
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.offset
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.pager.HorizontalPager
+import androidx.compose.foundation.pager.rememberPagerState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Info
+import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.Schedule
+import androidx.compose.material.icons.filled.Search
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import compose.icons.TablerIcons
+import compose.icons.tablericons.ChevronRight
+import compose.icons.tablericons.InfoCircle
+import compose.icons.tablericons.PlayerPlay
+import compose.icons.tablericons.Refresh
+import compose.icons.tablericons.Search
+import compose.icons.tablericons.X
+import androidx.compose.material3.pulltorefresh.PullToRefreshBox
+import androidx.compose.material3.pulltorefresh.rememberPullToRefreshState
+import com.oam.zenithmovies.core.haptics.ZenithHaptics
+import com.oam.zenithmovies.ui.screens.main.floatingBottomBarClearance
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
+import androidx.compose.ui.input.nestedscroll.NestedScrollSource
+import androidx.compose.ui.input.nestedscroll.nestedScroll
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.lifecycle.viewmodel.compose.viewModel
+import coil.compose.AsyncImage
+import com.kyant.backdrop.backdrops.layerBackdrop
+import com.kyant.backdrop.backdrops.rememberLayerBackdrop
+import com.oam.zenithmovies.data.api.HeroBannerItem
+import com.oam.zenithmovies.data.api.HomeMediaItem
+import com.oam.zenithmovies.data.remoteconfig.RemoteConfigManager
+import com.oam.zenithmovies.data.remoteconfig.RemotePromoBanner
+import com.oam.zenithmovies.data.remoteconfig.RemoteUiConfig
+import com.oam.zenithmovies.data.repository.WatchProgressItem
+import com.oam.zenithmovies.data.repository.WatchProgressRepository
+import com.oam.zenithmovies.ui.common.HomeMediaPosterCard
+import com.oam.zenithmovies.ui.common.HomeScreenSkeleton
+import com.oam.zenithmovies.ui.common.LiquidGlassCircleBadge
+import com.oam.zenithmovies.ui.common.LiquidGlassDarkCanvas
+import com.oam.zenithmovies.ui.common.LiquidGlassIconButton
+import com.oam.zenithmovies.ui.common.LiquidGlassPillButton
+import com.oam.zenithmovies.ui.common.liquidGlassSurface
+import com.oam.zenithmovies.ui.screens.player.PlayerActivity
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalFoundationApi::class)
+@Composable
+fun HomeScreen(
+    viewModel: HomeViewModel = viewModel(),
+    onOpenCategory: (title: String, items: List<HomeMediaItem>) -> Unit = { _, _ -> },
+    onMovieClick: (movieId: Int) -> Unit = {},
+    onTvClick: (tvId: Int) -> Unit = {}
+) {
+    val featuredItems by viewModel.featuredItems.collectAsState()
+    val trendingNow by viewModel.trendingNow.collectAsState()
+    val popularItems by viewModel.popularItems.collectAsState()
+    val genreItems by viewModel.genreItems.collectAsState()
+    val isLoading by viewModel.isLoading.collectAsState()
+    val isRefreshing by viewModel.isRefreshing.collectAsState()
+
+    val searchQuery by viewModel.searchQuery.collectAsState()
+    val movieSearchResults by viewModel.movieSearchResults.collectAsState()
+    val tvSearchResults by viewModel.tvSearchResults.collectAsState()
+    val isSearching by viewModel.isSearching.collectAsState()
+
+    val lazyListState = rememberLazyListState()
+    var isSearchBarVisible by remember { mutableStateOf(true) }
+
+    val context = LocalContext.current
+    val remoteConfigManager = remember(context) { RemoteConfigManager.getInstance(context) }
+    val remoteConfig by remoteConfigManager.config.collectAsState()
+    val accentColor = remember(remoteConfig.accentColorHex) { remoteConfig.resolvedAccentColor() }
+    val heroPlayLabel = remember(remoteConfig.uiLabels) {
+        remoteConfig.uiLabels["hero_play"]?.takeIf { it.isNotBlank() }
+            ?: remoteConfig.uiLabels["hero_watch_now"]?.takeIf { it.isNotBlank() && it != "Watch Now" }
+            ?: "Play"
+    }
+    val watchProgressRepo = remember { WatchProgressRepository.getInstance(context) }
+    val continueWatchingList by watchProgressRepo.continueWatchingList.collectAsState()
+    var resumeTargetItem by remember { mutableStateOf<WatchProgressItem?>(null) }
+
+    val nestedScrollConnection = remember {
+        object : NestedScrollConnection {
+            override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset {
+                val delta = available.y
+                if (delta < -12f) {
+                    // Scrolling down (finger moves down to up) -> smoothly hide search bar
+                    if (isSearchBarVisible) {
+                        isSearchBarVisible = false
+                    }
+                } else if (delta > 12f) {
+                    // Scrolling up (finger moves up to down) -> smoothly reveal search bar
+                    if (!isSearchBarVisible) {
+                        isSearchBarVisible = true
+                    }
+                }
+                return Offset.Zero
+            }
+        }
+    }
+
+    // Always restore search bar when user scrolls back to the very top
+    LaunchedEffect(lazyListState) {
+        snapshotFlow { lazyListState.firstVisibleItemIndex == 0 && lazyListState.firstVisibleItemScrollOffset <= 15 }
+            .collect { atTop ->
+                if (atTop) {
+                    isSearchBarVisible = true
+                }
+            }
+    }
+
+    val searchBarOffset by animateDpAsState(
+        targetValue = if (isSearchBarVisible || searchQuery.isNotBlank()) 0.dp else (-140).dp,
+        animationSpec = tween(durationMillis = 350, easing = FastOutSlowInEasing),
+        label = "searchBarOffset"
+    )
+    val searchBarAlpha by animateFloatAsState(
+        targetValue = if (isSearchBarVisible || searchQuery.isNotBlank()) 1f else 0f,
+        animationSpec = tween(durationMillis = 300, easing = FastOutSlowInEasing),
+        label = "searchBarAlpha"
+    )
+
+    val builtInGenres = remember {
+        listOf(
+            28 to ("genre_28" to ("Action" to "Action")),
+            27 to ("genre_27" to ("Horror & Suspense" to "Horror & Suspense")),
+            878 to ("genre_878" to ("Science Fiction" to "Sci-Fi")),
+            53 to ("genre_53" to ("Thrillers & Crime" to "Thrillers")),
+            35 to ("genre_35" to ("Comedy & Laughs" to "Comedies")),
+            10749 to ("genre_10749" to ("Romance & Drama" to "Romance")),
+            12 to ("genre_12" to ("Action & Adventure" to "Adventure")),
+            16 to ("genre_16" to ("Animation & Anime" to "Animation")),
+            18 to ("genre_18" to ("Critically Acclaimed Drama" to "Drama")),
+            9648 to ("genre_9648" to ("Mystery & Whodunit" to "Mysteries"))
+        )
+    }
+    val builtInGenreBySectionId = remember(builtInGenres) {
+        builtInGenres.associate { (id, info) ->
+            info.first to Triple(id, info.second.first, info.second.second)
+        }
+    }
+    val customCategoryById = remember(remoteConfig.customCategories) {
+        remoteConfig.customCategories.associateBy { it.id }
+    }
+    val effectiveSectionOrder = remember(remoteConfig.sectionOrder, remoteConfig.customCategories) {
+        val configured = remoteConfig.sectionOrder.ifEmpty { RemoteUiConfig.DEFAULT_SECTION_ORDER }
+        val missingDefaults = RemoteUiConfig.DEFAULT_SECTION_ORDER.filterNot { it in configured }
+        val customIds = remoteConfig.customCategories
+            .map { it.id }
+            .filterNot { it in configured || it in missingDefaults }
+        configured + missingDefaults + customIds
+    }
+
+    val openMediaItem: (HomeMediaItem) -> Unit = { item ->
+        if (item.isTv) onTvClick(item.id) else onMovieClick(item.id)
+    }
+
+    if (isLoading && featuredItems.isEmpty()) {
+        HomeScreenSkeleton()
+        return
+    }
+
+    val homeContentBackdrop = rememberLayerBackdrop()
+
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(Color.Black)
+    ) {
+        // Pull to refresh container for entire Home screen
+        PullToRefreshBox(
+            isRefreshing = isRefreshing,
+            onRefresh = { viewModel.loadHomeFeed(forceRefresh = true) },
+            modifier = Modifier
+                .fillMaxSize()
+                .layerBackdrop(homeContentBackdrop)
+        ) {
+            LazyColumn(
+                state = lazyListState,
+                modifier = Modifier
+                    .fillMaxSize()
+                    .nestedScroll(nestedScrollConnection)
+                    .background(Color.Black),
+                contentPadding = PaddingValues(bottom = floatingBottomBarClearance())
+            ) {
+                val promoEnabled = remoteConfig.promoBanner.enabled &&
+                    remoteConfig.isSectionVisible("promo_banner") &&
+                    (remoteConfig.promoBanner.title.isNotBlank() || remoteConfig.promoBanner.message.isNotBlank())
+                val heroVisibleInOrder = effectiveSectionOrder.contains(RemoteUiConfig.SECTION_HERO) &&
+                    remoteConfig.isSectionVisible(RemoteUiConfig.SECTION_HERO)
+
+                if (promoEnabled && !heroVisibleInOrder) {
+                    item(key = "remote_promo_banner_top") {
+                        Spacer(
+                            modifier = Modifier
+                                .statusBarsPadding()
+                                .height(if (remoteConfig.features.showSearchBar) 64.dp else 16.dp)
+                        )
+                        RemotePromoBannerCard(
+                            banner = remoteConfig.promoBanner,
+                            defaultAccent = accentColor,
+                            onClick = { tmdbId, isTv ->
+                                if (isTv) onTvClick(tmdbId) else onMovieClick(tmdbId)
+                            }
+                        )
+                    }
+                }
+
+                effectiveSectionOrder.forEach { sectionId ->
+                    if (!remoteConfig.isSectionVisible(sectionId)) return@forEach
+
+                    when (sectionId) {
+                        RemoteUiConfig.SECTION_HERO -> {
+                            item(key = "section_hero") {
+                                HeroBannerSection(
+                                    items = featuredItems,
+                                    accentColor = accentColor,
+                                    showPlayButton = remoteConfig.features.showHeroPlayButton,
+                                    playLabel = heroPlayLabel,
+                                    onPlayClick = { item ->
+                                        if (item.isTv) onTvClick(item.id) else onMovieClick(item.id)
+                                    }
+                                )
+                            }
+                            if (promoEnabled) {
+                                item(key = "remote_promo_banner") {
+                                    RemotePromoBannerCard(
+                                        banner = remoteConfig.promoBanner,
+                                        defaultAccent = accentColor,
+                                        onClick = { tmdbId, isTv ->
+                                            if (isTv) onTvClick(tmdbId) else onMovieClick(tmdbId)
+                                        }
+                                    )
+                                }
+                            }
+                        }
+
+                        RemoteUiConfig.SECTION_TRENDING -> {
+                            if (trendingNow.isNotEmpty()) {
+                                val title = remoteConfig.categoryTitle(sectionId, "Trending Now")
+                                item(key = "section_trending") {
+                                    MediaCategoryRow(
+                                        title = title,
+                                        items = trendingNow,
+                                        showTop10Badges = remoteConfig.features.showTop10Badges,
+                                        accentColor = accentColor,
+                                        onSeeAllClick = { onOpenCategory(title, trendingNow) },
+                                        onItemClick = openMediaItem
+                                    )
+                                }
+                            }
+                        }
+
+                        RemoteUiConfig.SECTION_CONTINUE_WATCHING -> {
+                            if (continueWatchingList.isNotEmpty()) {
+                                item(key = "section_continue_watching") {
+                                    ContinueWatchingRow(
+                                        items = continueWatchingList,
+                                        onInfoClick = { item ->
+                                            if (item.isTv) onTvClick(item.tmdbId) else onMovieClick(item.tmdbId)
+                                        },
+                                        onCardClick = { item ->
+                                            resumeTargetItem = item
+                                        }
+                                    )
+                                }
+                            }
+                        }
+
+                        RemoteUiConfig.SECTION_POPULAR -> {
+                            if (popularItems.isNotEmpty()) {
+                                val title = remoteConfig.categoryTitle(sectionId, "Popular")
+                                item(key = "section_popular") {
+                                    MediaCategoryRow(
+                                        title = title,
+                                        items = popularItems,
+                                        accentColor = accentColor,
+                                        onSeeAllClick = { onOpenCategory(title, popularItems) },
+                                        onItemClick = openMediaItem
+                                    )
+                                }
+                            }
+                        }
+
+                        else -> {
+                            val builtIn = builtInGenreBySectionId[sectionId]
+                            if (builtIn != null) {
+                                val (genreId, defaultTitle, defaultSeeAll) = builtIn
+                                val items = genreItems[genreId].orEmpty()
+                                if (items.isNotEmpty()) {
+                                    val title = remoteConfig.categoryTitle(sectionId, defaultTitle)
+                                    val seeAllTitle = remoteConfig.categoryTitles[sectionId]?.takeIf { it.isNotBlank() } ?: defaultSeeAll
+                                    item(key = "section_$sectionId") {
+                                        MediaCategoryRow(
+                                            title = title,
+                                            items = items,
+                                            accentColor = accentColor,
+                                            onSeeAllClick = { onOpenCategory(seeAllTitle, items) },
+                                            onItemClick = openMediaItem
+                                        )
+                                    }
+                                }
+                            } else {
+                                val customCat = customCategoryById[sectionId]
+                                if (customCat != null) {
+                                    val items = genreItems[customCat.genreId].orEmpty()
+                                    if (items.isNotEmpty()) {
+                                        val title = remoteConfig.categoryTitle(customCat.id, customCat.title)
+                                        item(key = "section_custom_${customCat.id}") {
+                                            MediaCategoryRow(
+                                                title = title,
+                                                items = items,
+                                                accentColor = accentColor,
+                                                onSeeAllClick = { onOpenCategory(title, items) },
+                                                onItemClick = openMediaItem
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // Floating Liquid Glass Global Search Bar over Hero Banner
+        if (remoteConfig.features.showSearchBar) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .offset(y = searchBarOffset)
+                .alpha(searchBarAlpha)
+                .statusBarsPadding()
+                .padding(horizontal = 16.dp, vertical = 8.dp)
+        ) {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(48.dp)
+                    .liquidGlassSurface(
+                        backdrop = homeContentBackdrop,
+                        shape = RoundedCornerShape(26.dp),
+                        blurRadius = 16.dp,
+                        refractionHeight = 10.dp,
+                        refractionAmount = 22.dp,
+                        surfaceTint = Color(0xFF14151E).copy(alpha = 0.54f),
+                        fallbackTint = Color(0xFF14151E).copy(alpha = 0.88f),
+                        highlightAlpha = 0.65f,
+                        shadowRadius = 16.dp,
+                        shadowAlpha = 0.45f,
+                        innerShadowColor = Color.White.copy(alpha = 0.14f)
+                    )
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(horizontal = 14.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Icon(
+                        imageVector = TablerIcons.Search,
+                        contentDescription = "Search",
+                        tint = Color.White.copy(alpha = 0.85f),
+                        modifier = Modifier.size(20.dp)
+                    )
+
+                    Spacer(modifier = Modifier.width(10.dp))
+
+                    Box(modifier = Modifier.weight(1f)) {
+                        if (searchQuery.isEmpty()) {
+                            Text(
+                                text = remoteConfig.label("search_hint", "Search movies, TV series, genres, artist..."),
+                                color = Color.White.copy(alpha = 0.5f),
+                                fontSize = 13.sp,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                        BasicTextField(
+                            value = searchQuery,
+                            onValueChange = { viewModel.onSearchQueryChanged(it) },
+                            singleLine = true,
+                            textStyle = TextStyle(
+                                color = Color.White,
+                                fontSize = 14.sp,
+                                fontWeight = FontWeight.Medium
+                            ),
+                            cursorBrush = SolidColor(accentColor),
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                    }
+
+                    if (isSearching) {
+                        CircularProgressIndicator(
+                            color = accentColor,
+                            modifier = Modifier.size(16.dp),
+                            strokeWidth = 2.dp
+                        )
+                    } else if (searchQuery.isNotEmpty()) {
+                        IconButton(
+                            onClick = {
+                                ZenithHaptics.tick(context)
+                                viewModel.clearSearch()
+                            },
+                            modifier = Modifier.size(24.dp)
+                        ) {
+                            Icon(
+                                imageVector = TablerIcons.X,
+                                contentDescription = "Clear",
+                                tint = Color.White.copy(alpha = 0.8f),
+                                modifier = Modifier.size(16.dp)
+                            )
+                        }
+                    }
+                }
+            }
+
+            // Real-time Global Search Results Overlay (Frosted Liquid Glass Card)
+            AnimatedVisibility(
+                visible = searchQuery.isNotBlank(),
+                enter = fadeIn(),
+                exit = fadeOut()
+            ) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(top = 8.dp)
+                        .heightIn(max = 380.dp)
+                        .liquidGlassSurface(
+                            backdrop = homeContentBackdrop,
+                            shape = RoundedCornerShape(20.dp),
+                            blurRadius = 20.dp,
+                            refractionHeight = 12.dp,
+                            refractionAmount = 24.dp,
+                            surfaceTint = Color(0xFF12131C).copy(alpha = 0.68f),
+                            fallbackTint = Color(0xEC14141E),
+                            highlightAlpha = 0.56f,
+                            shadowRadius = 20.dp,
+                            shadowAlpha = 0.55f,
+                            innerShadowColor = Color.White.copy(alpha = 0.10f)
+                        )
+                        .clip(RoundedCornerShape(20.dp))
+                ) {
+                    val combinedResults = movieSearchResults.map { it to true } + tvSearchResults.map { it to false }
+
+                    if (combinedResults.isEmpty() && !isSearching) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(24.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(
+                                text = "No titles found for \"$searchQuery\"",
+                                color = Color(0xFFA0A0B0),
+                                fontSize = 13.sp
+                            )
+                        }
+                    } else {
+                        LazyColumn(
+                            contentPadding = PaddingValues(vertical = 8.dp),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            items(movieSearchResults) { movie ->
+                                SearchResultRow(
+                                    title = movie.title,
+                                    subtitle = "${movie.releaseDate?.take(4) ?: "Movie"} • Movie",
+                                    posterUrl = movie.fullPosterUrl,
+                                    rating = movie.voteAverage,
+                                    badgeText = "MOVIE",
+                                    onClick = {
+                                        viewModel.clearSearch()
+                                        onMovieClick(movie.id)
+                                    }
+                                )
+                            }
+
+                            items(tvSearchResults) { tv ->
+                                SearchResultRow(
+                                    title = tv.name,
+                                    subtitle = "${tv.firstAirDate?.take(4) ?: "TV"} • TV Series",
+                                    posterUrl = tv.fullPosterUrl,
+                                    rating = tv.voteAverage,
+                                    badgeText = "TV",
+                                    onClick = {
+                                        viewModel.clearSearch()
+                                        onTvClick(tv.id)
+                                    }
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        }
+
+        // Modal popup for Resume / Start Over
+        resumeTargetItem?.let { targetItem ->
+            ResumeOrStartOverDialog(
+                item = targetItem,
+                onDismiss = { resumeTargetItem = null },
+                onResume = {
+                    val item = targetItem
+                    resumeTargetItem = null
+                    PlayerActivity.launch(
+                        context = context,
+                        tmdbId = item.tmdbId,
+                        title = item.title,
+                        isTv = item.isTv,
+                        season = item.season,
+                        episode = item.episode,
+                        startPositionMs = item.lastPositionMs,
+                        posterUrl = item.posterUrl,
+                        backdropUrl = item.backdropUrl,
+                        episodeTitle = item.episodeTitle
+                    )
+                },
+                onStartOver = {
+                    val item = targetItem
+                    resumeTargetItem = null
+                    PlayerActivity.launch(
+                        context = context,
+                        tmdbId = item.tmdbId,
+                        title = item.title,
+                        isTv = item.isTv,
+                        season = item.season,
+                        episode = item.episode,
+                        startPositionMs = 0L,
+                        posterUrl = item.posterUrl,
+                        backdropUrl = item.backdropUrl,
+                        episodeTitle = item.episodeTitle
+                    )
+                }
+            )
+        }
+    }
+}
+
+@Composable
+private fun SearchResultRow(
+    title: String,
+    subtitle: String,
+    posterUrl: String?,
+    rating: Double,
+    badgeText: String,
+    onClick: () -> Unit
+) {
+    val context = androidx.compose.ui.platform.LocalContext.current
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable {
+                ZenithHaptics.click(context)
+                onClick()
+            }
+            .padding(horizontal = 14.dp, vertical = 7.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        AsyncImage(
+            model = posterUrl,
+            contentDescription = title,
+            contentScale = ContentScale.Crop,
+            modifier = Modifier
+                .size(width = 38.dp, height = 54.dp)
+                .clip(RoundedCornerShape(6.dp))
+                .background(Color(0xFF202028))
+        )
+
+        Spacer(modifier = Modifier.width(12.dp))
+
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                text = title,
+                color = Color.White,
+                fontSize = 14.sp,
+                fontWeight = FontWeight.Bold,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+            Text(
+                text = subtitle,
+                color = Color(0xFFA0A0B0),
+                fontSize = 12.sp
+            )
+        }
+
+        Surface(
+            shape = RoundedCornerShape(4.dp),
+            color = if (badgeText == "MOVIE") Color(0xFFE50914).copy(alpha = 0.2f) else Color(0xFF2196F3).copy(alpha = 0.2f)
+        ) {
+            Text(
+                text = badgeText,
+                color = if (badgeText == "MOVIE") Color(0xFFE50914) else Color(0xFF64B5F6),
+                fontSize = 10.sp,
+                fontWeight = FontWeight.ExtraBold,
+                modifier = Modifier.padding(horizontal = 6.dp, vertical = 3.dp)
+            )
+        }
+    }
+}
+
+/**
+ * 1. Hero Section — Top Trending Movies & TV Series Banner
+ */
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+private fun HeroBannerSection(
+    items: List<HeroBannerItem>,
+    accentColor: Color = Color(0xFFE50914),
+    showPlayButton: Boolean = true,
+    playLabel: String = "Play",
+    onPlayClick: (HeroBannerItem) -> Unit
+) {
+    if (items.isEmpty()) return
+
+    val context = androidx.compose.ui.platform.LocalContext.current
+    val pagerState = rememberPagerState(pageCount = { items.size })
+
+    // Auto-advance every 5 seconds
+    LaunchedEffect(pagerState.pageCount) {
+        if (pagerState.pageCount > 1) {
+            while (true) {
+                delay(5000)
+                val nextPage = (pagerState.currentPage + 1) % pagerState.pageCount
+                pagerState.animateScrollToPage(nextPage)
+            }
+        }
+    }
+
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .height(510.dp)
+    ) {
+        HorizontalPager(
+            state = pagerState,
+            key = { page -> items.getOrNull(page)?.uniqueKey ?: page },
+            modifier = Modifier.fillMaxSize()
+        ) { page ->
+            val item = items[page]
+            val heroPageBackdrop = rememberLayerBackdrop()
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .clickable { onPlayClick(item) }
+            ) {
+                // Capture Hero Artwork + Scrims into heroPageBackdrop for Liquid Glass Play Pill
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .layerBackdrop(heroPageBackdrop)
+                ) {
+                    // Cinematic Backdrop Image
+                    AsyncImage(
+                        model = item.fullBackdropUrl ?: item.fullPosterUrl,
+                        contentDescription = item.title,
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier.fillMaxSize()
+                    )
+
+                    // Top Status Bar Gradient Scrim
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(130.dp)
+                            .background(
+                                Brush.verticalGradient(
+                                    colors = listOf(
+                                        Color.Black.copy(alpha = 0.9f),
+                                        Color.Black.copy(alpha = 0.5f),
+                                        Color.Transparent
+                                    )
+                                )
+                            )
+                    )
+
+                    // Bottom Cinematic Fade-to-Black Scrim
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .background(
+                                Brush.verticalGradient(
+                                    colors = listOf(
+                                        Color.Transparent,
+                                        Color.Transparent,
+                                        Color.Black.copy(alpha = 0.4f),
+                                        Color.Black.copy(alpha = 0.85f),
+                                        Color.Black
+                                    )
+                                )
+                            )
+                    )
+                }
+
+                // Title Information Overlay
+                Column(
+                    modifier = Modifier
+                        .align(Alignment.BottomStart)
+                        .fillMaxWidth()
+                        .padding(horizontal = 20.dp, vertical = 20.dp)
+                ) {
+                    // Branding Tagline
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Surface(
+                            color = accentColor,
+                            shape = RoundedCornerShape(2.dp),
+                            modifier = Modifier.size(width = 10.dp, height = 14.dp)
+                        ) {}
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text(
+                            text = if (item.isTv) "SERIES" else "FILM",
+                            color = Color(0xFFB0B0B0),
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Bold,
+                            letterSpacing = 2.sp
+                        )
+                    }
+
+                    Spacer(modifier = Modifier.height(6.dp))
+
+                    // Real Official Title Logo (with theatrical fallback)
+                    com.oam.zenithmovies.ui.common.OfficialMovieLogoTitle(
+                        title = item.title,
+                        logoUrl = item.logoUrl,
+                        maxLogoHeight = 82.dp,
+                        maxLogoWidth = 275.dp
+                    )
+
+                    Spacer(modifier = Modifier.height(10.dp))
+
+                    // Metadata Row: Genre • Year • Runtime/Seasons • 4K
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        val genresText = item.genres?.take(2)?.joinToString(" • ") { it.name }
+                            ?: if (item.isTv) "Series" else "Cinema"
+                        val durationOrSeasons = if (item.isTv) {
+                            val seasons = item.seasonsCount ?: 1
+                            if (seasons > 1) "$seasons Seasons" else "1 Season"
+                        } else {
+                            formatRuntime(item.runtimeMinutes)
+                        }
+                        Text(
+                            text = "$genresText • ${item.releaseDate?.take(4) ?: "2026"} • $durationOrSeasons",
+                            color = Color(0xFFCCCCCC),
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.Medium
+                        )
+
+                        // 4K Badge
+                        Surface(
+                            color = Color(0x33FFFFFF),
+                            shape = RoundedCornerShape(3.dp),
+                            border = androidx.compose.foundation.BorderStroke(1.dp, Color(0x66FFFFFF)),
+                            modifier = Modifier.padding(start = 2.dp)
+                        ) {
+                            Text(
+                                text = "4K",
+                                color = Color.White,
+                                fontSize = 9.sp,
+                                fontWeight = FontWeight.Bold,
+                                modifier = Modifier.padding(horizontal = 4.dp, vertical = 1.dp)
+                            )
+                        }
+                    }
+
+                    Spacer(modifier = Modifier.height(8.dp))
+
+                    // Overview
+                    if (!item.overview.isNullOrBlank()) {
+                        Text(
+                            text = item.overview,
+                            color = Color(0xFFB0B0B0),
+                            fontSize = 12.sp,
+                            lineHeight = 16.sp,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+
+                    Spacer(modifier = Modifier.height(14.dp))
+
+                    // Play / Coming Soon Button Only
+                    val isHeroUnreleased = item.isUnreleased()
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = if (showPlayButton) Arrangement.SpaceBetween else Arrangement.End
+                    ) {
+                        if (showPlayButton) {
+                            LiquidGlassPillButton(
+                                backdrop = heroPageBackdrop,
+                                onClick = {
+                                    ZenithHaptics.click(context)
+                                    onPlayClick(item)
+                                },
+                                isPrimaryGlass = !isHeroUnreleased,
+                                shape = RoundedCornerShape(24.dp),
+                                contentPadding = PaddingValues(horizontal = 24.dp, vertical = 11.dp)
+                            ) {
+                                Icon(
+                                    imageVector = if (isHeroUnreleased) Icons.Default.Schedule else TablerIcons.PlayerPlay,
+                                    contentDescription = null,
+                                    tint = if (isHeroUnreleased) accentColor else Color.White,
+                                    modifier = Modifier.size(19.dp)
+                                )
+                                Spacer(modifier = Modifier.width(7.dp))
+                                Text(
+                                    text = if (isHeroUnreleased) "Coming Soon" else playLabel,
+                                    color = Color.White,
+                                    fontSize = 15.sp,
+                                    fontWeight = FontWeight.Bold
+                                )
+                            }
+                        }
+
+                        // Indicator Dots
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(5.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            for (i in 0 until items.size) {
+                                val isSelected = i == pagerState.currentPage
+                                Box(
+                                    modifier = Modifier
+                                        .size(if (isSelected) 6.dp else 5.dp)
+                                        .clip(CircleShape)
+                                        .background(
+                                            if (isSelected) Color.White else Color(0x66FFFFFF)
+                                        )
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun RemotePromoBannerCard(
+    banner: RemotePromoBanner,
+    defaultAccent: Color,
+    onClick: (tmdbId: Int, isTv: Boolean) -> Unit
+) {
+    val bannerAccent = remember(banner.accentHex, defaultAccent) {
+        RemoteUiConfig.parseSafeHexColor(banner.accentHex) ?: defaultAccent
+    }
+    val hasActionTarget = banner.tmdbId != null && banner.tmdbId > 0
+
+    Surface(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 16.dp, vertical = 10.dp)
+            .clip(RoundedCornerShape(16.dp))
+            .then(
+                if (hasActionTarget) {
+                    Modifier.clickable { onClick(banner.tmdbId!!, banner.isTv) }
+                } else {
+                    Modifier
+                }
+            ),
+        shape = RoundedCornerShape(16.dp),
+        color = Color(0xFF14151E),
+        border = androidx.compose.foundation.BorderStroke(1.dp, bannerAccent.copy(alpha = 0.45f))
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .background(
+                    Brush.horizontalGradient(
+                        colors = listOf(
+                            bannerAccent.copy(alpha = 0.16f),
+                            Color(0xFF14151E)
+                        )
+                    )
+                )
+                .padding(horizontal = 16.dp, vertical = 14.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Column(modifier = Modifier.weight(1f)) {
+                if (banner.title.isNotBlank()) {
+                    Text(
+                        text = banner.title,
+                        color = Color.White,
+                        fontSize = 15.sp,
+                        fontWeight = FontWeight.Bold
+                    )
+                }
+                if (banner.message.isNotBlank()) {
+                    Spacer(modifier = Modifier.height(3.dp))
+                    Text(
+                        text = banner.message,
+                        color = Color(0xFFC2C6D2),
+                        fontSize = 12.sp,
+                        lineHeight = 16.sp
+                    )
+                }
+            }
+            if (hasActionTarget && banner.ctaLabel.isNotBlank()) {
+                Spacer(modifier = Modifier.width(12.dp))
+                Surface(
+                    shape = RoundedCornerShape(10.dp),
+                    color = bannerAccent
+                ) {
+                    Text(
+                        text = banner.ctaLabel,
+                        color = Color.White,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp)
+                    )
+                }
+            }
+        }
+    }
+}
+
+/**
+ * Reusable Horizontal Category Carousel supporting mixed Movies and TV Series.
+ */
+@Composable
+private fun MediaCategoryRow(
+    title: String,
+    items: List<HomeMediaItem>,
+    showTop10Badges: Boolean = false,
+    accentColor: Color = Color(0xFFE50914),
+    onSeeAllClick: () -> Unit,
+    onItemClick: (HomeMediaItem) -> Unit
+) {
+    if (items.isEmpty()) return
+    val context = androidx.compose.ui.platform.LocalContext.current
+
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(vertical = 10.dp)
+    ) {
+        // Section Header with Chevron
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clickable {
+                    ZenithHaptics.tick(context, isNav = true)
+                    onSeeAllClick()
+                }
+                .padding(horizontal = 16.dp, vertical = 4.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(
+                text = title,
+                color = Color.White,
+                fontSize = 18.sp,
+                fontWeight = FontWeight.Bold,
+                letterSpacing = 0.2.sp
+            )
+            Spacer(modifier = Modifier.width(4.dp))
+            Icon(
+                imageVector = TablerIcons.ChevronRight,
+                contentDescription = "See All",
+                tint = accentColor,
+                modifier = Modifier.size(20.dp)
+            )
+        }
+
+        Spacer(modifier = Modifier.height(8.dp))
+
+        // Horizontal Row of Poster Cards
+        LazyRow(
+            contentPadding = PaddingValues(horizontal = 16.dp),
+            horizontalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            items(
+                count = items.size,
+                key = { index -> items[index].uniqueKey }
+            ) { index ->
+                val item = items[index]
+                HomeMediaPosterCard(
+                    item = item,
+                    isTop10 = showTop10Badges && index < 10,
+                    cardWidth = 120.dp,
+                    onClick = { onItemClick(item) }
+                )
+            }
+        }
+    }
+}
+
+private fun formatRuntime(minutes: Int?): String {
+    if (minutes == null || minutes <= 0) return "2h 10m"
+    val hours = minutes / 60
+    val remMinutes = minutes % 60
+    return if (hours > 0) "${hours}h ${remMinutes}m" else "${remMinutes}m"
+}
+
+@Composable
+private fun ContinueWatchingRow(
+    items: List<WatchProgressItem>,
+    onInfoClick: (WatchProgressItem) -> Unit,
+    onCardClick: (WatchProgressItem) -> Unit
+) {
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(vertical = 12.dp)
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp, vertical = 4.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(
+                text = "Continue Watching",
+                color = Color.White,
+                fontSize = 18.sp,
+                fontWeight = FontWeight.Bold,
+                letterSpacing = 0.2.sp
+            )
+        }
+
+        Spacer(modifier = Modifier.height(8.dp))
+
+        LazyRow(
+            contentPadding = PaddingValues(horizontal = 16.dp),
+            horizontalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            items(items, key = { "${it.tmdbId}_${it.isTv}_${it.season}_${it.episode}" }) { item ->
+                ContinueWatchingCard(
+                    item = item,
+                    onInfoClick = { onInfoClick(item) },
+                    onCardClick = { onCardClick(item) }
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun ContinueWatchingCard(
+    item: WatchProgressItem,
+    onInfoClick: () -> Unit,
+    onCardClick: () -> Unit
+) {
+    val context = androidx.compose.ui.platform.LocalContext.current
+    Column(
+        modifier = Modifier
+            .width(135.dp)
+            .clickable {
+                ZenithHaptics.click(context)
+                onCardClick()
+            }
+    ) {
+        val cardPosterBackdrop = rememberLayerBackdrop()
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(180.dp)
+                .clip(RoundedCornerShape(10.dp))
+                .background(Color(0xFF1E1E28))
+        ) {
+            // Capture Poster + Bottom Scrim into cardPosterBackdrop for glass Play/Info badges
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .layerBackdrop(cardPosterBackdrop)
+            ) {
+                // Poster / Backdrop Image
+                AsyncImage(
+                    model = item.posterUrl ?: item.backdropUrl,
+                    contentDescription = item.title,
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier.fillMaxSize()
+                )
+
+                // Bottom Gradient Scrim
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(
+                            Brush.verticalGradient(
+                                colors = listOf(
+                                    Color.Transparent,
+                                    Color.Transparent,
+                                    Color.Black.copy(alpha = 0.7f)
+                                )
+                            )
+                        )
+                )
+            }
+
+            // Liquid Glass Play badge in center
+            LiquidGlassCircleBadge(
+                icon = TablerIcons.PlayerPlay,
+                contentDescription = "Resume",
+                backdrop = cardPosterBackdrop,
+                size = 38.dp,
+                iconSize = 19.dp,
+                modifier = Modifier.align(Alignment.Center)
+            )
+
+            // Liquid Glass "i" (Info) Button in top-right corner
+            LiquidGlassIconButton(
+                icon = TablerIcons.InfoCircle,
+                contentDescription = "Details",
+                backdrop = cardPosterBackdrop,
+                onClick = {
+                    ZenithHaptics.click(context)
+                    onInfoClick()
+                },
+                size = 34.dp,
+                iconSize = 18.dp,
+                modifier = Modifier
+                    .align(Alignment.TopEnd)
+                    .padding(6.dp)
+            )
+
+            // Watched Progress Bar at bottom of poster
+            Box(
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .fillMaxWidth()
+                    .height(4.dp)
+                    .background(Color(0xFF2E2E3C))
+            ) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth(item.progressFraction)
+                        .fillMaxHeight()
+                        .background(Color(0xFFE50914))
+                )
+            }
+        }
+
+        Spacer(modifier = Modifier.height(6.dp))
+
+        // Title
+        Text(
+            text = item.title,
+            color = Color.White,
+            fontSize = 12.5.sp,
+            fontWeight = FontWeight.SemiBold,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
+        )
+
+        // Remaining time / Episode tag
+        val subtitle = if (item.isTv) "S${item.season}:E${item.episode} • ${item.formattedRemainingTime}" else item.formattedRemainingTime
+        Text(
+            text = subtitle,
+            color = Color(0xFFA0A0B0),
+            fontSize = 11.sp,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
+        )
+    }
+}
+
+@Composable
+private fun ResumeOrStartOverDialog(
+    item: WatchProgressItem,
+    onDismiss: () -> Unit,
+    onResume: () -> Unit,
+    onStartOver: () -> Unit
+) {
+    val context = androidx.compose.ui.platform.LocalContext.current
+    androidx.compose.ui.window.Dialog(
+        onDismissRequest = onDismiss
+    ) {
+        Surface(
+            shape = RoundedCornerShape(16.dp),
+            color = Color(0xFF161622),
+            border = androidx.compose.foundation.BorderStroke(1.dp, Color(0xFF2E2E3E)),
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 8.dp)
+        ) {
+            Column(
+                modifier = Modifier.padding(20.dp),
+                horizontalAlignment = Alignment.CenterHorizontally
+            ) {
+                // Top header with close icon
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = if (item.isTv) "CONTINUE TV SHOW" else "CONTINUE MOVIE",
+                        color = Color(0xFFB0B0C0),
+                        fontSize = 11.5.sp,
+                        fontWeight = FontWeight.Bold,
+                        letterSpacing = 0.8.sp
+                    )
+                    IconButton(
+                        onClick = {
+                            ZenithHaptics.click(context)
+                            onDismiss()
+                        },
+                        modifier = Modifier.size(24.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Close,
+                            contentDescription = "Close",
+                            tint = Color(0xFF9090A0),
+                            modifier = Modifier.size(18.dp)
+                        )
+                    }
+                }
+
+                Spacer(modifier = Modifier.height(14.dp))
+
+                // Title
+                Text(
+                    text = item.title,
+                    color = Color.White,
+                    fontSize = 18.sp,
+                    fontWeight = FontWeight.Bold,
+                    textAlign = TextAlign.Center,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis
+                )
+
+                if (item.isTv) {
+                    Spacer(modifier = Modifier.height(4.dp))
+                    Text(
+                        text = "Season ${item.season}, Episode ${item.episode}${item.episodeTitle?.let { " • $it" } ?: ""}",
+                        color = Color(0xFFE50914),
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                }
+
+                Spacer(modifier = Modifier.height(14.dp))
+
+                // Progress Info Box
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .background(Color(0xFF0F0F18), RoundedCornerShape(10.dp))
+                        .padding(12.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Text(
+                            text = "Stopped at ${item.formattedPosition}",
+                            color = Color(0xFFD0D0E0),
+                            fontSize = 12.5.sp,
+                            fontWeight = FontWeight.Medium
+                        )
+                        Text(
+                            text = item.formattedRemainingTime,
+                            color = Color(0xFF888898),
+                            fontSize = 12.sp
+                        )
+                    }
+
+                    Spacer(modifier = Modifier.height(8.dp))
+
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(5.dp)
+                            .clip(RoundedCornerShape(3.dp))
+                            .background(Color(0xFF282836))
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth(item.progressFraction)
+                                .fillMaxHeight()
+                                .background(Color(0xFFE50914))
+                        )
+                    }
+                }
+
+                Spacer(modifier = Modifier.height(20.dp))
+
+                LiquidGlassDarkCanvas(
+                    color = Color(0xFF161622),
+                    modifier = Modifier.fillMaxWidth()
+                ) { dialogGlassBackdrop ->
+                    Column(modifier = Modifier.fillMaxWidth()) {
+                        // 1. Resume Button (Luminous Liquid Glass)
+                        LiquidGlassPillButton(
+                            backdrop = dialogGlassBackdrop,
+                            onClick = {
+                                ZenithHaptics.click(context)
+                                onResume()
+                            },
+                            isPrimaryGlass = true,
+                            shape = RoundedCornerShape(24.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(46.dp)
+                        ) {
+                            Icon(
+                                imageVector = TablerIcons.PlayerPlay,
+                                contentDescription = "Resume",
+                                tint = Color.White,
+                                modifier = Modifier.size(20.dp)
+                            )
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text(
+                                text = "Resume (${item.formattedPosition})",
+                                color = Color.White,
+                                fontSize = 14.5.sp,
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
+
+                        Spacer(modifier = Modifier.height(10.dp))
+
+                        // 2. Start Over Button (Dark Obsidian Liquid Glass)
+                        LiquidGlassPillButton(
+                            backdrop = dialogGlassBackdrop,
+                            onClick = {
+                                ZenithHaptics.click(context)
+                                onStartOver()
+                            },
+                            isPrimaryGlass = false,
+                            shape = RoundedCornerShape(24.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(44.dp)
+                        ) {
+                            Icon(
+                                imageVector = TablerIcons.Refresh,
+                                contentDescription = "Start Over",
+                                tint = Color(0xFFD0D0E0),
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text(
+                                text = "Start Over from Beginning",
+                                color = Color.White,
+                                fontSize = 14.sp,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+

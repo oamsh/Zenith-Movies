@@ -1,0 +1,339 @@
+package com.oam.zenithmovies.core.network
+
+import android.util.Log
+import com.google.gson.JsonParser
+import okhttp3.ConnectionPool
+import okhttp3.Dns
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import java.net.Inet4Address
+import java.net.InetAddress
+import java.net.UnknownHostException
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.TimeUnit
+
+/**
+ * Resilient DNS Resolver designed to bypass Indian ISP DNS censorship and blocks (Reliance Jio, etc.).
+ *
+ * Features:
+ * - RFC 8484/JSON DNS-over-HTTPS via Cloudflare (1.1.1.1 / 1.0.0.1), Google (8.8.8.8), and AdGuard.
+ * - Bounded TTL-aware in-memory cache honoring DNS record TTLs (60s–1h).
+ * - SSRF / hijack protection filtering private, loopback, CGNAT, and ULA addresses.
+ * - NXDOMAIN distinction and single transient retry with stale connection eviction.
+ * - RFC 7050 NAT64 prefix discovery and IPv6 synthesis for IPv6-only mobile carriers.
+ */
+object AntiCensorshipDns : Dns {
+
+    private const val TAG = "AntiCensorshipDns"
+    private const val MIN_TTL_MS = 60_000L
+    private const val MAX_TTL_MS = 3_600_000L
+    private const val DEFAULT_FALLBACK_TTL_MS = 300_000L
+    private const val MAX_CACHE_ENTRIES = 512
+
+    private data class CacheEntry(
+        val addresses: List<InetAddress>,
+        val expiresAtMs: Long
+    )
+
+    private data class DohEndpoint(
+        val label: String,
+        val urlTemplate: String,
+        val acceptHeader: String
+    )
+
+    internal sealed class DohQueryResult {
+        data class Resolved(val addresses: List<InetAddress>, val ttlMs: Long) : DohQueryResult()
+        data object NxDomain : DohQueryResult()
+        data object Failed : DohQueryResult()
+    }
+
+    private val dnsCache = ConcurrentHashMap<String, CacheEntry>()
+
+    // Known fallback Anycast IPs for TMDB API and CDN (bypasses total ISP DNS blockage)
+    private val HARDCODED_FALLBACKS = mapOf(
+        "api.themoviedb.org" to listOf(
+            "99.84.152.85",
+            "99.84.152.8",
+            "99.84.152.32",
+            "99.84.152.53",
+            "13.224.245.63",
+            "13.224.245.92",
+            "49.44.79.236"
+        ),
+        "image.tmdb.org" to listOf(
+            "84.17.38.227",
+            "79.127.213.216",
+            "143.244.50.84",
+            "143.244.50.85"
+        ),
+        "tmdb-image-prod.b-cdn.net" to listOf(
+            "84.17.38.227",
+            "79.127.213.216"
+        )
+    )
+
+    private val CLOUDFLARE_PRIMARY = DohEndpoint(
+        label = "Cloudflare DoH",
+        urlTemplate = "https://1.1.1.1/dns-query?name=%s&type=A",
+        acceptHeader = "application/dns-json"
+    )
+    private val CLOUDFLARE_SECONDARY = DohEndpoint(
+        label = "Cloudflare Secondary DoH (1.0.0.1)",
+        urlTemplate = "https://1.0.0.1/dns-query?name=%s&type=A",
+        acceptHeader = "application/dns-json"
+    )
+    private val GOOGLE_ENDPOINT = DohEndpoint(
+        label = "Google DoH (8.8.8.8)",
+        urlTemplate = "https://8.8.8.8/resolve?name=%s&type=A",
+        acceptHeader = "application/json"
+    )
+    private val ADGUARD_ENDPOINT = DohEndpoint(
+        label = "AdGuard DoH",
+        urlTemplate = "https://94.140.14.14/dns-query?name=%s&type=A",
+        acceptHeader = "application/dns-json"
+    )
+
+    private val dohPool = ConnectionPool(8, 2, TimeUnit.MINUTES)
+
+    // Minimal bootstrap client connecting directly to numeric IPs for DoH
+    private val dohClient: OkHttpClient by lazy {
+        val dispatcher = okhttp3.Dispatcher().apply {
+            maxRequests = 128
+            maxRequestsPerHost = 64
+        }
+        OkHttpClient.Builder()
+            .dispatcher(dispatcher)
+            .connectionPool(dohPool)
+            .connectTimeout(6, TimeUnit.SECONDS)
+            .readTimeout(6, TimeUnit.SECONDS)
+            .build()
+    }
+
+    enum class DnsProvider(
+        val id: String,
+        val displayName: String,
+        val description: String
+    ) {
+        CLOUDFLARE("cloudflare", "Cloudflare (1.1.1.1)", "Fast, privacy-respecting DNS-over-HTTPS"),
+        GOOGLE("google", "Google (8.8.8.8)", "Google Public DNS-over-HTTPS"),
+        ADGUARD("adguard", "AdGuard DNS", "Ad-blocking & tracker-filtering DNS"),
+        SYSTEM("system", "System Default", "Unencrypted standard ISP DNS")
+    }
+
+    @Volatile
+    var activeProvider: DnsProvider = DnsProvider.CLOUDFLARE
+        private set
+
+    fun setDnsProvider(provider: DnsProvider) {
+        activeProvider = provider
+        dnsCache.clear()
+        Log.i(TAG, "DNS provider switched to: ${provider.displayName}")
+    }
+
+    fun initFromPreferences(context: android.content.Context) {
+        val prefs = context.getSharedPreferences("zenith_dns_prefs", android.content.Context.MODE_PRIVATE)
+        val savedId = prefs.getString("dns_provider_id", DnsProvider.CLOUDFLARE.id) ?: DnsProvider.CLOUDFLARE.id
+        val matched = DnsProvider.entries.firstOrNull { it.id == savedId } ?: DnsProvider.CLOUDFLARE
+        activeProvider = matched
+    }
+
+    fun saveDnsProvider(context: android.content.Context, provider: DnsProvider) {
+        setDnsProvider(provider)
+        val prefs = context.getSharedPreferences("zenith_dns_prefs", android.content.Context.MODE_PRIVATE)
+        prefs.edit().putString("dns_provider_id", provider.id).apply()
+    }
+
+    override fun lookup(hostname: String): List<InetAddress> {
+        val lowerHost = hostname.lowercase().trim()
+        val now = System.currentTimeMillis()
+
+        // 1. Check TTL-valid in-memory resolved cache
+        dnsCache[lowerHost]?.let { entry ->
+            if (now < entry.expiresAtMs && entry.addresses.isNotEmpty()) {
+                return entry.addresses
+            }
+            dnsCache.remove(lowerHost, entry)
+        }
+
+        // Localhost / numeric loopback stays system-local without DoH
+        if (lowerHost == "localhost" || lowerHost.endsWith(".local")) {
+            return Dns.SYSTEM.lookup(hostname)
+        }
+
+        // 2. If user explicitly configured System DNS, use System DNS directly
+        if (activeProvider == DnsProvider.SYSTEM) {
+            val systemResult = resolveSystemFiltered(hostname)
+            if (systemResult.isNotEmpty()) {
+                val ordered = orderWithNat64(systemResult)
+                putCache(lowerHost, ordered, DEFAULT_FALLBACK_TTL_MS, now)
+                return ordered
+            }
+        }
+
+        // 3. Prioritize DoH for selected providers & censored domains (single transient retry if needed)
+        val isTargetCensoredDomain = lowerHost.contains("themoviedb.org") || lowerHost.contains("tmdb.org")
+
+        val dohOutcome = resolveViaDoH(lowerHost)
+        if (dohOutcome is DohQueryResult.Resolved) {
+            val ordered = orderWithNat64(dohOutcome.addresses)
+            putCache(lowerHost, ordered, dohOutcome.ttlMs, now)
+            return ordered
+        }
+
+        // If DoH explicitly reported NXDOMAIN across authoritative resolvers, check system only on private/custom nets
+        if (dohOutcome is DohQueryResult.Failed || isTargetCensoredDomain) {
+            val systemFallback = resolveSystemFiltered(hostname)
+            if (systemFallback.isNotEmpty()) {
+                val ordered = orderWithNat64(systemFallback)
+                putCache(lowerHost, ordered, DEFAULT_FALLBACK_TTL_MS, now)
+                return ordered
+            }
+        }
+
+        // 4. Ultimate Fallback: Pre-configured Anycast CDN IPs for critical metadata hosts
+        val fallbackIps = HARDCODED_FALLBACKS[lowerHost]
+        if (!fallbackIps.isNullOrEmpty()) {
+            val addresses = fallbackIps.mapNotNull { ip ->
+                runCatching { InetAddress.getByAddress(hostname, InetAddress.getByName(ip).address) }.getOrNull()
+            }
+            if (addresses.isNotEmpty()) {
+                val ordered = orderWithNat64(addresses)
+                runCatching { Log.w(TAG, "DNS resolution bypassed using hardcoded Anycast IPs for $hostname") }
+                putCache(lowerHost, ordered, DEFAULT_FALLBACK_TTL_MS, now)
+                return ordered
+            }
+        }
+
+        if (dohOutcome is DohQueryResult.NxDomain) {
+            throw UnknownHostException("Domain does not exist (NXDOMAIN): $hostname")
+        }
+        throw UnknownHostException("Unable to resolve host '$hostname' via System DNS or DoH")
+    }
+
+    private fun resolveSystemFiltered(hostname: String): List<InetAddress> {
+        return try {
+            Dns.SYSTEM.lookup(hostname)
+                .filterNot { Nat64Dns.isBlockedExternalAddress(it) }
+                .sortedBy { if (it is Inet4Address) 0 else 1 }
+        } catch (_: Exception) {
+            emptyList()
+        }
+    }
+
+    private fun orderWithNat64(addresses: List<InetAddress>): List<InetAddress> {
+        val v4First = addresses.sortedBy { if (it is Inet4Address) 0 else 1 }
+        return try {
+            Nat64Dns.networkAddresses(v4First)
+        } catch (_: Exception) {
+            v4First
+        }
+    }
+
+    private fun putCache(hostname: String, addresses: List<InetAddress>, ttlMs: Long, now: Long) {
+        if (dnsCache.size >= MAX_CACHE_ENTRIES) {
+            val expiredKeys = dnsCache.entries.filter { now >= it.value.expiresAtMs }.map { it.key }
+            expiredKeys.forEach { dnsCache.remove(it) }
+            if (dnsCache.size >= MAX_CACHE_ENTRIES) {
+                dnsCache.clear()
+            }
+        }
+        dnsCache[hostname] = CacheEntry(
+            addresses = addresses,
+            expiresAtMs = now + ttlMs.coerceIn(MIN_TTL_MS, MAX_TTL_MS)
+        )
+    }
+
+    private fun orderedEndpoints(): List<DohEndpoint> = when (activeProvider) {
+        DnsProvider.ADGUARD -> listOf(ADGUARD_ENDPOINT, CLOUDFLARE_PRIMARY, GOOGLE_ENDPOINT, CLOUDFLARE_SECONDARY)
+        DnsProvider.GOOGLE -> listOf(GOOGLE_ENDPOINT, CLOUDFLARE_PRIMARY, CLOUDFLARE_SECONDARY)
+        else -> listOf(CLOUDFLARE_PRIMARY, GOOGLE_ENDPOINT, CLOUDFLARE_SECONDARY)
+    }
+
+    private fun resolveViaDoH(hostname: String): DohQueryResult {
+        var sawNxDomain = false
+        var hadTransientError = false
+        for (endpoint in orderedEndpoints()) {
+            when (val res = queryDohEndpoint(endpoint, hostname)) {
+                is DohQueryResult.Resolved -> return res
+                DohQueryResult.NxDomain -> sawNxDomain = true
+                DohQueryResult.Failed -> hadTransientError = true
+            }
+        }
+        if (hadTransientError) {
+            runCatching { dohPool.evictAll() }
+            // Single transient retry across primary endpoint after connection eviction
+            val retryRes = queryDohEndpoint(orderedEndpoints().first(), hostname)
+            if (retryRes is DohQueryResult.Resolved) return retryRes
+        }
+        return if (sawNxDomain) DohQueryResult.NxDomain else DohQueryResult.Failed
+    }
+
+    private fun queryDohEndpoint(endpoint: DohEndpoint, hostname: String): DohQueryResult {
+        return runCatching {
+            val request = Request.Builder()
+                .url(String.format(endpoint.urlTemplate, hostname))
+                .header("Accept", endpoint.acceptHeader)
+                .build()
+
+            dohClient.newCall(request).execute().use { response ->
+                if (!response.isSuccessful) return@runCatching DohQueryResult.Failed
+                val bodyString = response.body?.string().orEmpty()
+                parseDohJsonResponse(hostname, bodyString, endpoint.label)
+            }
+        }.onFailure {
+            runCatching { Log.w(TAG, "${endpoint.label} failed for $hostname: ${it.message}") }
+        }.getOrElse { DohQueryResult.Failed }
+    }
+
+    internal fun parseDohJsonResponse(
+        hostname: String,
+        bodyString: String,
+        providerLabel: String = "DoH"
+    ): DohQueryResult {
+        if (bodyString.isBlank()) return DohQueryResult.Failed
+        val json = runCatching { JsonParser.parseString(bodyString).asJsonObject }.getOrNull()
+            ?: return DohQueryResult.Failed
+        val status = json.get("Status")?.takeIf { it.isJsonPrimitive }?.asInt ?: 0
+        if (status == 3) {
+            return DohQueryResult.NxDomain
+        }
+        val answers = json.getAsJsonArray("Answer") ?: return DohQueryResult.Failed
+        if (answers.size() == 0) return DohQueryResult.Failed
+
+        val addresses = mutableListOf<InetAddress>()
+        var minTtlSeconds = Long.MAX_VALUE
+        for (i in 0 until answers.size()) {
+            val elem = answers.get(i)
+            if (!elem.isJsonObject) continue
+            val record = elem.asJsonObject
+            val type = record.get("type")?.takeIf { it.isJsonPrimitive }?.asInt ?: 0
+            val ip = record.get("data")?.takeIf { it.isJsonPrimitive }?.asString.orEmpty()
+            val recordTtl = record.get("TTL")?.takeIf { it.isJsonPrimitive }?.asLong ?: 300L
+            if ((type == 1 || type == 28) && ip.isNotBlank()) {
+                runCatching {
+                    val resolved = InetAddress.getByAddress(hostname, InetAddress.getByName(ip).address)
+                    if (!Nat64Dns.isBlockedExternalAddress(resolved)) {
+                        addresses.add(resolved)
+                        if (recordTtl > 0L && recordTtl < minTtlSeconds) {
+                            minTtlSeconds = recordTtl
+                        }
+                    }
+                }
+            }
+        }
+        if (addresses.isEmpty()) return DohQueryResult.Failed
+        val ttlMs = if (minTtlSeconds == Long.MAX_VALUE) {
+            DEFAULT_FALLBACK_TTL_MS
+        } else {
+            (minTtlSeconds * 1000L).coerceIn(MIN_TTL_MS, MAX_TTL_MS)
+        }
+        runCatching {
+            Log.i(TAG, "Resolved $hostname via $providerLabel: ${addresses.map { it.hostAddress }} (ttl=${ttlMs / 1000}s)")
+        }
+        return DohQueryResult.Resolved(addresses, ttlMs)
+    }
+
+    internal fun clearCacheForTest() {
+        dnsCache.clear()
+    }
+}

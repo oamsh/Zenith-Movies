@@ -1,0 +1,38 @@
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp"
+    android:height="24dp"
+    android:viewportWidth="24"
+    android:viewportHeight="24">
+    <!-- Top Drive Fill (25% opacity) -->
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:fillAlpha="0.25"
+        android:pathData="M3,5h18v5H3z"/>
+    <!-- Bottom Drive Fill (25% opacity) -->
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:fillAlpha="0.25"
+        android:pathData="M3,14h18v5H3z"/>
+    <!-- Top Drive Outline -->
+    <path
+        android:strokeColor="#FFFFFFFF"
+        android:strokeWidth="1.8"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round"
+        android:pathData="M3,4h18a1,1 0,0 1,1,1v5a1,1 0,0 1,-1,1H3a1,1 0,0 1,-1,-1v-5a1,1 0,0 1,1,-1z"/>
+    <!-- Top Drive LED -->
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:pathData="M18,7.5m-1,0a1,1 0,1 1,2 0a1,1 0,1 1,-2 0"/>
+    <!-- Bottom Drive Outline -->
+    <path
+        android:strokeColor="#FFFFFFFF"
+        android:strokeWidth="1.8"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round"
+        android:pathData="M3,13h18a1,1 0,0 1,1,1v5a1,1 0,0 1,-1,1H3a1,1 0,0 1,-1,-1v-5a1,1 0,0 1,1,-1z"/>
+    <!-- Bottom Drive LED -->
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:pathData="M18,16.5m-1,0a1,1 0,1 1,2 0a1,1 0,1 1,-2 0"/>
+</vector>

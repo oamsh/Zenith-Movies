@@ -1,0 +1,232 @@
+package com.oam.zenithmovies.streaming.engine
+
+import android.util.Log
+import androidx.media3.common.MimeTypes
+import com.oam.zenithmovies.core.network.NetworkClient
+import com.oam.zenithmovies.core.network.UserAgent
+import com.oam.zenithmovies.streaming.model.StreamItem
+import com.oam.zenithmovies.streaming.model.StreamMediaType
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.supervisorScope
+import kotlinx.coroutines.withContext
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.TimeUnit
+
+/**
+ * High-performance Parallel Stream Health Prober & Fast Arbiter.
+ *
+ * Solves long sequential player timeouts by:
+ * 1. Probing candidate multi-audio and regional streams in parallel (HEAD/Range GET in < 2.5s).
+ * 2. Pre-identifying working multi-audio sources and filtering out broken endpoints (403, 404, HTML error pages).
+ * 3. Correcting mismatched container/playlist mime types (e.g. HLS masquerading as Progressive).
+ * 4. Picking the fastest responding verified stream for zero-stall instant playback start.
+ */
+object StreamFastArbiter {
+
+    private const val TAG = "StreamFastArbiter"
+
+    private val probeClient: OkHttpClient by lazy {
+        NetworkClient.defaultOkHttpClient.newBuilder()
+            .connectTimeout(2500, TimeUnit.MILLISECONDS)
+            .readTimeout(2500, TimeUnit.MILLISECONDS)
+            .followRedirects(true)
+            .followSslRedirects(true)
+            .build()
+    }
+
+    data class ProbeResult(
+        val stream: StreamItem,
+        val isHealthy: Boolean,
+        val latencyMs: Long,
+        val contentType: String? = null,
+        val failureReason: String? = null
+    )
+
+    // Cache probe results for 3 minutes (URL -> ProbeResult + timestamp)
+    private val healthCache = ConcurrentHashMap<String, Pair<ProbeResult, Long>>()
+    private const val CACHE_TTL_MS = 3 * 60 * 1000L
+
+    /**
+     * Probes an individual stream candidate via lightweight HTTP Range GET.
+     */
+    suspend fun probeStream(
+        stream: StreamItem,
+        client: OkHttpClient = probeClient
+    ): ProbeResult = withContext(Dispatchers.IO) {
+        val now = System.currentTimeMillis()
+        val cached = healthCache[stream.url]
+        if (cached != null && (now - cached.second) < CACHE_TTL_MS) {
+            return@withContext cached.first
+        }
+
+        val startTime = System.currentTimeMillis()
+        try {
+            val reqBuilder = Request.Builder()
+                .url(stream.url)
+                .header("User-Agent", stream.headers["User-Agent"] ?: UserAgent.MODERN_MOBILE_CHROME)
+                .apply {
+                    if (stream.mediaType == StreamMediaType.PROGRESSIVE) {
+                        header("Range", "bytes=0-2048")
+                    }
+                    stream.cookie?.takeIf { it.isNotBlank() }?.let { header("Cookie", it) }
+                }
+
+            stream.headers.forEach { (k, v) ->
+                if (!k.equals("User-Agent", ignoreCase = true) && !k.equals("Range", ignoreCase = true)) {
+                    reqBuilder.header(k, v)
+                }
+            }
+
+            val targetHost = runCatching { java.net.URI(stream.url).host?.lowercase() }.getOrNull().orEmpty()
+            val streamReferer = stream.headers.entries.firstOrNull { it.key.equals("Referer", ignoreCase = true) }?.value.orEmpty()
+            val isMovieBoxInfra = stream.providerId == "moviebox_web" ||
+                targetHost.contains("hakunaymatata") ||
+                targetHost.contains("moviebox") ||
+                streamReferer.contains("moviebox")
+
+            if (isMovieBoxInfra) {
+                reqBuilder.header("Referer", "https://officialmoviebox.com/")
+                reqBuilder.header("Origin", "https://officialmoviebox.com")
+            }
+
+            client.newCall(reqBuilder.build()).execute().use { response ->
+                val elapsed = System.currentTimeMillis() - startTime
+                val code = response.code
+                val contentType = response.header("Content-Type")?.lowercase().orEmpty()
+
+                if (code !in 200..299 && code != 302 && code != 301) {
+                    val res = ProbeResult(stream, false, elapsed, contentType, "HTTP $code")
+                    healthCache[stream.url] = res to now
+                    return@withContext res
+                }
+
+                // Check if server returned HTML error/captcha instead of media
+                if (contentType.contains("text/html") && !stream.url.contains(".m3u8", ignoreCase = true)) {
+                    val res = ProbeResult(stream, false, elapsed, contentType, "HTML error/block page")
+                    healthCache[stream.url] = res to now
+                    return@withContext res
+                }
+
+                // Auto-detect HLS stream misclassified as Progressive
+                var updatedStream = stream
+                val isHls = contentType.contains("application/vnd.apple.mpegurl") ||
+                    contentType.contains("application/x-mpegurl") ||
+                    stream.url.contains(".m3u8", ignoreCase = true) ||
+                    stream.url.contains("getm3u8", ignoreCase = true)
+
+                if (isHls && stream.mediaType != StreamMediaType.HLS) {
+                    updatedStream = stream.copy(
+                        mediaType = StreamMediaType.HLS,
+                        mimeType = MimeTypes.APPLICATION_M3U8,
+                        isDirectFile = false
+                    )
+                }
+
+                val res = ProbeResult(updatedStream, true, elapsed, contentType)
+                healthCache[stream.url] = res to now
+                return@withContext res
+            }
+        } catch (e: Exception) {
+            val elapsed = System.currentTimeMillis() - startTime
+            val res = ProbeResult(stream, false, elapsed, null, e.message ?: "Connection error")
+            healthCache[stream.url] = res to now
+            return@withContext res
+        }
+    }
+
+    /**
+     * Probes candidate streams in parallel and returns all probe results.
+     */
+    suspend fun probeStreamsParallel(
+        streams: List<StreamItem>,
+        client: OkHttpClient = probeClient
+    ): List<ProbeResult> = withContext(Dispatchers.IO) {
+        if (streams.isEmpty()) return@withContext emptyList()
+        supervisorScope {
+            streams.map { item ->
+                async { probeStream(item, client) }
+            }.awaitAll()
+        }
+    }
+
+    /**
+     * Evaluates candidates in parallel and immediately returns the fastest verified stream
+     * matching the preferred audio language (e.g. "Hindi-English" / "Hindi").
+     */
+    suspend fun findFastestHealthyStream(
+        candidates: List<StreamItem>,
+        preferredAudio: String? = null,
+        failedUrls: Set<String> = emptySet(),
+        client: OkHttpClient = probeClient
+    ): StreamItem? = withContext(Dispatchers.IO) {
+        val eligible = candidates.filter { it.url !in failedUrls }
+        if (eligible.isEmpty()) return@withContext null
+
+        val wantsHindi = preferredAudio?.contains("Hindi", ignoreCase = true) == true
+
+        // Partition by audio match
+        val audioMatching = if (wantsHindi) {
+            eligible.filter { it.audioInfo.contains("Hindi", ignoreCase = true) }
+        } else if (!preferredAudio.isNullOrBlank()) {
+            eligible.filter { it.audioInfo.contains(preferredAudio, ignoreCase = true) }
+        } else {
+            eligible
+        }
+
+        // Target up to 8 top candidates for parallel probing
+        val probeBatch = (if (audioMatching.isNotEmpty()) audioMatching else eligible).take(8)
+
+        Log.i(TAG, "Probing ${probeBatch.size} candidates in parallel (Target Audio: $preferredAudio)...")
+        val results = probeStreamsParallel(probeBatch, client)
+
+        val healthy = results.filter { it.isHealthy }
+        Log.i(TAG, "Probe results: ${healthy.size}/${probeBatch.size} streams healthy")
+
+        if (healthy.isNotEmpty()) {
+            // Rank healthy streams: Google CDN / FastDL top bonus, 1080p mobile standard, lowest latency
+            val best = healthy.sortedWith(
+                compareByDescending<ProbeResult> { r ->
+                    var score = 0
+                    if (r.stream.providerId == "vegamovies" || r.stream.providerId == "moviesdrive") score += 1000
+                    if (r.stream.providerId == "moviebox_web") score += 900
+                    if (wantsHindi && (r.stream.audioInfo.contains("Hindi", ignoreCase = true) || r.stream.isMultiAudio)) score += 500
+                    if (r.stream.serverName.equals("CF Storage", ignoreCase = true) || r.stream.serverName.contains("CF Storage", ignoreCase = true)) score += 500
+                    if (r.stream.serverName.equals("CF Worker", ignoreCase = true) || r.stream.serverName.contains("CF Worker", ignoreCase = true)) score += 450
+                    if (r.stream.serverName.equals("Gofile", ignoreCase = true)) score += 420
+                    if (r.stream.serverName.equals("filepress", ignoreCase = true) || r.stream.serverName.contains("filepress", ignoreCase = true)) score += 400
+                    if (r.stream.serverName.equals("Pixeldrain", ignoreCase = true) || r.stream.serverName.equals("Buzzheavier", ignoreCase = true)) score += 380
+                    if (r.stream.serverName.equals("Transfer.it", ignoreCase = true)) score += 350
+                    if (r.stream.serverName.equals("ResumeCloud", ignoreCase = true) || r.stream.serverName.equals("ResumeBot", ignoreCase = true) || r.stream.serverName.equals("HubCdn", ignoreCase = true)) score += 320
+                    if (r.stream.serverName.contains("FastDL", ignoreCase = true) || r.stream.serverName.equals("Instant Download", ignoreCase = true)) score += 300
+                    if (r.stream.serverName.contains("GDrive", ignoreCase = true) || r.stream.url.contains("googleusercontent.com", ignoreCase = true)) score += 200
+
+                    // Penalize Dolby Vision / HEVC 10-bit which cause decoder failure on devices without DV Profile 8
+                    if (r.stream.title.contains("Dolby Vision", ignoreCase = true) || r.stream.title.contains(" DV ", ignoreCase = true)) {
+                        score -= 200
+                    }
+                    if (r.stream.title.contains("10Bit", ignoreCase = true) || r.stream.title.contains("HEVC", ignoreCase = true)) {
+                        score -= 50
+                    }
+
+                    when (r.stream.qualityBadge) {
+                        "1080p" -> score += 100
+                        "720p" -> score += 80
+                        "4K", "2160p" -> score += 50
+                        else -> score += 40
+                    }
+                    score
+                }.thenBy { it.latencyMs }
+            ).first().stream
+
+            Log.i(TAG, "Selected fastest healthy stream [${best.serverName}]: ${best.url}")
+            return@withContext best
+        }
+
+        // If all probed streams in batch failed, fall back to first unfailed stream
+        return@withContext eligible.firstOrNull()
+    }
+}

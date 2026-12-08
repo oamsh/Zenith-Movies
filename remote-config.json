@@ -1,0 +1,71 @@
+{
+  "schemaVersion": 1,
+  "configVersion": 1,
+  "minAppVersionCode": 1,
+  "theme": {
+    "accentColorHex": "#E50914",
+    "secondaryAccentHex": "#FF4B5C"
+  },
+  "sectionOrder": [
+    "hero",
+    "trending",
+    "continue_watching",
+    "popular",
+    "genre_28",
+    "genre_27",
+    "genre_878",
+    "genre_53",
+    "genre_35",
+    "genre_10749",
+    "genre_12",
+    "genre_16",
+    "genre_18",
+    "genre_9648"
+  ],
+  "visibleSections": {
+    "hero": true,
+    "trending": true,
+    "continue_watching": true,
+    "popular": true,
+    "promo_banner": false
+  },
+  "categoryTitles": {
+    "trending": "Trending Now",
+    "popular": "Popular",
+    "genre_28": "Action",
+    "genre_27": "Horror & Suspense",
+    "genre_878": "Science Fiction",
+    "genre_53": "Thrillers & Crime",
+    "genre_35": "Comedy & Laughs",
+    "genre_10749": "Romance & Drama",
+    "genre_12": "Action & Adventure",
+    "genre_16": "Animation & Anime",
+    "genre_18": "Critically Acclaimed Drama",
+    "genre_9648": "Mystery & Whodunit"
+  },
+  "uiLabels": {
+    "search_hint": "Search movies, TV series, genres, artist...",
+    "see_all_action": "See All"
+  },
+  "promoBanner": {
+    "enabled": false,
+    "title": "",
+    "message": "",
+    "ctaLabel": "Explore",
+    "isTv": false,
+    "accentHex": "#E50914"
+  },
+  "featuredBanners": [],
+  "replaceHeroWithRemoteBanners": false,
+  "customCategories": [],
+  "features": {
+    "enableMovieBoxFallback": true,
+    "enableVidLinkFallback": true,
+    "enableVidFastFallback": true,
+    "enableAutoUpdateCheck": true,
+    "showHeroPlayButton": true,
+    "showTop10Badges": true,
+    "showSearchBar": true,
+    "showDownloadsTab": true
+  }
+}

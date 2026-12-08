@@ -1,0 +1,18 @@
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp"
+    android:height="24dp"
+    android:viewportWidth="24"
+    android:viewportHeight="24">
+    <!-- Bookmark Duotone Fill (25% opacity) -->
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:fillAlpha="0.25"
+        android:pathData="M6,4a2,2 0,0 1,2 -2h8a2,2 0,0 1,2 2v17l-6,-3.5l-6,3.5z"/>
+    <!-- Bookmark Outline -->
+    <path
+        android:strokeColor="#FFFFFFFF"
+        android:strokeWidth="1.8"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round"
+        android:pathData="M6,4a2,2 0,0 1,2 -2h8a2,2 0,0 1,2 2v17l-6,-3.5l-6,3.5z"/>
+</vector>

@@ -1,0 +1,895 @@
+package com.oam.zenithmovies.ui.common
+
+import android.os.Build
+import androidx.activity.compose.BackHandler
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxScope
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.RowScope
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.displayCutoutPadding
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.offset
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateMapOf
+import androidx.compose.runtime.remember
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Shape
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.positionInParent
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.DpOffset
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.compose.ui.util.lerp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
+import com.kyant.backdrop.Backdrop
+import com.kyant.backdrop.backdrops.LayerBackdrop
+import com.kyant.backdrop.backdrops.layerBackdrop
+import com.kyant.backdrop.backdrops.rememberCombinedBackdrop
+import com.kyant.backdrop.backdrops.rememberLayerBackdrop
+import com.kyant.backdrop.drawBackdrop
+import com.kyant.backdrop.effects.blur
+import com.kyant.backdrop.effects.lens
+import com.kyant.backdrop.effects.vibrancy
+import com.kyant.backdrop.highlight.Highlight
+import com.kyant.backdrop.highlight.HighlightStyle
+import com.kyant.backdrop.shadow.InnerShadow
+import com.kyant.backdrop.shadow.Shadow
+import com.oam.zenithmovies.core.haptics.ZenithHaptics
+import compose.icons.TablerIcons
+import compose.icons.tablericons.Search
+import compose.icons.tablericons.X
+import kotlinx.coroutines.launch
+import kotlin.math.abs
+import kotlin.math.roundToInt
+
+private val DefaultFallbackBorderBrush = Brush.verticalGradient(
+    colors = listOf(
+        Color.White.copy(alpha = 0.36f),
+        Color.White.copy(alpha = 0.10f),
+        Color.White.copy(alpha = 0.22f)
+    )
+)
+
+/**
+ * Shared iOS 26 Liquid Glass surface modifier backed by [Backdrop].
+ *
+ * Applies live backdrop blur (`API 31+`), AGSL optical lens refraction + chromatic dispersion
+ * + directional specular rim highlight (`API 33+`), and crisp translucent fallbacks down to `API 24`.
+ */
+@Composable
+fun Modifier.liquidGlassSurface(
+    backdrop: Backdrop,
+    shape: Shape,
+    blurRadius: Dp = 12.dp,
+    refractionHeight: Dp = 10.dp,
+    refractionAmount: Dp = 22.dp,
+    surfaceTint: Color = Color(0xFF14151E).copy(alpha = 0.44f),
+    fallbackTint: Color = Color(0xFF14151C).copy(alpha = 0.86f),
+    highlightAlpha: Float = 0.58f,
+    shadowRadius: Dp = 14.dp,
+    shadowAlpha: Float = 0.48f,
+    innerShadowColor: Color = Color.Transparent,
+    innerShadowRadius: Dp = 10.dp,
+    borderWidth: Dp = 0.85.dp,
+    chromaticAberration: Boolean = true,
+    depthEffect: Boolean = true
+): Modifier {
+    val isApi33Plus = Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU
+    val isApi31Plus = Build.VERSION.SDK_INT >= Build.VERSION_CODES.S
+
+    return this
+        .drawBackdrop(
+            backdrop = backdrop,
+            shape = { shape },
+            effects = {
+                vibrancy()
+                if (blurRadius > 0.dp) {
+                    blur(blurRadius.toPx())
+                }
+                lens(
+                    refractionHeight = refractionHeight.toPx(),
+                    refractionAmount = refractionAmount.toPx(),
+                    depthEffect = depthEffect,
+                    chromaticAberration = chromaticAberration
+                )
+            },
+            highlight = {
+                if (isApi33Plus && highlightAlpha > 0f) {
+                    Highlight(
+                        width = borderWidth,
+                        blurRadius = 1.dp,
+                        alpha = highlightAlpha,
+                        style = HighlightStyle.Default
+                    )
+                } else {
+                    null
+                }
+            },
+            shadow = {
+                if (shadowRadius > 0.dp && shadowAlpha > 0f) {
+                    Shadow(
+                        radius = shadowRadius,
+                        offset = DpOffset(0.dp, 4.dp),
+                        color = Color.Black.copy(alpha = shadowAlpha)
+                    )
+                } else {
+                    null
+                }
+            },
+            innerShadow = {
+                if (innerShadowColor.alpha > 0f) {
+                    InnerShadow(
+                        radius = innerShadowRadius,
+                        offset = DpOffset.Zero,
+                        color = innerShadowColor
+                    )
+                } else {
+                    null
+                }
+            },
+            onDrawSurface = {
+                drawRect(if (isApi31Plus) surfaceTint else fallbackTint)
+            }
+        )
+        .then(
+            if (!isApi33Plus && borderWidth > 0.dp) {
+                Modifier.border(borderWidth, DefaultFallbackBorderBrush, shape)
+            } else {
+                Modifier
+            }
+        )
+}
+
+/**
+ * Floating circular Liquid Glass icon button (Back, Download, Info badges over posters).
+ */
+@Composable
+fun LiquidGlassIconButton(
+    icon: ImageVector,
+    contentDescription: String?,
+    backdrop: Backdrop,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    size: Dp = 42.dp,
+    iconSize: Dp = 22.dp,
+    tint: Color = Color.White,
+    surfaceTint: Color = Color(0xFF14151E).copy(alpha = 0.42f),
+    fallbackTint: Color = Color(0xFF14151E).copy(alpha = 0.84f)
+) {
+    val interactionSource = remember { MutableInteractionSource() }
+    val isPressed by interactionSource.collectIsPressedAsState()
+    val pressScale by animateFloatAsState(
+        targetValue = if (isPressed) 0.88f else 1f,
+        animationSpec = spring(dampingRatio = 0.6f, stiffness = 500f),
+        label = "GlassCircleButtonScale"
+    )
+
+    Box(
+        contentAlignment = Alignment.Center,
+        modifier = modifier
+            .size(size)
+            .graphicsLayer {
+                scaleX = pressScale
+                scaleY = pressScale
+            }
+            .liquidGlassSurface(
+                backdrop = backdrop,
+                shape = CircleShape,
+                blurRadius = 10.dp,
+                refractionHeight = 9.dp,
+                refractionAmount = 20.dp,
+                surfaceTint = surfaceTint,
+                fallbackTint = fallbackTint,
+                highlightAlpha = 0.65f,
+                shadowRadius = 12.dp,
+                shadowAlpha = 0.45f,
+                innerShadowColor = Color.White.copy(alpha = 0.14f)
+            )
+            .clip(CircleShape)
+            .clickable(
+                interactionSource = interactionSource,
+                indication = null,
+                onClick = onClick
+            )
+    ) {
+        Icon(
+            imageVector = icon,
+            contentDescription = contentDescription,
+            tint = tint,
+            modifier = Modifier.size(iconSize)
+        )
+    }
+}
+
+/**
+ * Non-interactive circular Liquid Glass badge (for center Play badges inside clickable poster cards).
+ */
+@Composable
+fun LiquidGlassCircleBadge(
+    icon: ImageVector,
+    contentDescription: String?,
+    backdrop: Backdrop,
+    modifier: Modifier = Modifier,
+    size: Dp = 38.dp,
+    iconSize: Dp = 18.dp,
+    tint: Color = Color.White
+) {
+    Box(
+        contentAlignment = Alignment.Center,
+        modifier = modifier
+            .size(size)
+            .liquidGlassSurface(
+                backdrop = backdrop,
+                shape = CircleShape,
+                blurRadius = 8.dp,
+                refractionHeight = 8.dp,
+                refractionAmount = 18.dp,
+                surfaceTint = Color(0xFF161822).copy(alpha = 0.40f),
+                fallbackTint = Color(0xFF161822).copy(alpha = 0.80f),
+                highlightAlpha = 0.68f,
+                shadowRadius = 10.dp,
+                shadowAlpha = 0.48f,
+                innerShadowColor = Color.White.copy(alpha = 0.18f)
+            )
+    ) {
+        Icon(
+            imageVector = icon,
+            contentDescription = contentDescription,
+            tint = tint,
+            modifier = Modifier.size(iconSize)
+        )
+    }
+}
+
+/**
+ * Pill / capsule Liquid Glass action button for primary "Play" / "Resume" and dark glass actions.
+ */
+@Composable
+fun LiquidGlassPillButton(
+    backdrop: Backdrop,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    shape: Shape = RoundedCornerShape(24.dp),
+    isPrimaryGlass: Boolean = true,
+    surfaceTint: Color = if (isPrimaryGlass) Color.White.copy(alpha = 0.24f) else Color(0xFF1C1E2B).copy(alpha = 0.56f),
+    fallbackTint: Color = if (isPrimaryGlass) Color.White.copy(alpha = 0.26f) else Color(0xFF1E202C).copy(alpha = 0.90f),
+    contentPadding: PaddingValues = PaddingValues(horizontal = 20.dp, vertical = 11.dp),
+    content: @Composable RowScope.() -> Unit
+) {
+    val interactionSource = remember { MutableInteractionSource() }
+    val isPressed by interactionSource.collectIsPressedAsState()
+    val pressScale by animateFloatAsState(
+        targetValue = if (isPressed) 0.95f else 1f,
+        animationSpec = spring(dampingRatio = 0.65f, stiffness = 480f),
+        label = "GlassPillScale"
+    )
+
+    Row(
+        horizontalArrangement = Arrangement.Center,
+        verticalAlignment = Alignment.CenterVertically,
+        modifier = modifier
+            .graphicsLayer {
+                scaleX = pressScale
+                scaleY = pressScale
+            }
+            .liquidGlassSurface(
+                backdrop = backdrop,
+                shape = shape,
+                blurRadius = 12.dp,
+                refractionHeight = 9.dp,
+                refractionAmount = 20.dp,
+                surfaceTint = surfaceTint,
+                fallbackTint = fallbackTint,
+                highlightAlpha = if (isPrimaryGlass) 0.78f else 0.55f,
+                shadowRadius = 14.dp,
+                shadowAlpha = 0.42f,
+                innerShadowColor = if (isPrimaryGlass) Color.White.copy(alpha = 0.26f) else Color.White.copy(alpha = 0.10f)
+            )
+            .clip(shape)
+            .clickable(
+                interactionSource = interactionSource,
+                indication = null,
+                onClick = onClick
+            )
+            .padding(contentPadding),
+        content = content
+    )
+}
+
+/**
+ * Floating iOS 26 Liquid Glass search capsule used on Movies and TV Shows screens.
+ */
+@Composable
+fun LiquidGlassSearchField(
+    query: String,
+    onQueryChange: (String) -> Unit,
+    placeholder: String,
+    backdrop: Backdrop,
+    modifier: Modifier = Modifier
+) {
+    val context = LocalContext.current
+    val searchShape = remember { RoundedCornerShape(24.dp) }
+
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        modifier = modifier
+            .fillMaxWidth()
+            .height(46.dp)
+            .liquidGlassSurface(
+                backdrop = backdrop,
+                shape = searchShape,
+                blurRadius = 14.dp,
+                refractionHeight = 10.dp,
+                refractionAmount = 22.dp,
+                surfaceTint = Color(0xFF14151E).copy(alpha = 0.44f),
+                fallbackTint = Color(0xFF151620).copy(alpha = 0.88f),
+                highlightAlpha = 0.62f,
+                shadowRadius = 14.dp,
+                shadowAlpha = 0.45f,
+                innerShadowColor = Color.White.copy(alpha = 0.12f)
+            )
+            .padding(horizontal = 14.dp)
+    ) {
+        Icon(
+            imageVector = TablerIcons.Search,
+            contentDescription = "Search",
+            tint = Color.White.copy(alpha = 0.85f),
+            modifier = Modifier.size(19.dp)
+        )
+
+        Spacer(modifier = Modifier.width(10.dp))
+
+        Box(modifier = Modifier.weight(1f)) {
+            if (query.isEmpty()) {
+                Text(
+                    text = placeholder,
+                    color = Color.White.copy(alpha = 0.52f),
+                    fontSize = 13.5.sp,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+            BasicTextField(
+                value = query,
+                onValueChange = onQueryChange,
+                singleLine = true,
+                textStyle = TextStyle(
+                    color = Color.White,
+                    fontSize = 14.sp,
+                    fontWeight = FontWeight.Medium
+                ),
+                cursorBrush = SolidColor(Color(0xFFE50914)),
+                modifier = Modifier.fillMaxWidth()
+            )
+        }
+
+        if (query.isNotEmpty()) {
+            IconButton(
+                onClick = {
+                    ZenithHaptics.tick(context)
+                    onQueryChange("")
+                },
+                modifier = Modifier.size(26.dp)
+            ) {
+                Icon(
+                    imageVector = TablerIcons.X,
+                    contentDescription = "Clear search",
+                    tint = Color.White.copy(alpha = 0.82f),
+                    modifier = Modifier.size(16.dp)
+                )
+            }
+        }
+    }
+}
+
+/**
+ * Horizontal genre chip bar with a sliding, resizing iOS 26 Liquid Glass droplet capsule
+ * that glides smoothly between variable-width chips and refracts the content behind it.
+ */
+@Composable
+fun LiquidGlassFilterChipBar(
+    labels: List<String>,
+    selectedIndex: Int,
+    backdrop: LayerBackdrop,
+    onSelected: (Int) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val context = LocalContext.current
+    val density = LocalDensity.current
+    val scrollState = rememberScrollState()
+    val chipBounds = remember { mutableStateMapOf<Int, Pair<Float, Float>>() }
+    val panelBackdrop = rememberLayerBackdrop()
+    val chipsRowBackdrop = rememberLayerBackdrop()
+    val dropletBackdrop = rememberCombinedBackdrop(panelBackdrop, chipsRowBackdrop)
+    val pillShape = remember { RoundedCornerShape(20.dp) }
+    val dockShape = remember { RoundedCornerShape(24.dp) }
+
+    val safeSelected = selectedIndex.coerceIn(0, (labels.size - 1).coerceAtLeast(0))
+    val targetBounds = chipBounds[safeSelected]
+
+    val animatedLeftPx = remember { Animatable(0f) }
+    val animatedWidthPx = remember { Animatable(0f) }
+
+    LaunchedEffect(safeSelected, targetBounds) {
+        if (targetBounds != null) {
+            val (targetLeft, targetWidth) = targetBounds
+            if (animatedWidthPx.value <= 0f) {
+                animatedLeftPx.snapTo(targetLeft)
+                animatedWidthPx.snapTo(targetWidth)
+            } else {
+                launch {
+                    animatedLeftPx.animateTo(
+                        targetValue = targetLeft,
+                        animationSpec = spring(
+                            dampingRatio = 0.72f,
+                            stiffness = 380f
+                        )
+                    )
+                }
+                launch {
+                    animatedWidthPx.animateTo(
+                        targetValue = targetWidth,
+                        animationSpec = spring(
+                            dampingRatio = 0.74f,
+                            stiffness = 400f
+                        )
+                    )
+                }
+            }
+        }
+    }
+
+    // Smoothly scroll selected chip comfortably into view
+    LaunchedEffect(safeSelected, targetBounds) {
+        if (targetBounds != null) {
+            val targetScroll = (targetBounds.first - with(density) { 48.dp.toPx() })
+                .roundToInt()
+                .coerceAtLeast(0)
+            scrollState.animateScrollTo(targetScroll)
+        }
+    }
+
+    val isApi33Plus = Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU
+    val isApi31Plus = Build.VERSION.SDK_INT >= Build.VERSION_CODES.S
+    val fallbackRedBorder = remember {
+        Brush.verticalGradient(
+            colors = listOf(
+                Color.White.copy(alpha = 0.45f),
+                Color(0xFFE50914).copy(alpha = 0.35f)
+            )
+        )
+    }
+
+    Box(
+        modifier = modifier
+            .fillMaxWidth()
+            .padding(horizontal = 16.dp, vertical = 4.dp)
+            .height(42.dp)
+    ) {
+        // Outer translucent glass dock behind all filter chips
+        Box(
+            modifier = Modifier
+                .matchParentSize()
+                .layerBackdrop(panelBackdrop)
+                .liquidGlassSurface(
+                    backdrop = backdrop,
+                    shape = dockShape,
+                    blurRadius = 12.dp,
+                    refractionHeight = 8.dp,
+                    refractionAmount = 18.dp,
+                    surfaceTint = Color(0xFF14151E).copy(alpha = 0.42f),
+                    fallbackTint = Color(0xFF161620).copy(alpha = 0.86f),
+                    highlightAlpha = 0.52f,
+                    shadowRadius = 10.dp,
+                    shadowAlpha = 0.40f
+                )
+        )
+
+        Box(
+            modifier = Modifier
+                .matchParentSize()
+                .clip(dockShape)
+                .horizontalScroll(scrollState)
+                .padding(horizontal = 4.dp, vertical = 4.dp)
+        ) {
+            val motionStrength = if (targetBounds != null && animatedWidthPx.value > 0f) {
+                (abs(animatedLeftPx.velocity) / 1200f).coerceIn(0f, 1f)
+            } else {
+                0f
+            }
+
+            // Base labels captured for optical refraction inside the sliding glass droplet
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier.layerBackdrop(chipsRowBackdrop)
+            ) {
+                labels.forEachIndexed { index, label ->
+                    val isSelected = index == safeSelected
+                    val textColor by animateColorAsState(
+                        targetValue = if (isSelected) Color.White else Color(0xC4DFDFE8),
+                        animationSpec = tween(durationMillis = 180),
+                        label = "FilterChipTextColor"
+                    )
+                    Box(
+                        contentAlignment = Alignment.Center,
+                        modifier = Modifier
+                            .height(34.dp)
+                            .onGloballyPositioned { coords ->
+                                chipBounds[index] =
+                                    coords.positionInParent().x to coords.size.width.toFloat()
+                            }
+                            .clip(pillShape)
+                            .clickable {
+                                ZenithHaptics.tick(context)
+                                onSelected(index)
+                            }
+                            .padding(horizontal = 14.dp)
+                    ) {
+                        Text(
+                            text = label,
+                            color = textColor,
+                            fontSize = 12.sp,
+                            fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
+                            maxLines = 1,
+                            softWrap = false
+                        )
+                    }
+                }
+            }
+
+            // Sliding Liquid Glass Droplet Pill refracting both dock background and chip text
+            if (animatedWidthPx.value > 0f) {
+                Box(
+                    modifier = Modifier
+                        .offset { IntOffset(animatedLeftPx.value.roundToInt(), 0) }
+                        .width(with(density) { animatedWidthPx.value.toDp() })
+                        .height(34.dp)
+                        .drawBackdrop(
+                            backdrop = dropletBackdrop,
+                            shape = { pillShape },
+                            effects = {
+                                if (motionStrength > 0.03f) {
+                                    blur(0.4f.dp.toPx() * motionStrength)
+                                }
+                                lens(
+                                    refractionHeight = lerp(7f, 13f, motionStrength).dp.toPx(),
+                                    refractionAmount = lerp(15f, 26f, motionStrength).dp.toPx(),
+                                    depthEffect = true,
+                                    chromaticAberration = true
+                                )
+                            },
+                            highlight = {
+                                if (isApi33Plus) {
+                                    Highlight(
+                                        width = 0.85.dp,
+                                        blurRadius = 1.dp,
+                                        alpha = lerp(0.70f, 0.92f, motionStrength),
+                                        style = HighlightStyle.Default
+                                    )
+                                } else {
+                                    null
+                                }
+                            },
+                            innerShadow = {
+                                InnerShadow(
+                                    radius = 10.dp,
+                                    offset = DpOffset.Zero,
+                                    color = Color.White.copy(alpha = lerp(0.18f, 0.30f, motionStrength))
+                                )
+                            },
+                            layerBlock = {
+                                val boost = 1f + 0.07f * motionStrength
+                                scaleX = boost + motionStrength * 0.08f
+                                scaleY = boost
+                            },
+                            onDrawSurface = {
+                                val alpha = if (isApi31Plus) {
+                                    lerp(0.46f, 0.24f, motionStrength)
+                                } else {
+                                    lerp(0.68f, 0.45f, motionStrength)
+                                }
+                                drawRect(Color(0xFFE50914).copy(alpha = alpha))
+                            }
+                        )
+                        .then(
+                            if (!isApi33Plus) {
+                                Modifier.border(0.85.dp, fallbackRedBorder, pillShape)
+                            } else {
+                                Modifier
+                            }
+                        )
+                )
+            }
+        }
+    }
+}
+
+/**
+ * Dark background container providing a full-bounds [LayerBackdrop] to sibling glass components
+ * inside scrollable feeds or modal bars where self-capturing a parent feed would cycle.
+ */
+@Composable
+fun LiquidGlassDarkCanvas(
+    modifier: Modifier = Modifier,
+    color: Color = Color.Black,
+    content: @Composable (backdrop: LayerBackdrop) -> Unit
+) {
+    val backdrop = rememberLayerBackdrop()
+    Box(modifier = modifier) {
+        Box(
+            modifier = Modifier
+                .matchParentSize()
+                .layerBackdrop(backdrop)
+                .background(color)
+        )
+        content(backdrop)
+    }
+}
+
+/**
+ * Full-screen Liquid Glass modal overlay capturing the live scene [backdrop] behind an animated
+ * spring-scaled card, providing a separate [LayerBackdrop] of the blurred panel surface to
+ * nested child glass controls without self-capture cycles.
+ */
+@Composable
+fun LiquidGlassModalOverlay(
+    backdrop: LayerBackdrop?,
+    onDismiss: () -> Unit,
+    modifier: Modifier = Modifier,
+    shape: Shape = RoundedCornerShape(22.dp),
+    scrimAlpha: Float = 0.56f,
+    overlayPadding: PaddingValues = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
+    blurRadius: Dp = 24.dp,
+    refractionHeight: Dp = 14.dp,
+    refractionAmount: Dp = 28.dp,
+    surfaceTint: Color = Color(0xFF13141E).copy(alpha = 0.56f),
+    fallbackTint: Color = Color(0xEE141520),
+    highlightAlpha: Float = 0.68f,
+    shadowRadius: Dp = 28.dp,
+    shadowAlpha: Float = 0.64f,
+    innerShadowColor: Color = Color.White.copy(alpha = 0.14f),
+    cardModifier: Modifier = Modifier,
+    content: @Composable (innerBackdrop: LayerBackdrop) -> Unit
+) {
+    if (backdrop != null) {
+        BackHandler(enabled = true, onBack = onDismiss)
+
+        val enterAlpha = remember { Animatable(0f) }
+        val enterScale = remember { Animatable(0.93f) }
+        LaunchedEffect(Unit) {
+            launch {
+                enterAlpha.animateTo(1f, animationSpec = tween(durationMillis = 220))
+            }
+            launch {
+                enterScale.animateTo(
+                    targetValue = 1f,
+                    animationSpec = spring(
+                        dampingRatio = Spring.DampingRatioLowBouncy,
+                        stiffness = Spring.StiffnessMediumLow
+                    )
+                )
+            }
+        }
+
+        Box(
+            modifier = modifier
+                .fillMaxSize()
+                .background(Color.Black.copy(alpha = scrimAlpha * enterAlpha.value))
+                .clickable(
+                    interactionSource = remember { MutableInteractionSource() },
+                    indication = null,
+                    onClick = onDismiss
+                )
+                .displayCutoutPadding()
+                .padding(overlayPadding),
+            contentAlignment = Alignment.Center
+        ) {
+            GlassModalCardBody(
+                outerBackdrop = backdrop,
+                shape = shape,
+                blurRadius = blurRadius,
+                refractionHeight = refractionHeight,
+                refractionAmount = refractionAmount,
+                surfaceTint = surfaceTint,
+                fallbackTint = fallbackTint,
+                highlightAlpha = highlightAlpha,
+                shadowRadius = shadowRadius,
+                shadowAlpha = shadowAlpha,
+                innerShadowColor = innerShadowColor,
+                modifier = cardModifier
+                    .graphicsLayer {
+                        alpha = enterAlpha.value
+                        scaleX = enterScale.value
+                        scaleY = enterScale.value
+                    }
+                    .clickable(
+                        interactionSource = remember { MutableInteractionSource() },
+                        indication = null,
+                        onClick = {}
+                    ),
+                content = content
+            )
+        }
+    } else {
+        Dialog(
+            onDismissRequest = onDismiss,
+            properties = DialogProperties(usePlatformDefaultWidth = false)
+        ) {
+            LiquidGlassDarkCanvas(
+                color = Color(0xFF0E0F16),
+                modifier = cardModifier.clip(shape)
+            ) { fallbackBackdrop ->
+                GlassModalCardBody(
+                    outerBackdrop = fallbackBackdrop,
+                    shape = shape,
+                    blurRadius = blurRadius,
+                    refractionHeight = refractionHeight,
+                    refractionAmount = refractionAmount,
+                    surfaceTint = surfaceTint,
+                    fallbackTint = fallbackTint,
+                    highlightAlpha = highlightAlpha,
+                    shadowRadius = shadowRadius,
+                    shadowAlpha = shadowAlpha,
+                    innerShadowColor = innerShadowColor,
+                    modifier = Modifier.fillMaxWidth(),
+                    content = content
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun GlassModalCardBody(
+    outerBackdrop: LayerBackdrop,
+    shape: Shape,
+    blurRadius: Dp,
+    refractionHeight: Dp,
+    refractionAmount: Dp,
+    surfaceTint: Color,
+    fallbackTint: Color,
+    highlightAlpha: Float,
+    shadowRadius: Dp,
+    shadowAlpha: Float,
+    innerShadowColor: Color,
+    modifier: Modifier = Modifier,
+    content: @Composable (innerBackdrop: LayerBackdrop) -> Unit
+) {
+    val cardSurfaceBackdrop = rememberLayerBackdrop()
+    Box(modifier = modifier) {
+        Box(
+            modifier = Modifier
+                .matchParentSize()
+                .layerBackdrop(cardSurfaceBackdrop)
+                .liquidGlassSurface(
+                    backdrop = outerBackdrop,
+                    shape = shape,
+                    blurRadius = blurRadius,
+                    refractionHeight = refractionHeight,
+                    refractionAmount = refractionAmount,
+                    surfaceTint = surfaceTint,
+                    fallbackTint = fallbackTint,
+                    highlightAlpha = highlightAlpha,
+                    shadowRadius = shadowRadius,
+                    shadowAlpha = shadowAlpha,
+                    innerShadowColor = innerShadowColor
+                )
+        )
+        content(cardSurfaceBackdrop)
+    }
+}
+
+/**
+ * Reusable inner Liquid Glass card / chip / selectable row inside a player modal surface.
+ */
+@Composable
+fun LiquidGlassCardItem(
+    backdrop: Backdrop,
+    modifier: Modifier = Modifier,
+    shape: Shape = RoundedCornerShape(14.dp),
+    isSelected: Boolean = false,
+    accentColor: Color = Color(0xFF9D7BFF),
+    selectedTint: Color = Color(0xFF281F4D).copy(alpha = 0.54f),
+    defaultTint: Color = Color(0xFF1A1C28).copy(alpha = 0.44f),
+    selectedBorderColor: Color = accentColor.copy(alpha = 0.85f),
+    defaultBorderColor: Color = Color.White.copy(alpha = 0.14f),
+    onClick: (() -> Unit)? = null,
+    content: @Composable BoxScope.() -> Unit
+) {
+    val interactionSource = remember { MutableInteractionSource() }
+    val isPressed by interactionSource.collectIsPressedAsState()
+    val pressScale by animateFloatAsState(
+        targetValue = if (onClick != null && isPressed) 0.97f else 1f,
+        animationSpec = spring(dampingRatio = 0.65f, stiffness = 480f),
+        label = "GlassCardItemScale"
+    )
+
+    Box(
+        modifier = modifier
+            .graphicsLayer {
+                if (onClick != null) {
+                    scaleX = pressScale
+                    scaleY = pressScale
+                }
+            }
+            .liquidGlassSurface(
+                backdrop = backdrop,
+                shape = shape,
+                blurRadius = 9.dp,
+                refractionHeight = 6.dp,
+                refractionAmount = 13.dp,
+                surfaceTint = if (isSelected) selectedTint else defaultTint,
+                fallbackTint = if (isSelected) selectedTint.copy(alpha = 0.90f) else Color(0xFF1A1C28).copy(alpha = 0.86f),
+                highlightAlpha = if (isSelected) 0.76f else 0.40f,
+                shadowRadius = 0.dp,
+                shadowAlpha = 0f,
+                innerShadowColor = if (isSelected) Color.White.copy(alpha = 0.20f) else Color.White.copy(alpha = 0.06f)
+            )
+            .border(
+                BorderStroke(
+                    width = if (isSelected) 1.25.dp else 0.85.dp,
+                    color = if (isSelected) selectedBorderColor else defaultBorderColor
+                ),
+                shape = shape
+            )
+            .clip(shape)
+            .then(
+                if (onClick != null) {
+                    Modifier.clickable(
+                        interactionSource = interactionSource,
+                        indication = null,
+                        onClick = onClick
+                    )
+                } else {
+                    Modifier
+                }
+            ),
+        content = content
+    )
+}

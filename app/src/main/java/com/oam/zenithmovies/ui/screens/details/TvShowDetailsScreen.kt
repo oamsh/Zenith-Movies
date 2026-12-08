@@ -1,0 +1,1416 @@
+package com.oam.zenithmovies.ui.screens.details
+
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowLeft
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
+import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.Download
+import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import compose.icons.TablerIcons
+import compose.icons.tablericons.ArrowLeft
+import compose.icons.tablericons.ChevronRight
+import compose.icons.tablericons.Download
+import compose.icons.tablericons.PlayerPlay
+import compose.icons.tablericons.Refresh
+import androidx.compose.foundation.layout.fillMaxHeight
+import com.kyant.backdrop.backdrops.layerBackdrop
+import com.kyant.backdrop.backdrops.rememberLayerBackdrop
+import com.oam.zenithmovies.ui.common.LiquidGlassDarkCanvas
+import com.oam.zenithmovies.ui.common.LiquidGlassIconButton
+import com.oam.zenithmovies.ui.common.LiquidGlassPillButton
+import com.oam.zenithmovies.ui.screens.main.floatingBottomBarClearance
+import android.util.Log
+import android.widget.Toast
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.material.icons.filled.Schedule
+import com.oam.zenithmovies.data.api.TmdbReleaseHelper
+import com.oam.zenithmovies.core.haptics.ZenithHaptics
+import com.oam.zenithmovies.data.provider.MultiProviderResolver
+import com.oam.zenithmovies.data.provider.VegaMoviesProvider
+import com.oam.zenithmovies.data.repository.PlaybackServerPreferenceManager
+import com.oam.zenithmovies.data.repository.WatchProgressItem
+import com.oam.zenithmovies.data.repository.WatchProgressRepository
+import com.oam.zenithmovies.streaming.model.StreamItem
+import com.oam.zenithmovies.streaming.model.StreamMediaType
+import com.oam.zenithmovies.ui.common.DetailsScreenSkeleton
+import com.oam.zenithmovies.ui.screens.player.DownloadDialog
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.joinAll
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import coil.compose.AsyncImage
+import com.oam.zenithmovies.data.api.CastMemberDto
+import com.oam.zenithmovies.data.api.TvDetailsDto
+import com.oam.zenithmovies.data.api.TvDto
+import com.oam.zenithmovies.data.api.TvEpisodeDto
+import com.oam.zenithmovies.data.api.TvSeasonSummaryDto
+import com.oam.zenithmovies.data.repository.MovieRepository
+import com.oam.zenithmovies.ui.screens.player.PlayerActivity
+
+@Composable
+fun TvShowDetailsScreen(
+    tvId: Int,
+    onBackClick: () -> Unit,
+    onTvClick: (Int) -> Unit,
+    onOpenCastScreen: (title: String, cast: List<CastMemberDto>) -> Unit,
+    repository: MovieRepository = remember { MovieRepository() }
+) {
+    val context = LocalContext.current
+    val scrollState = rememberScrollState()
+    val watchProgressRepo = remember { WatchProgressRepository.getInstance(context) }
+    val continueWatchingList by watchProgressRepo.continueWatchingList.collectAsState()
+    val latestProgress = remember(continueWatchingList, tvId) {
+        continueWatchingList.filter { it.tmdbId == tvId && it.isTv }.maxByOrNull { it.updatedAt }
+            ?: watchProgressRepo.getLatestProgress(tvId, isTv = true)
+    }
+
+    var tvDetails by remember(tvId) { mutableStateOf<TvDetailsDto?>(null) }
+    var moreLikeThisTv by remember(tvId) { mutableStateOf<List<TvDto>>(emptyList()) }
+    var isLoading by remember(tvId) { mutableStateOf(true) }
+    var errorMessage by remember(tvId) { mutableStateOf<String?>(null) }
+
+    var selectedSeasonNumber by remember(tvId) { mutableIntStateOf(1) }
+    var selectedEpisodeNumber by remember(tvId) { mutableIntStateOf(1) }
+    var episodes by remember(tvId) { mutableStateOf<List<TvEpisodeDto>>(emptyList()) }
+    var isEpisodesLoading by remember(tvId) { mutableStateOf(false) }
+
+    var availableReleases by remember(tvId) { mutableStateOf<List<StreamItem>>(emptyList()) }
+    var selectedReleaseIndex by remember(tvId) { mutableIntStateOf(0) }
+    var showDownloadDialog by remember(tvId) { mutableStateOf(false) }
+    var isReleasesLoading by remember(tvId) { mutableStateOf(false) }
+
+    LaunchedEffect(tvId) {
+        isLoading = true
+        errorMessage = null
+        scrollState.scrollTo(0)
+
+        repository.getTvDetails(tvId)
+            .onSuccess { details ->
+                tvDetails = details
+                val validSeasons = details.seasons
+                    ?.filter { it.seasonNumber > 0 }
+                    ?.takeIf { it.isNotEmpty() }
+                    ?: details.seasons.orEmpty()
+
+                val initialSeason = validSeasons.firstOrNull()?.seasonNumber ?: 1
+                selectedSeasonNumber = initialSeason
+                selectedEpisodeNumber = 1
+
+                val combinedSimilar = (
+                    details.recommendations?.results.orEmpty() +
+                        details.similar?.results.orEmpty()
+                    )
+                    .distinctBy { it.id }
+                    .filter { it.id != tvId && !it.posterPath.isNullOrBlank() }
+
+                if (combinedSimilar.size >= 20) {
+                    moreLikeThisTv = combinedSimilar.take(20)
+                } else {
+                    val primaryGenreId = details.genres?.firstOrNull()?.id
+                    val fallbackList = if (primaryGenreId != null) {
+                        repository.getTvByGenre(primaryGenreId, limit = 30).getOrDefault(emptyList())
+                    } else {
+                        repository.getPopularTv(limit = 30).getOrDefault(emptyList())
+                    }
+                    moreLikeThisTv = (combinedSimilar + fallbackList)
+                        .distinctBy { it.id }
+                        .filter { it.id != tvId }
+                        .take(20)
+                }
+                isLoading = false
+            }
+            .onFailure { err ->
+                errorMessage = err.localizedMessage ?: "Failed to load TV show details"
+                isLoading = false
+            }
+    }
+
+    // Dynamically fetch episodes whenever selectedSeasonNumber changes
+    LaunchedEffect(tvId, selectedSeasonNumber, tvDetails != null) {
+        if (tvDetails == null) return@LaunchedEffect
+        isEpisodesLoading = true
+        repository.getTvSeasonDetails(tvId = tvId, seasonNumber = selectedSeasonNumber)
+            .onSuccess { seasonDetails ->
+                val epList = seasonDetails.episodes.orEmpty()
+                episodes = epList
+                selectedEpisodeNumber = epList.firstOrNull()?.episodeNumber ?: 1
+                isEpisodesLoading = false
+            }
+            .onFailure {
+                episodes = emptyList()
+                selectedEpisodeNumber = 1
+                isEpisodesLoading = false
+            }
+    }
+
+    // Dynamically fetch multi-language dub releases from MultiProvider & Vega for this TV episode
+    LaunchedEffect(tvId, selectedSeasonNumber, selectedEpisodeNumber, tvDetails != null, isEpisodesLoading) {
+        val curDetails = tvDetails ?: return@LaunchedEffect
+        if (isEpisodesLoading) return@LaunchedEffect
+
+        val selectedEp = episodes.firstOrNull { it.episodeNumber == selectedEpisodeNumber }
+        val selectedSeasonObj = curDetails.seasons?.firstOrNull { it.seasonNumber == selectedSeasonNumber }
+        val isEpisodeEarlyUnaired = curDetails.isEarlyProduction ||
+            (selectedEp?.isUnaired() == true) ||
+            (episodes.isEmpty() && (TmdbReleaseHelper.isFutureDate(selectedSeasonObj?.airDate) || curDetails.isUnreleased()))
+
+        if (isEpisodeEarlyUnaired) {
+            availableReleases = emptyList()
+            isReleasesLoading = false
+            return@LaunchedEffect
+        }
+
+        val prefersHindi = curDetails.originalLanguage?.equals("hi", ignoreCase = true) == true
+        isReleasesLoading = true
+        availableReleases = emptyList()
+
+        val collected = mutableListOf<StreamItem>()
+        val lock = Any()
+
+        val updateState: () -> Unit = {
+            val sorted = synchronized(lock) {
+                MultiProviderResolver.sortStreams(
+                    streams = collected.filter { it.url.startsWith("http", ignoreCase = true) }.distinctBy { it.url },
+                    preferredAudio = if (prefersHindi) "Hindi" else "English"
+                )
+            }
+            launch(Dispatchers.Main) {
+                availableReleases = sorted
+                if (sorted.isNotEmpty()) {
+                    if (selectedReleaseIndex !in sorted.indices) {
+                        val defaultIdx = if (prefersHindi) {
+                            sorted.indexOfFirst {
+                                it.audioInfo.contains("Hindi", ignoreCase = true) && it.qualityBadge == "1080p"
+                            }.takeIf { it >= 0 }
+                                ?: sorted.indexOfFirst { it.audioInfo.contains("Hindi", ignoreCase = true) }.takeIf { it >= 0 }
+                                ?: sorted.indexOfFirst { it.qualityBadge == "1080p" }.takeIf { it >= 0 }
+                                ?: 0
+                        } else {
+                            sorted.indexOfFirst {
+                                (it.audioInfo.contains("English", ignoreCase = true) || it.audioInfo.contains("Multi", ignoreCase = true)) && it.qualityBadge == "1080p"
+                            }.takeIf { it >= 0 }
+                                ?: sorted.indexOfFirst { it.qualityBadge == "1080p" }.takeIf { it >= 0 }
+                                ?: 0
+                        }
+                        selectedReleaseIndex = defaultIdx
+                    }
+                }
+            }
+        }
+
+        launch(Dispatchers.IO) {
+            // 1. Resolution via Smart Multi-Provider Fallback (VegaMovies primary -> MovieBox Web fallback)
+            val multiJob = launch {
+                try {
+                    MultiProviderResolver.resolveAllStreams(
+                        tmdbId = tvId,
+                        initialTitle = curDetails.name,
+                        isTv = true,
+                        season = selectedSeasonNumber,
+                        episode = selectedEpisodeNumber,
+                        imdbId = curDetails.imdbId,
+                        releaseYear = curDetails.firstAirDate?.take(4),
+                        preferredAudio = if (prefersHindi) "Hindi" else "English",
+                        onFirstStream = { first ->
+                            synchronized(lock) {
+                                if (first.url.startsWith("http", ignoreCase = true) && collected.none { it.url == first.url }) {
+                                    collected.add(first)
+                                }
+                            }
+                            updateState()
+                        },
+                        onStreamsUpdated = { updatedList ->
+                            synchronized(lock) {
+                                for (item in updatedList) {
+                                    if (item.url.startsWith("http", ignoreCase = true) && collected.none { it.url == item.url }) {
+                                        collected.add(item)
+                                    }
+                                }
+                            }
+                            updateState()
+                        }
+                    )
+                } catch (e: Exception) {
+                    Log.w("TvShowDetailsScreen", "MultiProviderResolver failed: ${e.message}")
+                }
+            }
+
+            multiJob.join()
+            withContext(Dispatchers.Main) {
+                isReleasesLoading = false
+            }
+        }
+    }
+
+    if (isLoading) {
+        DetailsScreenSkeleton()
+        return
+    }
+
+    val details = tvDetails
+    if (details == null) {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(Color.Black)
+                .statusBarsPadding(),
+            contentAlignment = Alignment.Center
+        ) {
+            IconButton(
+                onClick = onBackClick,
+                modifier = Modifier
+                    .align(Alignment.TopStart)
+                    .padding(16.dp)
+            ) {
+                Icon(
+                    imageVector = TablerIcons.ArrowLeft,
+                    contentDescription = "Back",
+                    tint = Color.White,
+                    modifier = Modifier.size(24.dp)
+                )
+            }
+            Text(
+                text = errorMessage ?: "TV show details unavailable",
+                color = Color(0xFFA0A0B0),
+                fontSize = 14.sp
+            )
+        }
+        return
+    }
+
+    val availableSeasons: List<TvSeasonSummaryDto> = remember(details) {
+        val nonSpecials = details.seasons?.filter { it.seasonNumber > 0 }.orEmpty()
+        if (nonSpecials.isNotEmpty()) nonSpecials
+        else details.seasons.orEmpty().ifEmpty {
+            listOf(TvSeasonSummaryDto(id = 1, seasonNumber = 1, name = "Season 1", episodeCount = 10))
+        }
+    }
+
+    val castList = details.credits?.cast.orEmpty()
+    val allCrew = details.credits?.crew.orEmpty() + episodes.flatMap { it.crew.orEmpty() }
+
+    val creators = details.createdBy.orEmpty().map { it.name }.distinct().joinToString(", ")
+
+    val directors = allCrew
+        .filter { it.job.equals("Director", ignoreCase = true) || it.job.equals("Series Director", ignoreCase = true) }
+        .map { it.name }
+        .distinct()
+        .take(3)
+        .joinToString(", ")
+        .ifBlank { creators }
+
+    val writers = allCrew
+        .filter {
+            it.job.equals("Writer", ignoreCase = true) ||
+                it.job.equals("Screenplay", ignoreCase = true) ||
+                it.job.equals("Teleplay", ignoreCase = true) ||
+                it.department.equals("Writing", ignoreCase = true)
+        }
+        .map { it.name }
+        .distinct()
+        .take(4)
+        .joinToString(", ")
+        .ifBlank { creators }
+
+    val stars = castList
+        .take(3)
+        .map { it.name }
+        .joinToString(", ")
+
+    val studios = details.productionCompanies
+        .orEmpty()
+        .take(2)
+        .joinToString(", ") { it.name }
+
+    val selectedEpisodeObj = episodes.firstOrNull { it.episodeNumber == selectedEpisodeNumber }
+    val selectedSeasonObj = remember(availableSeasons, selectedSeasonNumber) {
+        availableSeasons.firstOrNull { it.seasonNumber == selectedSeasonNumber }
+    }
+    val currentRelease = availableReleases.getOrNull(selectedReleaseIndex) ?: availableReleases.firstOrNull()
+    val hasPlayableStreams = remember(availableReleases) {
+        availableReleases.any { it.url.startsWith("http", ignoreCase = true) }
+    }
+    val isCurrentEpisodeUnreleased = remember(details, selectedSeasonObj, selectedEpisodeObj, isEpisodesLoading) {
+        details.isEarlyProduction ||
+            (selectedEpisodeObj?.isUnaired() == true) ||
+            (!isEpisodesLoading && selectedEpisodeObj == null &&
+                (TmdbReleaseHelper.isFutureDate(selectedSeasonObj?.airDate) || details.isUnreleased())) ||
+            (details.isUnreleased() && selectedEpisodeObj?.airDate.isNullOrBlank())
+    }
+    val currentReleaseDateLabel = remember(details, selectedSeasonObj, selectedEpisodeObj) {
+        selectedEpisodeObj?.formattedAirDate
+            ?: TmdbReleaseHelper.formatDisplayDate(selectedSeasonObj?.airDate)
+            ?: details.formattedReleaseDate
+    }
+
+    val modalBackdrop = rememberLayerBackdrop()
+    Box(modifier = Modifier.fillMaxSize()) {
+        LiquidGlassDarkCanvas(
+            color = Color.Black,
+            modifier = Modifier
+                .fillMaxSize()
+                .layerBackdrop(modalBackdrop)
+        ) { detailsBackdrop ->
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .verticalScroll(scrollState)
+                .padding(bottom = floatingBottomBarClearance())
+        ) {
+        // 1. Hero Section — Large Poster + Floating Liquid Glass Back & Download Buttons
+        val posterBackdrop = rememberLayerBackdrop()
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(450.dp)
+        ) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .layerBackdrop(posterBackdrop)
+            ) {
+                AsyncImage(
+                    model = details.fullPosterUrl ?: details.fullBackdropUrl,
+                    contentDescription = details.name,
+                    contentScale = ContentScale.Crop,
+                    alignment = Alignment.TopCenter,
+                    modifier = Modifier.fillMaxSize()
+                )
+
+                // Top status bar gradient scrim
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(115.dp)
+                        .background(
+                            Brush.verticalGradient(
+                                colors = listOf(
+                                    Color.Black.copy(alpha = 0.75f),
+                                    Color.Black.copy(alpha = 0.35f),
+                                    Color.Transparent
+                                )
+                            )
+                        )
+                )
+
+                // Bottom fade-to-black gradient
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(
+                            Brush.verticalGradient(
+                                colorStops = arrayOf(
+                                    0.0f to Color.Transparent,
+                                    0.48f to Color.Transparent,
+                                    0.72f to Color.Black.copy(alpha = 0.65f),
+                                    0.90f to Color.Black.copy(alpha = 0.92f),
+                                    1.0f to Color.Black
+                                )
+                            )
+                        )
+                )
+            }
+
+            // Floating Liquid Glass Back Button (Top-Left)
+            LiquidGlassIconButton(
+                icon = TablerIcons.ArrowLeft,
+                contentDescription = "Back",
+                backdrop = posterBackdrop,
+                onClick = {
+                    ZenithHaptics.tick(context, isNav = true)
+                    onBackClick()
+                },
+                size = 42.dp,
+                iconSize = 22.dp,
+                modifier = Modifier
+                    .align(Alignment.TopStart)
+                    .statusBarsPadding()
+                    .padding(start = 12.dp, top = 8.dp)
+            )
+
+            // Floating Liquid Glass Top-Right Download Icon Button
+            LiquidGlassIconButton(
+                icon = TablerIcons.Download,
+                contentDescription = "Download Episodes",
+                backdrop = posterBackdrop,
+                onClick = {
+                    ZenithHaptics.click(context)
+                    showDownloadDialog = true
+                },
+                size = 42.dp,
+                iconSize = 22.dp,
+                modifier = Modifier
+                    .align(Alignment.TopEnd)
+                    .statusBarsPadding()
+                    .padding(end = 12.dp, top = 8.dp)
+            )
+
+            // Real Official TV Show Title Logo & Metadata Row
+            Column(
+                modifier = Modifier
+                    .align(Alignment.BottomStart)
+                    .fillMaxWidth()
+                    .padding(horizontal = 18.dp, vertical = 6.dp)
+            ) {
+                com.oam.zenithmovies.ui.common.OfficialMovieLogoTitle(
+                    title = details.name,
+                    logoUrl = details.fullLogoUrl,
+                    maxLogoHeight = 92.dp,
+                    maxLogoWidth = 295.dp
+                )
+
+                Spacer(modifier = Modifier.height(10.dp))
+
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    val genresStr = details.genres
+                        ?.take(2)
+                        ?.joinToString(" • ") { it.name }
+                        ?.takeIf { it.isNotBlank() }
+                        ?: "TV Series"
+
+                    val airDateStr = details.firstAirDate?.takeIf { it.isNotBlank() } ?: "N/A"
+                    val epRuntime = details.episodeRunTime?.firstOrNull()
+                        ?: selectedEpisodeObj?.runtime
+                    val runtimeOrSeasonsStr = when {
+                        epRuntime != null && epRuntime > 0 -> "${epRuntime}m"
+                        (details.numberOfSeasons ?: 0) > 0 -> "${details.numberOfSeasons} Seasons"
+                        else -> "Series"
+                    }
+
+                    Text(
+                        text = "$genresStr • $airDateStr • $runtimeOrSeasonsStr",
+                        color = Color(0xFFB8B8C0),
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.Medium,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f, fill = false)
+                    )
+
+                    Spacer(modifier = Modifier.width(4.dp))
+
+                    MetadataBadge(text = details.certification)
+                    MetadataBadge(text = if (isCurrentEpisodeUnreleased && !hasPlayableStreams) "SOON" else "HD")
+                    if (currentRelease != null && currentRelease.audioInfo.isNotBlank() && !currentRelease.audioInfo.equals("Original", ignoreCase = true)) {
+                        MetadataBadge(text = currentRelease.audioInfo)
+                    }
+                }
+            }
+        }
+
+        Spacer(modifier = Modifier.height(14.dp))
+
+        val progress = latestProgress
+        if (progress != null && progress.lastPositionMs > 5_000L) {
+            // Watched Episode Progress Bar & Info
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 18.dp)
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = "Season ${progress.season}, Episode ${progress.episode}${progress.episodeTitle?.let { " • $it" } ?: ""}",
+                        color = Color(0xFFD8D8E0),
+                        fontSize = 12.5.sp,
+                        fontWeight = FontWeight.Medium,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f, fill = false)
+                    )
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text(
+                        text = progress.formattedRemainingTime,
+                        color = Color(0xFFE50914),
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Bold
+                    )
+                }
+
+                Spacer(modifier = Modifier.height(6.dp))
+
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(4.5.dp)
+                        .clip(RoundedCornerShape(3.dp))
+                        .background(Color(0xFF282836))
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth(progress.progressFraction)
+                            .fillMaxHeight()
+                            .background(Color(0xFFE50914))
+                    )
+                }
+            }
+
+            Spacer(modifier = Modifier.height(14.dp))
+
+            // Dual Buttons: Primary Liquid Glass Resume + Secondary Dark Glass Start Over
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 18.dp),
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                LiquidGlassPillButton(
+                    backdrop = detailsBackdrop,
+                    onClick = {
+                        ZenithHaptics.click(context)
+                        val playStream = (if (currentRelease?.url?.startsWith("http") == true) currentRelease else null)
+                            ?: availableReleases.firstOrNull { it.url.startsWith("http") }
+                            ?: com.oam.zenithmovies.data.provider.StreamCacheManager.get(details.id, true, progress.season, progress.episode)?.firstOrNull()
+                        if (playStream != null) {
+                            PlaybackServerPreferenceManager.getInstance(context).savePreferredServer(
+                                tmdbId = details.id,
+                                isTv = true,
+                                season = progress.season,
+                                episode = progress.episode,
+                                stream = playStream
+                            )
+                        }
+                        val epSuffix = progress.episodeTitle?.let { " - $it" }.orEmpty()
+                        PlayerActivity.launch(
+                            context = context,
+                            tmdbId = details.id,
+                            title = "${details.name} (S${progress.season}:E${progress.episode})$epSuffix",
+                            isTv = true,
+                            season = progress.season,
+                            episode = progress.episode,
+                            startPositionMs = progress.lastPositionMs,
+                            posterUrl = details.fullPosterUrl,
+                            backdropUrl = details.fullBackdropUrl,
+                            episodeTitle = progress.episodeTitle,
+                            totalEpisodes = if (episodes.isNotEmpty()) episodes.size else 10,
+                            selectedStream = playStream,
+                            imdbId = details.imdbId,
+                            releaseYear = details.firstAirDate?.take(4),
+                            cleanTitle = details.name
+                        )
+                    },
+                    isPrimaryGlass = true,
+                    shape = RoundedCornerShape(24.dp),
+                    contentPadding = PaddingValues(vertical = 12.dp),
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(48.dp)
+                ) {
+                    Icon(
+                        imageVector = TablerIcons.PlayerPlay,
+                        contentDescription = "Resume",
+                        tint = Color.White,
+                        modifier = Modifier.size(22.dp)
+                    )
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text(
+                        text = "Resume S${progress.season}:E${progress.episode}",
+                        color = Color.White,
+                        fontSize = 15.sp,
+                        fontWeight = FontWeight.Bold
+                    )
+                }
+
+                LiquidGlassPillButton(
+                    backdrop = detailsBackdrop,
+                    onClick = {
+                        ZenithHaptics.click(context)
+                        val playStream = (if (currentRelease?.url?.startsWith("http") == true) currentRelease else null)
+                            ?: availableReleases.firstOrNull { it.url.startsWith("http") }
+                            ?: com.oam.zenithmovies.data.provider.StreamCacheManager.get(details.id, true, progress.season, progress.episode)?.firstOrNull()
+                        if (playStream != null) {
+                            PlaybackServerPreferenceManager.getInstance(context).savePreferredServer(
+                                tmdbId = details.id,
+                                isTv = true,
+                                season = progress.season,
+                                episode = progress.episode,
+                                stream = playStream
+                            )
+                        }
+                        val epSuffix = progress.episodeTitle?.let { " - $it" }.orEmpty()
+                        PlayerActivity.launch(
+                            context = context,
+                            tmdbId = details.id,
+                            title = "${details.name} (S${progress.season}:E${progress.episode})$epSuffix",
+                            isTv = true,
+                            season = progress.season,
+                            episode = progress.episode,
+                            startPositionMs = 0L,
+                            posterUrl = details.fullPosterUrl,
+                            backdropUrl = details.fullBackdropUrl,
+                            episodeTitle = progress.episodeTitle,
+                            totalEpisodes = if (episodes.isNotEmpty()) episodes.size else 10,
+                            selectedStream = playStream,
+                            imdbId = details.imdbId,
+                            releaseYear = details.firstAirDate?.take(4),
+                            cleanTitle = details.name
+                        )
+                    },
+                    isPrimaryGlass = false,
+                    shape = RoundedCornerShape(24.dp),
+                    contentPadding = PaddingValues(vertical = 12.dp),
+                    modifier = Modifier
+                        .weight(0.9f)
+                        .height(48.dp)
+                ) {
+                    Icon(
+                        imageVector = TablerIcons.Refresh,
+                        contentDescription = "Start Over",
+                        tint = Color(0xFFD8D8E0),
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text(
+                        text = "Start Over",
+                        color = Color.White,
+                        fontSize = 14.sp,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                }
+            }
+        } else if (isCurrentEpisodeUnreleased && !hasPlayableStreams) {
+            val isCheckingEarly = !details.isEarlyProduction && isReleasesLoading
+            val buttonLabel = when {
+                isCheckingEarly -> "Checking Availability..."
+                currentReleaseDateLabel != null -> "Coming Soon • $currentReleaseDateLabel"
+                else -> "Not Released Yet"
+            }
+            val noticeText = when {
+                isCheckingEarly -> "Checking if early streams are available..."
+                currentReleaseDateLabel != null -> "${details.name} (S${selectedSeasonNumber}:E${selectedEpisodeNumber}) hasn't aired yet (Releases $currentReleaseDateLabel)."
+                else -> "${details.name} has not been released yet."
+            }
+
+            LiquidGlassPillButton(
+                backdrop = detailsBackdrop,
+                onClick = {
+                    ZenithHaptics.tick(context)
+                    Toast.makeText(context, noticeText, Toast.LENGTH_SHORT).show()
+                },
+                isPrimaryGlass = false,
+                shape = RoundedCornerShape(24.dp),
+                contentPadding = PaddingValues(vertical = 12.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 18.dp)
+                    .height(48.dp)
+            ) {
+                if (isCheckingEarly) {
+                    CircularProgressIndicator(
+                        color = Color(0xFFE50914),
+                        strokeWidth = 2.dp,
+                        modifier = Modifier.size(18.dp)
+                    )
+                } else {
+                    Icon(
+                        imageVector = Icons.Default.Schedule,
+                        contentDescription = "Coming Soon",
+                        tint = Color(0xFFE50914),
+                        modifier = Modifier.size(20.dp)
+                    )
+                }
+                Spacer(modifier = Modifier.width(8.dp))
+                Text(
+                    text = buttonLabel,
+                    color = Color(0xFFE0E0EA),
+                    fontSize = 15.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+        } else {
+            // Prominent Liquid Glass Play Button — Plays the selected Season & Episode
+            LiquidGlassPillButton(
+                backdrop = detailsBackdrop,
+                onClick = {
+                    ZenithHaptics.click(context)
+                    val playStream = (if (currentRelease?.url?.startsWith("http") == true) currentRelease else null)
+                        ?: availableReleases.firstOrNull { it.url.startsWith("http") }
+                        ?: com.oam.zenithmovies.data.provider.StreamCacheManager.get(details.id, true, selectedSeasonNumber, selectedEpisodeNumber)?.firstOrNull()
+                    if (playStream != null) {
+                        PlaybackServerPreferenceManager.getInstance(context).savePreferredServer(
+                            tmdbId = details.id,
+                            isTv = true,
+                            season = selectedSeasonNumber,
+                            episode = selectedEpisodeNumber,
+                            stream = playStream
+                        )
+                    }
+                    val epLabel = "S${selectedSeasonNumber}:E${selectedEpisodeNumber}"
+                    val epNameSuffix = selectedEpisodeObj?.name?.let { " - $it" }.orEmpty()
+                    PlayerActivity.launch(
+                        context = context,
+                        tmdbId = details.id,
+                        title = "${details.name} ($epLabel)$epNameSuffix",
+                        isTv = true,
+                        season = selectedSeasonNumber,
+                        episode = selectedEpisodeNumber,
+                        startPositionMs = 0L,
+                        posterUrl = details.fullPosterUrl,
+                        backdropUrl = details.fullBackdropUrl,
+                        episodeTitle = selectedEpisodeObj?.name,
+                        totalEpisodes = if (episodes.isNotEmpty()) episodes.size else 10,
+                        selectedStream = playStream,
+                        imdbId = details.imdbId,
+                        releaseYear = details.firstAirDate?.take(4),
+                        cleanTitle = details.name,
+                        isUnreleased = isCurrentEpisodeUnreleased,
+                        releaseDateLabel = currentReleaseDateLabel
+                    )
+                },
+                isPrimaryGlass = true,
+                shape = RoundedCornerShape(24.dp),
+                contentPadding = PaddingValues(vertical = 12.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 18.dp)
+                    .height(48.dp)
+            ) {
+                Icon(
+                    imageVector = TablerIcons.PlayerPlay,
+                    contentDescription = "Play",
+                    tint = Color.White,
+                    modifier = Modifier.size(22.dp)
+                )
+                Spacer(modifier = Modifier.width(8.dp))
+                Text(
+                    text = "Play S${selectedSeasonNumber}:E${selectedEpisodeNumber}",
+                    color = Color.White,
+                    fontSize = 16.sp,
+                    fontWeight = FontWeight.Bold
+                )
+            }
+        }
+
+        Spacer(modifier = Modifier.height(20.dp))
+
+        // Synopsis & Credits (Director, Writers, Stars, Created By, Studio)
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 18.dp)
+        ) {
+            if (!details.overview.isNullOrBlank()) {
+                Text(
+                    text = details.overview,
+                    color = Color(0xFFE2E2E8),
+                    fontSize = 14.sp,
+                    lineHeight = 20.sp,
+                    fontWeight = FontWeight.Normal
+                )
+                Spacer(modifier = Modifier.height(18.dp))
+            }
+
+            if (directors.isNotBlank()) {
+                CreditInfoRow(label = "Director", value = directors)
+                Spacer(modifier = Modifier.height(10.dp))
+            }
+
+            if (writers.isNotBlank()) {
+                CreditInfoRow(label = "Writers", value = writers)
+                Spacer(modifier = Modifier.height(10.dp))
+            }
+
+            if (stars.isNotBlank()) {
+                CreditInfoRow(label = "Stars", value = stars)
+                Spacer(modifier = Modifier.height(10.dp))
+            }
+
+            if (creators.isNotBlank() && creators != directors) {
+                CreditInfoRow(label = "Created By", value = creators)
+                Spacer(modifier = Modifier.height(10.dp))
+            }
+
+            if (studios.isNotBlank()) {
+                CreditInfoRow(label = "Studio", value = studios)
+            }
+        }
+
+        Spacer(modifier = Modifier.height(26.dp))
+
+        // Season Selector
+        Column(modifier = Modifier.fillMaxWidth()) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 18.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Text(
+                    text = "Seasons",
+                    color = Color.White,
+                    fontSize = 19.sp,
+                    fontWeight = FontWeight.Bold
+                )
+                Text(
+                    text = "${availableSeasons.size} ${if (availableSeasons.size == 1) "Season" else "Seasons"}",
+                    color = Color(0xFF8E8E98),
+                    fontSize = 12.5.sp,
+                    fontWeight = FontWeight.Medium
+                )
+            }
+
+            Spacer(modifier = Modifier.height(10.dp))
+
+            LazyRow(
+                contentPadding = PaddingValues(horizontal = 18.dp),
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                items(availableSeasons, key = { it.seasonNumber }) { season ->
+                    val isSelected = season.seasonNumber == selectedSeasonNumber
+                    Surface(
+                        color = if (isSelected) Color(0xFFE50914) else Color(0xFF181820),
+                        shape = RoundedCornerShape(10.dp),
+                        border = androidx.compose.foundation.BorderStroke(
+                            width = 1.dp,
+                            color = if (isSelected) Color(0xFFE50914) else Color(0xFF2A2A36)
+                        ),
+                        modifier = Modifier.clickable {
+                            if (selectedSeasonNumber != season.seasonNumber) {
+                                ZenithHaptics.tick(context)
+                                selectedSeasonNumber = season.seasonNumber
+                            }
+                        }
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 9.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = "Season ${season.seasonNumber}",
+                                color = Color.White,
+                                fontSize = 13.sp,
+                                fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium
+                            )
+                            if ((season.episodeCount ?: 0) > 0) {
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text(
+                                    text = "(${season.episodeCount})",
+                                    color = if (isSelected) Color.White.copy(alpha = 0.85f) else Color(0xFF888894),
+                                    fontSize = 11.5.sp
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        Spacer(modifier = Modifier.height(22.dp))
+
+        // Episode Selector (Dynamically updates based on selectedSeasonNumber)
+        Column(modifier = Modifier.fillMaxWidth()) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 18.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Text(
+                    text = "Episodes • Season $selectedSeasonNumber",
+                    color = Color.White,
+                    fontSize = 19.sp,
+                    fontWeight = FontWeight.Bold
+                )
+                Text(
+                    text = "Selected: E$selectedEpisodeNumber",
+                    color = Color(0xFFE50914),
+                    fontSize = 12.5.sp,
+                    fontWeight = FontWeight.Bold
+                )
+            }
+
+            Spacer(modifier = Modifier.height(12.dp))
+
+            if (isEpisodesLoading) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(120.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    CircularProgressIndicator(
+                        color = Color(0xFFE50914),
+                        modifier = Modifier.size(28.dp),
+                        strokeWidth = 2.5.dp
+                    )
+                }
+            } else if (episodes.isEmpty()) {
+                // Fallback numeric episode selector if TMDB season episodes list is empty
+                val fallbackCount = availableSeasons
+                    .firstOrNull { it.seasonNumber == selectedSeasonNumber }
+                    ?.episodeCount
+                    ?.coerceAtLeast(1)
+                    ?: 10
+
+                LazyRow(
+                    contentPadding = PaddingValues(horizontal = 18.dp),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    items((1..fallbackCount).toList()) { epNum ->
+                        val isSelected = epNum == selectedEpisodeNumber
+                        Surface(
+                            color = if (isSelected) Color(0xFFE50914) else Color(0xFF181820),
+                            shape = RoundedCornerShape(10.dp),
+                            modifier = Modifier.clickable {
+                                ZenithHaptics.click(context)
+                                selectedEpisodeNumber = epNum
+                                val playStream = if (epNum == selectedEpisodeNumber && currentRelease?.url?.startsWith("http") == true) {
+                                    currentRelease
+                                } else {
+                                    com.oam.zenithmovies.data.provider.StreamCacheManager.get(details.id, true, selectedSeasonNumber, epNum)?.firstOrNull()
+                                        ?: if (epNum == selectedEpisodeNumber) availableReleases.firstOrNull { it.url.startsWith("http") } else null
+                                }
+                                val seasonUnreleased = details.isEarlyProduction ||
+                                    TmdbReleaseHelper.isFutureDate(selectedSeasonObj?.airDate) ||
+                                    (details.isUnreleased() && selectedSeasonObj?.airDate.isNullOrBlank())
+
+                                if (seasonUnreleased && playStream == null) {
+                                    val seasonDate = TmdbReleaseHelper.formatDisplayDate(selectedSeasonObj?.airDate) ?: details.formattedReleaseDate
+                                    val msg = if (seasonDate != null) {
+                                        "${details.name} (S${selectedSeasonNumber}:E$epNum) hasn't been released yet (Releases $seasonDate)."
+                                    } else {
+                                        "${details.name} has not been released yet."
+                                    }
+                                    Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
+                                    return@clickable
+                                }
+
+                                if (playStream != null) {
+                                    PlaybackServerPreferenceManager.getInstance(context).savePreferredServer(
+                                        tmdbId = details.id,
+                                        isTv = true,
+                                        season = selectedSeasonNumber,
+                                        episode = epNum,
+                                        stream = playStream
+                                    )
+                                }
+                                val epLabel = "S${selectedSeasonNumber}:E$epNum"
+                                PlayerActivity.launch(
+                                    context = context,
+                                    tmdbId = details.id,
+                                    title = "${details.name} ($epLabel)",
+                                    isTv = true,
+                                    season = selectedSeasonNumber,
+                                    episode = epNum,
+                                    startPositionMs = 0L,
+                                    posterUrl = details.fullPosterUrl,
+                                    backdropUrl = details.fullBackdropUrl,
+                                    episodeTitle = "Episode $epNum",
+                                    totalEpisodes = fallbackCount,
+                                    selectedStream = playStream,
+                                    imdbId = details.imdbId,
+                                    releaseYear = details.firstAirDate?.take(4),
+                                    cleanTitle = details.name,
+                                    isUnreleased = seasonUnreleased,
+                                    releaseDateLabel = TmdbReleaseHelper.formatDisplayDate(selectedSeasonObj?.airDate) ?: details.formattedReleaseDate
+                                )
+                            }
+                        ) {
+                            Text(
+                                text = "Episode $epNum",
+                                color = Color.White,
+                                fontSize = 13.sp,
+                                fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
+                                modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp)
+                            )
+                        }
+                    }
+                }
+            } else {
+                LazyRow(
+                    contentPadding = PaddingValues(horizontal = 18.dp),
+                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    items(episodes, key = { it.id }) { ep ->
+                        val isSelected = ep.episodeNumber == selectedEpisodeNumber
+                        EpisodeSelectorCard(
+                            episode = ep,
+                            fallbackBackdropUrl = details.fullBackdropUrl ?: details.fullPosterUrl,
+                            isSelected = isSelected,
+                            onSelect = {
+                                ZenithHaptics.click(context)
+                                val wasSameEpisode = ep.episodeNumber == selectedEpisodeNumber
+                                selectedEpisodeNumber = ep.episodeNumber
+                                val playStream = com.oam.zenithmovies.data.provider.StreamCacheManager.get(details.id, true, selectedSeasonNumber, ep.episodeNumber)?.firstOrNull()
+                                    ?: if (wasSameEpisode) {
+                                        (if (currentRelease?.url?.startsWith("http") == true) currentRelease else null)
+                                            ?: availableReleases.firstOrNull { it.url.startsWith("http") }
+                                    } else null
+                                val epUnreleased = details.isEarlyProduction ||
+                                    ep.isUnaired() ||
+                                    (details.isUnreleased() && ep.airDate.isNullOrBlank())
+
+                                if (epUnreleased && playStream == null) {
+                                    val airLabel = ep.formattedAirDate ?: details.formattedReleaseDate
+                                    val msg = if (airLabel != null) {
+                                        "${details.name} (S${selectedSeasonNumber}:E${ep.episodeNumber}) hasn't aired yet (Releases $airLabel)."
+                                    } else {
+                                        "${details.name} (S${selectedSeasonNumber}:E${ep.episodeNumber}) has not aired yet."
+                                    }
+                                    Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
+                                    return@EpisodeSelectorCard
+                                }
+
+                                if (playStream != null) {
+                                    PlaybackServerPreferenceManager.getInstance(context).savePreferredServer(
+                                        tmdbId = details.id,
+                                        isTv = true,
+                                        season = selectedSeasonNumber,
+                                        episode = ep.episodeNumber,
+                                        stream = playStream
+                                    )
+                                }
+                                val epLabel = "S${selectedSeasonNumber}:E${ep.episodeNumber}"
+                                val epNameSuffix = ep.name.takeIf { it.isNotBlank() }?.let { " - $it" }.orEmpty()
+                                PlayerActivity.launch(
+                                    context = context,
+                                    tmdbId = details.id,
+                                    title = "${details.name} ($epLabel)$epNameSuffix",
+                                    isTv = true,
+                                    season = selectedSeasonNumber,
+                                    episode = ep.episodeNumber,
+                                    startPositionMs = 0L,
+                                    posterUrl = details.fullPosterUrl,
+                                    backdropUrl = ep.fullStillUrl ?: details.fullBackdropUrl,
+                                    episodeTitle = ep.name,
+                                    totalEpisodes = episodes.size,
+                                    selectedStream = playStream,
+                                    imdbId = details.imdbId,
+                                    releaseYear = details.firstAirDate?.take(4),
+                                    cleanTitle = details.name,
+                                    isUnreleased = epUnreleased,
+                                    releaseDateLabel = ep.formattedAirDate ?: details.formattedReleaseDate
+                                )
+                            }
+                        )
+                    }
+                }
+            }
+        }
+
+        // Cast Section — Horizontally Scrollable + Right-Arrow Button to Separate Cast Screen
+        if (castList.isNotEmpty()) {
+            Spacer(modifier = Modifier.height(26.dp))
+
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable {
+                        ZenithHaptics.click(context)
+                        onOpenCastScreen(details.name, castList)
+                    }
+                    .padding(horizontal = 18.dp, vertical = 4.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = "Cast",
+                    color = Color.White,
+                    fontSize = 19.sp,
+                    fontWeight = FontWeight.Bold
+                )
+                Spacer(modifier = Modifier.width(4.dp))
+                Icon(
+                    imageVector = TablerIcons.ChevronRight,
+                    contentDescription = "Open Cast Screen",
+                    tint = Color(0xFFB0B0B8),
+                    modifier = Modifier.size(20.dp)
+                )
+            }
+
+            Spacer(modifier = Modifier.height(12.dp))
+
+            LazyRow(
+                contentPadding = PaddingValues(horizontal = 18.dp),
+                horizontalArrangement = Arrangement.spacedBy(16.dp)
+            ) {
+                items(castList.take(20), key = { it.id }) { member ->
+                    CastCircularAvatarCard(
+                        member = member,
+                        onClick = { onOpenCastScreen(details.name, castList) }
+                    )
+                }
+            }
+        }
+
+        // More Like This — Up to 20 Similar TV Shows, Horizontally Scrollable, NO Right-Arrow Button
+        if (moreLikeThisTv.isNotEmpty()) {
+            Spacer(modifier = Modifier.height(28.dp))
+
+            Text(
+                text = "More Like This",
+                color = Color.White,
+                fontSize = 19.sp,
+                fontWeight = FontWeight.Bold,
+                modifier = Modifier.padding(horizontal = 18.dp)
+            )
+
+            Spacer(modifier = Modifier.height(12.dp))
+
+            LazyRow(
+                contentPadding = PaddingValues(horizontal = 18.dp),
+                horizontalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                items(moreLikeThisTv.take(20), key = { it.id }) { item ->
+                    SimilarTvPosterCard(
+                        tvShow = item,
+                        onClick = { onTvClick(item.id) }
+                    )
+                }
+            }
+        }
+        }
+        }
+
+        if (showDownloadDialog) {
+            val activeStream = currentRelease ?: availableReleases.firstOrNull()
+            val epRuntimeMinutes = details.episodeRunTime?.firstOrNull() ?: selectedEpisodeObj?.runtime ?: 45
+            DownloadDialog(
+                movieTitle = "${details.name} (S${selectedSeasonNumber}:E${selectedEpisodeNumber})",
+                stream = activeStream,
+                durationMs = epRuntimeMinutes.toLong() * 60 * 1000L,
+                detectedQualities = emptyList(),
+                allStreams = availableReleases,
+                isLoading = !details.isEarlyProduction && isReleasesLoading && availableReleases.isEmpty(),
+                isUnreleased = isCurrentEpisodeUnreleased,
+                releaseDateLabel = currentReleaseDateLabel,
+                backdrop = modalBackdrop,
+                onDismiss = { showDownloadDialog = false }
+            )
+        }
+    }
+}
+
+@Composable
+private fun EpisodeSelectorCard(
+    episode: TvEpisodeDto,
+    fallbackBackdropUrl: String?,
+    isSelected: Boolean,
+    onSelect: () -> Unit
+) {
+    Surface(
+        color = if (isSelected) Color(0xFF1D1418) else Color(0xFF14141C),
+        shape = RoundedCornerShape(12.dp),
+        border = androidx.compose.foundation.BorderStroke(
+            width = if (isSelected) 1.5.dp else 1.dp,
+            color = if (isSelected) Color(0xFFE50914) else Color(0xFF242430)
+        ),
+        modifier = Modifier
+            .width(230.dp)
+            .clickable { onSelect() }
+    ) {
+        Column(modifier = Modifier.fillMaxWidth()) {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(122.dp)
+                    .background(Color(0xFF1E1E28))
+            ) {
+                AsyncImage(
+                    model = episode.fullStillUrl ?: fallbackBackdropUrl,
+                    contentDescription = episode.name,
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier.fillMaxSize()
+                )
+
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(
+                            Brush.verticalGradient(
+                                colors = listOf(
+                                    Color.Transparent,
+                                    Color.Black.copy(alpha = 0.75f)
+                                )
+                            )
+                        )
+                )
+
+                // Episode Number Badge
+                Surface(
+                    color = if (isSelected) Color(0xFFE50914) else Color.Black.copy(alpha = 0.75f),
+                    shape = RoundedCornerShape(6.dp),
+                    modifier = Modifier
+                        .align(Alignment.TopStart)
+                        .padding(8.dp)
+                ) {
+                    Text(
+                        text = "EP ${episode.episodeNumber}",
+                        color = Color.White,
+                        fontSize = 10.5.sp,
+                        fontWeight = FontWeight.Bold,
+                        modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp)
+                    )
+                }
+
+                if (isSelected) {
+                    Icon(
+                        imageVector = Icons.Default.CheckCircle,
+                        contentDescription = "Selected Episode",
+                        tint = Color(0xFFE50914),
+                        modifier = Modifier
+                            .align(Alignment.TopEnd)
+                            .padding(8.dp)
+                            .size(20.dp)
+                            .background(Color.White, CircleShape)
+                    )
+                }
+
+                if ((episode.runtime ?: 0) > 0) {
+                    Text(
+                        text = "${episode.runtime}m",
+                        color = Color(0xFFD8D8E0),
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        modifier = Modifier
+                            .align(Alignment.BottomEnd)
+                            .padding(8.dp)
+                    )
+                } else if (episode.isUnaired()) {
+                    val upcomingText = episode.formattedAirDate?.let { "Airs $it" } ?: "Upcoming"
+                    Text(
+                        text = upcomingText,
+                        color = Color(0xFFE50914),
+                        fontSize = 10.5.sp,
+                        fontWeight = FontWeight.Bold,
+                        modifier = Modifier
+                            .align(Alignment.BottomEnd)
+                            .padding(8.dp)
+                    )
+                }
+            }
+
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 12.dp, vertical = 10.dp)
+            ) {
+                Text(
+                    text = "${episode.episodeNumber}. ${episode.name}",
+                    color = Color.White,
+                    fontSize = 13.5.sp,
+                    fontWeight = FontWeight.Bold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+
+                Spacer(modifier = Modifier.height(4.dp))
+
+                Text(
+                    text = episode.overview?.takeIf { it.isNotBlank() }
+                        ?: "Episode ${episode.episodeNumber} of Season ${episode.seasonNumber}.",
+                    color = Color(0xFF9898A4),
+                    fontSize = 11.5.sp,
+                    lineHeight = 15.sp,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun SimilarTvPosterCard(
+    tvShow: TvDto,
+    onClick: () -> Unit
+) {
+    val context = LocalContext.current
+    Column(
+        modifier = Modifier
+            .width(114.dp)
+            .clickable {
+                ZenithHaptics.click(context)
+                onClick()
+            }
+    ) {
+        AsyncImage(
+            model = tvShow.fullPosterUrl ?: tvShow.fullBackdropUrl,
+            contentDescription = tvShow.name,
+            contentScale = ContentScale.Crop,
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(166.dp)
+                .clip(RoundedCornerShape(10.dp))
+                .background(Color(0xFF181820))
+        )
+
+        Spacer(modifier = Modifier.height(6.dp))
+
+        Text(
+            text = tvShow.name,
+            color = Color(0xFFD0D0D8),
+            fontSize = 12.sp,
+            fontWeight = FontWeight.Medium,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
+        )
+
+        val year = tvShow.firstAirDate?.take(4)?.takeIf { it.isNotBlank() } ?: "2024"
+        Text(
+            text = "($year)",
+            color = Color(0xFF888892),
+            fontSize = 11.5.sp
+        )
+    }
+}

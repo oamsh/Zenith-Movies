@@ -1,0 +1,37 @@
+*.iml
+.gradle
+/local.properties
+/.idea/caches
+/.idea/libraries
+/.idea/modules.xml
+/.idea/workspace.xml
+.idea/
+/.idea/navEditor.xml
+/.idea/assetWizardSettings.xml
+.DS_Store
+/build
+/app/build
+/captures
+.externalNativeBuild
+.cxx
+local.properties
+
+# Secrets, signing keystores, and credentials (NEVER commit to public repo)
+/Keystore/
+Keystore/
+*.jks
+*.keystore
+*.p12
+*.pk8
+*.pem
+keystore.properties
+secrets.properties
+/cookies.txt
+cookies.txt
+
+# Build outputs and local ADB debug dumps/screenshots
+*.apk
+*.aab
+/*.png
+/ui*.xml
+/view.xml

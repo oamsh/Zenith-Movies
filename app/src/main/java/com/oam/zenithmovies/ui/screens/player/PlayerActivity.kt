@@ -1,0 +1,2429 @@
+package com.oam.zenithmovies.ui.screens.player
+
+import android.app.PendingIntent
+import android.app.PictureInPictureParams
+import android.app.RemoteAction
+import android.content.BroadcastReceiver
+import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
+import android.content.res.Configuration
+import android.graphics.drawable.Icon
+import android.os.Build
+import android.os.Bundle
+import android.util.Log
+import android.util.Rational
+import android.view.LayoutInflater
+import android.view.WindowManager
+import android.net.Uri
+import android.provider.OpenableColumns
+import android.widget.Toast
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.compose.setContent
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.annotation.OptIn
+import java.io.File
+import java.lang.ref.WeakReference
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.displayCutoutPadding
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.filled.CloudOff
+import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.Shield
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.compose.ui.viewinterop.AndroidView
+import androidx.lifecycle.lifecycleScope
+import androidx.media3.common.util.UnstableApi
+import androidx.media3.ui.AspectRatioFrameLayout
+import androidx.media3.ui.PlayerView
+import com.kyant.backdrop.backdrops.LayerBackdrop
+import com.kyant.backdrop.backdrops.layerBackdrop
+import com.kyant.backdrop.backdrops.rememberLayerBackdrop
+import com.oam.zenithmovies.MainActivity
+import com.oam.zenithmovies.R
+import com.oam.zenithmovies.core.network.CookieSyncManager
+import com.oam.zenithmovies.core.network.RemoteSourceFailures
+import com.oam.zenithmovies.data.api.TvEpisodeDto
+import com.oam.zenithmovies.data.api.TvSeasonSummaryDto
+import com.oam.zenithmovies.data.provider.MultiProviderResolver
+import com.oam.zenithmovies.data.provider.VegaMoviesProvider
+import com.oam.zenithmovies.data.repository.MovieRepository
+import com.oam.zenithmovies.data.repository.PlaybackServerPreferenceManager
+import com.oam.zenithmovies.data.repository.SubtitleRepository
+import com.oam.zenithmovies.data.repository.WatchProgressItem
+import com.oam.zenithmovies.data.repository.WatchProgressRepository
+import com.oam.zenithmovies.streaming.cast.ZenithCastManager
+import com.oam.zenithmovies.streaming.engine.HybridStreamingEngine
+import com.oam.zenithmovies.streaming.model.PlaybackState
+import com.oam.zenithmovies.streaming.model.StreamItem
+import com.oam.zenithmovies.ui.common.LiquidGlassPillButton
+import com.oam.zenithmovies.ui.common.liquidGlassSurface
+import com.oam.zenithmovies.streaming.model.StreamMediaType
+import com.oam.zenithmovies.streaming.player.NativePlayerEngine
+import com.oam.zenithmovies.ui.theme.ZenithMoviesTheme
+import com.oam.zenithmovies.streaming.subtitles.DualSubtitleManager
+import com.oam.zenithmovies.streaming.subtitles.DualSubtitleState
+import com.oam.zenithmovies.streaming.subtitles.ParsedSubtitleTrack
+import com.oam.zenithmovies.streaming.subtitles.SubtitleMode
+import com.oam.zenithmovies.streaming.subtitles.SubtitleParser
+import com.oam.zenithmovies.streaming.subtitles.SubtitleTranslationManager
+import com.oam.zenithmovies.streaming.subtitles.TranslationLanguage
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+
+class PlayerActivity : ComponentActivity() {
+
+    private var nativePlayerEngine: NativePlayerEngine? = null
+    private var streamingEngine: HybridStreamingEngine? = null
+    private var castManager: ZenithCastManager? = null
+    private var playerViewRef: PlayerView? = null
+
+    // PiP & Lifecycle Session State
+    private val isPipModeState = mutableStateOf(false)
+    private var enteredPipSession: Boolean = false
+    private var isExplicitBackExit: Boolean = false
+
+    // Dynamic tracking of current active episode for watch progress
+    private var activeSeason: Int = 1
+    private var activeEpisode: Int = 1
+    private var activeTitle: String = ""
+    private var activeEpisodeTitle: String? = null
+
+    private val pipReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context?, intent: Intent?) {
+            when (intent?.action) {
+                ACTION_PIP_PLAY_PAUSE -> {
+                    nativePlayerEngine?.togglePlayPause()
+                    updatePipParams()
+                }
+                ACTION_PIP_REPLAY -> {
+                    nativePlayerEngine?.seekBy(-10_000L)
+                }
+                ACTION_PIP_FORWARD -> {
+                    nativePlayerEngine?.seekBy(10_000L)
+                }
+            }
+        }
+    }
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        makeImmersive()
+        val prevPlayer = activePlayerRef?.get()
+        if (prevPlayer != null && prevPlayer !== this && !prevPlayer.isFinishing && !prevPlayer.isDestroyed) {
+            prevPlayer.isExplicitBackExit = true
+            prevPlayer.finish()
+        }
+        activePlayerRef = WeakReference(this)
+        enteredPipSession = false
+        isExplicitBackExit = false
+        wasPipClosedInBackground = false
+        PipSessionStore.clearPendingRestore(this)
+
+        CookieSyncManager.initialize()
+
+        // Register broadcast receiver for system PiP controls
+        val filter = IntentFilter().apply {
+            addAction(ACTION_PIP_PLAY_PAUSE)
+            addAction(ACTION_PIP_REPLAY)
+            addAction(ACTION_PIP_FORWARD)
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            registerReceiver(pipReceiver, filter, Context.RECEIVER_EXPORTED)
+        } else {
+            registerReceiver(pipReceiver, filter)
+        }
+
+        val tmdbId = intent.getIntExtra(EXTRA_TMDB_ID, -1)
+        if (tmdbId == -1) {
+            finish()
+            return
+        }
+        val initialTitle = intent.getStringExtra(EXTRA_TITLE) ?: "Movie Stream"
+        val isTv = intent.getBooleanExtra(EXTRA_IS_TV, false)
+        val initialSeason = intent.getIntExtra(EXTRA_SEASON, 1)
+        val initialEpisode = intent.getIntExtra(EXTRA_EPISODE, 1)
+        val initialEpisodeTitle = intent.getStringExtra(EXTRA_EPISODE_TITLE)
+        val totalEpisodes = intent.getIntExtra(EXTRA_TOTAL_EPISODES, 1)
+
+        activeSeason = initialSeason
+        activeEpisode = initialEpisode
+        activeTitle = initialTitle
+        activeEpisodeTitle = initialEpisodeTitle
+
+        val initialEmbedUrl = ""
+
+        val startPositionMs = intent.getLongExtra(EXTRA_START_POSITION_MS, 0L)
+        val playerEngine = NativePlayerEngine(this)
+        if (startPositionMs > 0L) {
+            playerEngine.initialResumePositionMs = startPositionMs
+        }
+        playerEngine.player?.addListener(object : androidx.media3.common.Player.Listener {
+            override fun onIsPlayingChanged(isPlaying: Boolean) {
+                updatePipParams()
+            }
+        })
+        nativePlayerEngine = playerEngine
+
+        val engine = HybridStreamingEngine(
+            context = this,
+            coroutineScope = lifecycleScope,
+            snifferTimeoutSeconds = 18
+        )
+        streamingEngine = engine
+
+        val localCastManager = ZenithCastManager(this)
+        castManager = localCastManager
+
+        val extraImdbId = intent.getStringExtra(EXTRA_IMDB_ID)
+        val extraReleaseYear = intent.getStringExtra(EXTRA_RELEASE_YEAR)
+        val extraCleanTitle = intent.getStringExtra(EXTRA_CLEAN_TITLE) ?: initialTitle
+        val extraIsUnreleased = intent.getBooleanExtra(EXTRA_IS_UNRELEASED, false)
+        val extraReleaseDateLabel = intent.getStringExtra(EXTRA_RELEASE_DATE_LABEL)
+
+        val initialStreamUrl = intent.getStringExtra(EXTRA_STREAM_URL)
+        val initialStreamServer = intent.getStringExtra(EXTRA_STREAM_SERVER) ?: "Selected Release"
+        val initialStreamQuality = intent.getStringExtra(EXTRA_STREAM_QUALITY) ?: "1080p"
+        val initialStreamAudio = intent.getStringExtra(EXTRA_STREAM_AUDIO) ?: "Original"
+        val initialStreamTitle = intent.getStringExtra(EXTRA_STREAM_TITLE) ?: initialTitle
+        val initialStreamProviderId = intent.getStringExtra(EXTRA_STREAM_PROVIDER_ID) ?: "vegamovies"
+        val initialStreamProviderName = intent.getStringExtra(EXTRA_STREAM_PROVIDER_NAME) ?: "VegaMovies"
+        val initialStreamMediaTypeStr = intent.getStringExtra(EXTRA_STREAM_MEDIA_TYPE)
+        val initialStreamMediaType = when (initialStreamMediaTypeStr) {
+            "HLS" -> StreamMediaType.HLS
+            "DASH" -> StreamMediaType.DASH
+            else -> StreamMediaType.PROGRESSIVE
+        }
+        @Suppress("UNCHECKED_CAST")
+        val initialStreamHeaders: Map<String, String> = (if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            intent.getSerializableExtra(EXTRA_STREAM_HEADERS, HashMap::class.java)
+        } else {
+            intent.getSerializableExtra(EXTRA_STREAM_HEADERS) as? HashMap<*, *>
+        })?.filterKeys { it is String }?.filterValues { it is String }?.map { (k, v) -> k as String to v as String }?.toMap() ?: emptyMap()
+
+        // Periodic background autosave of watch progress every 6 seconds
+        lifecycleScope.launch {
+            while (isActive) {
+                delay(6000)
+                saveWatchProgress()
+            }
+        }
+
+        setContent {
+            ZenithMoviesTheme {
+                val isInPip by isPipModeState
+                val playbackState by engine.playbackState.collectAsState()
+                val playerUiState by playerEngine.uiState.collectAsState()
+                val castSessionState by localCastManager.state.collectAsState()
+
+                // State tracking for TV episode navigation
+                val seriesCleanName = remember(extraCleanTitle) {
+                    extraCleanTitle.replace(Regex("""\s*\(S\d+:E\d+\).*"""), "").trim()
+                        .ifBlank { initialTitle.replace(Regex("""\s*\(S\d+:E\d+\).*"""), "").trim() }
+                }
+                var currentEpisode by remember { mutableIntStateOf(initialEpisode) }
+                var currentSeason by remember { mutableIntStateOf(initialSeason) }
+                var currentTitle by remember { mutableStateOf(initialTitle) }
+                var currentEpisodeTitle by remember { mutableStateOf(initialEpisodeTitle) }
+                var nextEpisodeCountdown by remember { mutableStateOf<Int?>(null) }
+                var isSeasonCompleted by remember { mutableStateOf(false) }
+                var isTransitioningToNextEpisode by remember { mutableStateOf(false) }
+
+                // TV Seasons & Episodes repository cache
+                val movieRepo = remember { MovieRepository() }
+                var tvSeasons by remember { mutableStateOf<List<TvSeasonSummaryDto>>(emptyList()) }
+                var seasonEpisodesMap by remember { mutableStateOf<Map<Int, List<TvEpisodeDto>>>(emptyMap()) }
+                var isEpisodesLoading by remember { mutableStateOf(false) }
+                var seriesBackdropUrl by remember { mutableStateOf(intent.getStringExtra(EXTRA_BACKDROP_URL)) }
+
+                val loadSeasonEpisodes: (Int) -> Unit = { seasonNum ->
+                    if (isTv && !seasonEpisodesMap.containsKey(seasonNum)) {
+                        isEpisodesLoading = true
+                        lifecycleScope.launch(Dispatchers.IO) {
+                            movieRepo.getTvSeasonDetails(tmdbId, seasonNum).onSuccess { details ->
+                                val list = details.episodes.orEmpty()
+                                withContext(Dispatchers.Main) {
+                                    seasonEpisodesMap = seasonEpisodesMap + (seasonNum to list)
+                                }
+                            }
+                            withContext(Dispatchers.Main) {
+                                isEpisodesLoading = false
+                            }
+                        }
+                    }
+                }
+
+                LaunchedEffect(tmdbId, isTv) {
+                    if (isTv) {
+                        movieRepo.getTvDetails(tmdbId).onSuccess { tv ->
+                            tvSeasons = tv.seasons.orEmpty()
+                                .filter { it.seasonNumber > 0 }
+                                .sortedBy { it.seasonNumber }
+                            if (seriesBackdropUrl.isNullOrBlank()) {
+                                seriesBackdropUrl = tv.fullBackdropUrl ?: tv.fullPosterUrl
+                            }
+                        }
+                        loadSeasonEpisodes(currentSeason)
+                    }
+                }
+
+                LaunchedEffect(currentSeason, isTv) {
+                    if (isTv) {
+                        loadSeasonEpisodes(currentSeason)
+                    }
+                }
+
+                val currentSeasonEpisodeCount = remember(seasonEpisodesMap, tvSeasons, currentSeason, totalEpisodes) {
+                    seasonEpisodesMap[currentSeason]?.size?.takeIf { it > 0 }
+                        ?: tvSeasons.firstOrNull { it.seasonNumber == currentSeason }?.episodeCount?.takeIf { it > 0 }
+                        ?: totalEpisodes
+                }
+                val hasNextSeason = remember(tvSeasons, currentSeason) {
+                    tvSeasons.any { it.seasonNumber > currentSeason && (it.episodeCount ?: 1) > 0 }
+                }
+                val hasNextEpisode = remember(isTv, currentEpisode, currentSeasonEpisodeCount, hasNextSeason) {
+                    isTv && (currentEpisode < currentSeasonEpisodeCount || hasNextSeason)
+                }
+
+                // Dialogs
+                var showCastDialog by remember { mutableStateOf(false) }
+                var showServerDialog by remember { mutableStateOf(false) }
+                var showAudioDialog by remember { mutableStateOf(false) }
+                var showSubtitleDialog by remember { mutableStateOf(false) }
+                var showAutoTranslateDialog by remember { mutableStateOf(false) }
+                var showSearchSubtitlesDialog by remember { mutableStateOf(false) }
+                var showEpisodesDialog by remember { mutableStateOf(false) }
+                var showSpeedDialog by remember { mutableStateOf(false) }
+                var currentAspectRatioMode by remember { mutableIntStateOf(AspectRatioFrameLayout.RESIZE_MODE_FIT) }
+                var cachedSubtitles by remember { mutableStateOf<List<com.oam.zenithmovies.streaming.model.SubtitleItem>>(emptyList()) }
+
+                // Dual Subtitle Manager
+                val dualSubtitleManager = remember { DualSubtitleManager(this@PlayerActivity) }
+
+                LaunchedEffect(playerEngine) {
+                    playerEngine.onPositionUpdate = { pos ->
+                        dualSubtitleManager.updatePlaybackPosition(pos)
+                    }
+                    playerEngine.onEmbeddedCueReceived = { cueText ->
+                        dualSubtitleManager.updateEmbeddedPrimaryCue(cueText)
+                    }
+                    playerEngine.onParsedSubtitleLoaded = { track ->
+                        dualSubtitleManager.setPrimaryTrack(track)
+                    }
+                }
+
+                // Instant In-Memory Cache Check for 10ms Start
+                val preCachedStreams = remember(tmdbId, isTv, currentSeason, currentEpisode) {
+                    com.oam.zenithmovies.data.provider.StreamCacheManager.get(tmdbId, isTv, currentSeason, currentEpisode).orEmpty()
+                }
+
+                // All resolved multi-provider streams
+                var multiProviderStreams by remember { mutableStateOf<List<StreamItem>>(preCachedStreams) }
+                var initialResolvedStreams by remember { mutableStateOf<List<StreamItem>>(preCachedStreams) }
+                var preservePositionOnSwitch by remember { mutableStateOf(false) }
+                val failedStreamUrls = remember { java.util.concurrent.ConcurrentHashMap.newKeySet<String>() }
+                val refreshedStreamUrls = remember { java.util.concurrent.ConcurrentHashMap.newKeySet<String>() }
+                val vidLinkTriedEpisodes = remember { java.util.concurrent.ConcurrentHashMap.newKeySet<Pair<Int, Int>>() }
+                val vidFastTriedEpisodes = remember { java.util.concurrent.ConcurrentHashMap.newKeySet<Pair<Int, Int>>() }
+                var pendingRefreshUrl by remember { mutableStateOf<String?>(null) }
+
+                fun launchStreamRefreshForActivePlayer(
+                    targetStream: StreamItem,
+                    preservePositionMs: Long,
+                    fallbackToNextOnMiss: Boolean
+                ) {
+                    val targetSeason = currentSeason
+                    val targetEpisode = currentEpisode
+                    pendingRefreshUrl = targetStream.url
+
+                    Toast.makeText(
+                        this@PlayerActivity,
+                        "Refreshing ${targetStream.serverName} link...",
+                        Toast.LENGTH_SHORT
+                    ).show()
+
+                    lifecycleScope.launch(Dispatchers.IO) {
+                        RemoteSourceFailures.clearUrl(targetStream.url)
+                        val freshStreams = try {
+                            com.oam.zenithmovies.data.provider.StreamCacheManager.invalidate(
+                                tmdbId = tmdbId,
+                                isTv = isTv,
+                                season = targetSeason,
+                                episode = targetEpisode
+                            )
+                            kotlinx.coroutines.withTimeoutOrNull(18_000L) {
+                                MultiProviderResolver.resolveAllStreams(
+                                    tmdbId = tmdbId,
+                                    initialTitle = seriesCleanName,
+                                    isTv = isTv,
+                                    season = targetSeason,
+                                    episode = targetEpisode,
+                                    imdbId = extraImdbId,
+                                    releaseYear = extraReleaseYear,
+                                    preferredServer = com.oam.zenithmovies.data.repository.ServerPreference(
+                                        mediaKey = com.oam.zenithmovies.data.provider.StreamCacheManager.makeKey(
+                                            tmdbId,
+                                            isTv,
+                                            targetSeason,
+                                            targetEpisode
+                                        ),
+                                        serverName = targetStream.serverName,
+                                        providerId = targetStream.providerId,
+                                        qualityBadge = targetStream.qualityBadge
+                                    ),
+                                    preferredAudio = targetStream.audioInfo.ifBlank { initialStreamAudio },
+                                    onFirstStream = {},
+                                    onStreamsUpdated = {}
+                                )
+                            }.orEmpty()
+                        } catch (e: Exception) {
+                            Log.w("PlayerActivity", "Link refresh failed for ${targetStream.serverName}: ${e.message}")
+                            emptyList()
+                        }
+
+                        runOnUiThread {
+                            if (pendingRefreshUrl == targetStream.url) {
+                                pendingRefreshUrl = null
+                            }
+
+                            val sameEpisode = (currentSeason == targetSeason && currentEpisode == targetEpisode)
+                            val activeStream = (engine.playbackState.value as? PlaybackState.PlayingNative)?.stream
+                            val sameActiveStream = activeStream?.url == targetStream.url
+                            if (!sameEpisode || !sameActiveStream || isFinishing || isDestroyed) {
+                                return@runOnUiThread
+                            }
+
+                            freshStreams.forEach { RemoteSourceFailures.clearUrl(it.url) }
+                            val cleanFresh = freshStreams.filter { it.url !in failedStreamUrls }
+                            if (cleanFresh.isNotEmpty()) {
+                                val remainingExisting = multiProviderStreams.filter { it.url !in failedStreamUrls }
+                                multiProviderStreams = (cleanFresh + remainingExisting).distinctBy { it.url }
+                            }
+
+                            val refreshedMatch = MultiProviderResolver.findRefreshedMatch(targetStream, freshStreams)
+                            val replacement = refreshedMatch
+                                ?: cleanFresh.firstOrNull { !it.serverName.equals("GDrive (download only)", ignoreCase = true) }
+                                ?: cleanFresh.firstOrNull()
+
+                            if (replacement != null) {
+                                Log.i(
+                                    "PlayerActivity",
+                                    "Resuming with refreshed stream [${replacement.serverName}] at ${preservePositionMs}ms"
+                                )
+                                if (preservePositionMs > 0L) {
+                                    playerEngine.initialResumePositionMs = preservePositionMs
+                                    preservePositionOnSwitch = true
+                                }
+                                engine.handleCapturedStream(replacement)
+                            } else if (fallbackToNextOnMiss) {
+                                playerEngine.onStreamPlaybackFailed?.invoke(targetStream)
+                            } else {
+                                playerEngine.retry()
+                            }
+                        }
+                    }
+                }
+                val hasInitialRelease = remember {
+                    (!initialStreamUrl.isNullOrBlank() &&
+                            initialStreamUrl.startsWith("http") &&
+                            !initialStreamUrl.startsWith("dummy://") &&
+                            !initialStreamUrl.startsWith("multi://")) || preCachedStreams.isNotEmpty()
+                }
+                var isInitialReleaseResolving by remember { mutableStateOf(hasInitialRelease && preCachedStreams.isEmpty()) }
+
+                val localVideoPickerLauncher = rememberLauncherForActivityResult(
+                    contract = ActivityResultContracts.OpenDocument()
+                ) { uri ->
+                    if (uri != null) {
+                        try {
+                            contentResolver.takePersistableUriPermission(
+                                uri,
+                                Intent.FLAG_GRANT_READ_URI_PERMISSION
+                            )
+                        } catch (_: Exception) {}
+                        val fileName = uri.lastPathSegment?.substringAfterLast('/') ?: "Local Video"
+                        val localStream = StreamItem(
+                            url = uri.toString(),
+                            title = fileName,
+                            serverName = "Local video ($fileName)",
+                            qualityBadge = "Local",
+                            audioInfo = "Multi-Audio",
+                            providerId = "local",
+                            providerName = "Device Storage",
+                            mediaType = StreamMediaType.PROGRESSIVE,
+                            isDirectFile = true
+                        )
+                        engine.handleCapturedStream(localStream)
+                    }
+                }
+
+                val subtitleFilePickerLauncher = rememberLauncherForActivityResult(
+                    contract = ActivityResultContracts.OpenDocument()
+                ) { uri ->
+                    if (uri != null) {
+                        try {
+                            contentResolver.takePersistableUriPermission(
+                                uri,
+                                Intent.FLAG_GRANT_READ_URI_PERMISSION
+                            )
+                        } catch (_: Exception) {}
+                        lifecycleScope.launch(Dispatchers.IO) {
+                            try {
+                                var displayName = "Custom Subtitle"
+                                contentResolver.query(uri, null, null, null, null)?.use { cursor ->
+                                    val nameIdx = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                                    if (nameIdx != -1 && cursor.moveToFirst()) {
+                                        displayName = cursor.getString(nameIdx) ?: displayName
+                                    }
+                                }
+                                val inputStream = contentResolver.openInputStream(uri)
+                                if (inputStream != null) {
+                                    val dir = File(cacheDir, "subtitles").apply { mkdirs() }
+                                    val ext = if (displayName.endsWith(".vtt", ignoreCase = true)) "vtt" else "srt"
+                                    val targetFile = File(dir, "local_${System.currentTimeMillis()}.$ext")
+                                    targetFile.outputStream().use { out -> inputStream.copyTo(out) }
+                                    val subItem = com.oam.zenithmovies.streaming.model.SubtitleItem(
+                                        url = Uri.fromFile(targetFile).toString(),
+                                        language = "und",
+                                        label = displayName,
+                                        mimeType = if (ext == "vtt") androidx.media3.common.MimeTypes.TEXT_VTT else androidx.media3.common.MimeTypes.APPLICATION_SUBRIP,
+                                        source = com.oam.zenithmovies.streaming.model.SubtitleSource.LOCAL,
+                                        releaseName = displayName
+                                    )
+                                    val cues = SubtitleParser.parse(targetFile)
+                                    val parsedTrack = ParsedSubtitleTrack(
+                                        id = subItem.url,
+                                        label = displayName,
+                                        language = "en",
+                                        cues = cues
+                                    )
+                                    withContext(Dispatchers.Main) {
+                                        dualSubtitleManager.setPrimaryTrack(parsedTrack)
+                                        playerEngine.addCustomSubtitle(subItem, autoSelect = true)
+                                        Toast.makeText(this@PlayerActivity, "Added: $displayName", Toast.LENGTH_SHORT).show()
+                                    }
+                                }
+                            } catch (e: Exception) {
+                                withContext(Dispatchers.Main) {
+                                    Toast.makeText(this@PlayerActivity, "Failed to load subtitle file", Toast.LENGTH_SHORT).show()
+                                }
+                            }
+                        }
+                    }
+                }
+
+                val serverPrefMgr = remember { PlaybackServerPreferenceManager.getInstance(this@PlayerActivity) }
+
+                // Update active properties so periodic saver has latest episode
+                LaunchedEffect(currentSeason, currentEpisode, currentTitle) {
+                    activeSeason = currentSeason
+                    activeEpisode = currentEpisode
+                    activeTitle = currentTitle
+                    activeEpisodeTitle = currentEpisodeTitle
+                }
+
+                // Update PiP actions when playback state changes
+                LaunchedEffect(playerUiState.isPlaying) {
+                    updatePipParams()
+                }
+
+                // When stream playback starts, register as preferred server and record success
+                LaunchedEffect(currentSeason, currentEpisode) {
+                    playerEngine.onPlaybackStarted = { stream ->
+                        isTransitioningToNextEpisode = false
+                        serverPrefMgr.savePreferredServer(
+                            tmdbId = tmdbId,
+                            isTv = isTv,
+                            season = currentSeason,
+                            episode = currentEpisode,
+                            stream = stream
+                        )
+                    }
+                }
+
+                // Automatic next episode trigger on playback end
+                LaunchedEffect(currentSeason, currentEpisode, currentSeasonEpisodeCount, hasNextSeason) {
+                    playerEngine.onPlaybackEnded = {
+                        if (isTv) {
+                            if (currentEpisode < currentSeasonEpisodeCount || hasNextSeason) {
+                                // Start 5s countdown overlay for next episode
+                                nextEpisodeCountdown = 5
+                            } else {
+                                // Series/season finale reached!
+                                isSeasonCompleted = true
+                            }
+                        }
+                    }
+                }
+
+                val switchToEpisode: (Int, Int, String?) -> Unit = { targetSeason, targetEpisode, epTitleOverride ->
+                    if (targetSeason != currentSeason || targetEpisode != currentEpisode) {
+                        nextEpisodeCountdown = null
+                        isSeasonCompleted = false
+                        isTransitioningToNextEpisode = true
+
+                        // Autosave progress before switching episodes
+                        saveWatchProgress()
+
+                        // Stop old playback cleanly and clear old episode tracks/subtitles
+                        playerEngine.player?.stop()
+                        playerEngine.initialResumePositionMs = 0L
+                        dualSubtitleManager.turnOff()
+                        cachedSubtitles = emptyList()
+                        initialResolvedStreams = emptyList()
+                        multiProviderStreams = emptyList()
+                        failedStreamUrls.clear()
+                        refreshedStreamUrls.clear()
+                        pendingRefreshUrl = null
+
+                        val resolvedEpName = epTitleOverride
+                            ?: seasonEpisodesMap[targetSeason]
+                                ?.firstOrNull { it.episodeNumber == targetEpisode }
+                                ?.name
+                                ?.takeIf { it.isNotBlank() }
+
+                        currentSeason = targetSeason
+                        currentEpisode = targetEpisode
+                        val suffix = resolvedEpName?.let { " - $it" }.orEmpty()
+                        currentTitle = "$seriesCleanName (S${targetSeason}:E${targetEpisode})$suffix"
+                        currentEpisodeTitle = resolvedEpName ?: "Episode $targetEpisode"
+
+                        engine.setResolving("Connecting to fastest Vega cloud server...")
+                    }
+                }
+
+                val triggerNextEpisode: () -> Unit = {
+                    if (currentEpisode < currentSeasonEpisodeCount) {
+                        switchToEpisode(currentSeason, currentEpisode + 1, null)
+                    } else {
+                        val nextSeasonObj = tvSeasons.firstOrNull { it.seasonNumber > currentSeason && (it.episodeCount ?: 1) > 0 }
+                        if (nextSeasonObj != null) {
+                            switchToEpisode(nextSeasonObj.seasonNumber, 1, null)
+                        }
+                    }
+                }
+
+                // Countdown timer effect
+                LaunchedEffect(nextEpisodeCountdown) {
+                    val count = nextEpisodeCountdown ?: return@LaunchedEffect
+                    if (count > 0) {
+                        delay(1000)
+                        nextEpisodeCountdown = count - 1
+                    } else {
+                        nextEpisodeCountdown = null
+                        triggerNextEpisode()
+                    }
+                }
+
+                val availableStreams = remember(multiProviderStreams, currentSeason, currentEpisode, initialStreamAudio) {
+                    val preferred = serverPrefMgr.getPreferredServer(tmdbId, isTv, currentSeason, currentEpisode)
+                    val userAudioPref = serverPrefMgr.getPreferredAudioLanguage().takeIf { it != "auto" } ?: initialStreamAudio
+                    MultiProviderResolver.sortStreams(multiProviderStreams, preferred, preferredAudio = userAudioPref)
+                }
+
+                // Wire automatic link refresh + multi-provider failover into NativePlayerEngine
+                LaunchedEffect(availableStreams, currentSeason, currentEpisode, initialStreamAudio) {
+                    val failoverToNextMirror: (StreamItem) -> Boolean = failover@{ failedStream ->
+                        val activeStream = (engine.playbackState.value as? PlaybackState.PlayingNative)?.stream
+                        if (activeStream != null && activeStream.url != failedStream.url) {
+                            // Stale failure callback from a stream that was already switched away from
+                            return@failover true
+                        }
+                        if (pendingRefreshUrl == failedStream.url) {
+                            return@failover true
+                        }
+                        if (!failedStreamUrls.add(failedStream.url)) {
+                            return@failover false
+                        }
+                        com.oam.zenithmovies.data.provider.StreamCacheManager.removeStream(
+                            tmdbId = tmdbId,
+                            isTv = isTv,
+                            season = currentSeason,
+                            episode = currentEpisode,
+                            failedUrl = failedStream.url
+                        )
+                        lifecycleScope.launch(Dispatchers.IO) {
+                            serverPrefMgr.recordServerFailure(failedStream.serverName, failedStream.providerId)
+                        }
+                        val preferredUrl = com.oam.zenithmovies.streaming.player.StreamErrorRecoveryPolicy
+                            .selectNextFailoverCandidateUrl(
+                                availableUrls = availableStreams.map { it.url to it.serverName },
+                                failedUrls = failedStreamUrls
+                            )
+                        val nextCandidate = availableStreams.firstOrNull { it.url == preferredUrl }
+                        val maxFailoverCount = if (playerEngine.hasStartedPlayback) 2 else 4
+
+                        val epKey = currentSeason to currentEpisode
+                        val canTryVidLink = !failedStream.providerId.equals("vidlink", ignoreCase = true) &&
+                            !failedStream.providerId.equals("vidfast", ignoreCase = true) &&
+                            availableStreams.none { it.providerId.equals("vidlink", ignoreCase = true) } &&
+                            epKey !in vidLinkTriedEpisodes
+                        val canTryVidFast = !failedStream.providerId.equals("vidfast", ignoreCase = true) &&
+                            availableStreams.none { it.providerId.equals("vidfast", ignoreCase = true) } &&
+                            epKey !in vidFastTriedEpisodes
+
+                        if (nextCandidate != null && failedStreamUrls.size <= maxFailoverCount) {
+                            RemoteSourceFailures.clearUrl(nextCandidate.url)
+                            Toast.makeText(
+                                this@PlayerActivity,
+                                "Switching to mirror: ${nextCandidate.serverName}...",
+                                Toast.LENGTH_SHORT
+                            ).show()
+                            preservePositionOnSwitch = true
+                            engine.handleCapturedStream(nextCandidate)
+                            true
+                        } else if (canTryVidLink || canTryVidFast) {
+                            val targetSeason = currentSeason
+                            val targetEpisode = currentEpisode
+                            val targetKey = targetSeason to targetEpisode
+                            val resumePos = playerEngine.currentPlaybackPositionMs()
+                            Toast.makeText(
+                                this@PlayerActivity,
+                                if (canTryVidLink) "Switching to VidLink server..." else "Switching to VidFast server...",
+                                Toast.LENGTH_SHORT
+                            ).show()
+                            lifecycleScope.launch(Dispatchers.IO) {
+                                var fallbackStreams: List<StreamItem> = emptyList()
+                                if (canTryVidLink && vidLinkTriedEpisodes.add(targetKey)) {
+                                    fallbackStreams = MultiProviderResolver.resolveVidLinkFallback(
+                                        tmdbId = tmdbId,
+                                        title = seriesCleanName,
+                                        isTv = isTv,
+                                        season = targetSeason,
+                                        episode = targetEpisode
+                                    ).filter { it.url !in failedStreamUrls }
+                                }
+                                if (fallbackStreams.isEmpty() && canTryVidFast && vidFastTriedEpisodes.add(targetKey)) {
+                                    fallbackStreams = MultiProviderResolver.resolveVidFastFallback(
+                                        tmdbId = tmdbId,
+                                        title = seriesCleanName,
+                                        isTv = isTv,
+                                        season = targetSeason,
+                                        episode = targetEpisode
+                                    ).filter { it.url !in failedStreamUrls }
+                                }
+                                runOnUiThread {
+                                    if (currentSeason != targetSeason || currentEpisode != targetEpisode || isFinishing || isDestroyed) {
+                                        return@runOnUiThread
+                                    }
+                                    val playableFallback = fallbackStreams.firstOrNull()
+                                    if (playableFallback != null) {
+                                        multiProviderStreams = (multiProviderStreams + fallbackStreams).distinctBy { it.url }
+                                        if (resumePos > 0L) {
+                                            playerEngine.initialResumePositionMs = resumePos
+                                            preservePositionOnSwitch = true
+                                        }
+                                        engine.handleCapturedStream(playableFallback)
+                                    } else {
+                                        if (!isInPictureInPictureMode) {
+                                            Toast.makeText(
+                                                this@PlayerActivity,
+                                                "Playback error on server. Please select a server manually.",
+                                                Toast.LENGTH_LONG
+                                            ).show()
+                                            showServerDialog = true
+                                        }
+                                        engine.setError("No playable streams found for this title.")
+                                    }
+                                }
+                            }
+                            true
+                        } else {
+                            if (!isInPictureInPictureMode) {
+                                Toast.makeText(
+                                    this@PlayerActivity,
+                                    "Playback error on server. Please select a server manually.",
+                                    Toast.LENGTH_LONG
+                                ).show()
+                                showServerDialog = true
+                            }
+                            false
+                        }
+                    }
+
+                    playerEngine.onRefreshExpiredStream = refresh@{ expiredStream ->
+                        if (!expiredStream.url.startsWith("http", ignoreCase = true) ||
+                            expiredStream.providerId.equals("local", ignoreCase = true)
+                        ) {
+                            return@refresh false
+                        }
+                        if (pendingRefreshUrl == expiredStream.url) {
+                            return@refresh true
+                        }
+                        if (!refreshedStreamUrls.add(expiredStream.url)) {
+                            return@refresh false
+                        }
+                        launchStreamRefreshForActivePlayer(
+                            targetStream = expiredStream,
+                            preservePositionMs = playerEngine.currentPlaybackPositionMs(),
+                            fallbackToNextOnMiss = true
+                        )
+                        true
+                    }
+
+                    playerEngine.onStreamPlaybackFailed = failoverToNextMirror
+                }
+
+                BackHandler {
+                    handleBackPress()
+                }
+
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(Color.Black)
+                ) {
+                    // 0. Play pre-cached stream immediately if available (< 50ms)
+                    LaunchedEffect(preCachedStreams) {
+                        if (preCachedStreams.isNotEmpty() && (initialStreamUrl.isNullOrBlank() || !initialStreamUrl.startsWith("http")) && engine.playbackState.value !is PlaybackState.PlayingNative) {
+                            val preferred = serverPrefMgr.getPreferredServer(tmdbId, isTv, initialSeason, initialEpisode)
+                            val userAudioPref = serverPrefMgr.getPreferredAudioLanguage().takeIf { it != "auto" } ?: initialStreamAudio
+                            val sorted = MultiProviderResolver.sortStreams(preCachedStreams, preferred, userAudioPref)
+                            val target = sorted.firstOrNull { it.serverName != "GDrive (download only)" } ?: sorted.firstOrNull()
+                            if (target != null) {
+                                Log.i("PlayerActivity", "Instant StreamCacheManager launch: [${target.serverName}] ${target.url}")
+                                isInitialReleaseResolving = false
+                                multiProviderStreams = sorted
+                                engine.handleCapturedStream(target)
+                            }
+                        }
+                    }
+
+                    // 0b. Play user-chosen release immediately if provided
+                    LaunchedEffect(initialStreamUrl) {
+                        val streamUrl = initialStreamUrl
+                        if (hasInitialRelease && !streamUrl.isNullOrBlank()) {
+                            engine.setResolving("Connecting to $initialStreamAudio release ($initialStreamQuality)...")
+                            if (VegaMoviesProvider.isResolvableIntermediateUrl(streamUrl)) {
+                                lifecycleScope.launch(Dispatchers.IO) {
+                                    try {
+                                        val resolved = kotlinx.coroutines.withTimeoutOrNull(7000L) {
+                                            VegaMoviesProvider.resolveReleaseToStreams(
+                                                VegaMoviesProvider.VegaReleaseCandidate(
+                                                    fullTitle = initialStreamTitle,
+                                                    downloadUrl = streamUrl,
+                                                    qualityBadge = initialStreamQuality,
+                                                    audioInfo = initialStreamAudio,
+                                                    sizeFormatted = ""
+                                                ),
+                                                isTv = isTv,
+                                                targetEpisode = initialEpisode
+                                            )
+                                        }.orEmpty()
+
+                                        val userAudioPref = serverPrefMgr.getPreferredAudioLanguage().takeIf { it != "auto" } ?: initialStreamAudio
+                                        val target = com.oam.zenithmovies.streaming.engine.StreamFastArbiter.findFastestHealthyStream(
+                                            candidates = resolved,
+                                            preferredAudio = userAudioPref
+                                        ) ?: resolved.firstOrNull { it.serverName.equals("CF Storage", true) }
+                                        ?: resolved.firstOrNull { it.serverName.equals("Pixeldrain", true) }
+                                        ?: resolved.firstOrNull { it.serverName.equals("GDrive (download only)", true) }
+                                        ?: resolved.firstOrNull { it.serverName.equals("filepress", true) }
+                                        ?: resolved.firstOrNull()
+
+                                        if (target != null) {
+                                            runOnUiThread {
+                                                isInitialReleaseResolving = false
+                                                initialResolvedStreams = resolved
+                                                multiProviderStreams = (resolved + multiProviderStreams).distinctBy { it.url }
+                                                engine.handleCapturedStream(target)
+                                            }
+                                        } else {
+                                            runOnUiThread {
+                                                isInitialReleaseResolving = false
+                                                lifecycleScope.launch(Dispatchers.IO) {
+                                                    val fallback = com.oam.zenithmovies.streaming.engine.StreamFastArbiter.findFastestHealthyStream(
+                                                        candidates = multiProviderStreams,
+                                                        preferredAudio = userAudioPref,
+                                                        failedUrls = failedStreamUrls
+                                                    ) ?: multiProviderStreams.firstOrNull { it.url !in failedStreamUrls }
+
+                                                    runOnUiThread {
+                                                        if (fallback != null) {
+                                                            engine.handleCapturedStream(fallback)
+                                                        } else {
+                                                            engine.setResolving("Connecting to fastest Vega cloud server...")
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    } catch (e: Exception) {
+                                        Log.w("PlayerActivity", "Notice resolving initial stream: ${e.message}")
+                                        runOnUiThread {
+                                            isInitialReleaseResolving = false
+                                            lifecycleScope.launch(Dispatchers.IO) {
+                                                val userAudioPref = serverPrefMgr.getPreferredAudioLanguage().takeIf { it != "auto" } ?: initialStreamAudio
+                                                val fallback = com.oam.zenithmovies.streaming.engine.StreamFastArbiter.findFastestHealthyStream(
+                                                    candidates = multiProviderStreams,
+                                                    preferredAudio = userAudioPref,
+                                                    failedUrls = failedStreamUrls
+                                                ) ?: multiProviderStreams.firstOrNull { it.url !in failedStreamUrls }
+
+                                                runOnUiThread {
+                                                    if (fallback != null) {
+                                                        engine.handleCapturedStream(fallback)
+                                                    } else {
+                                                        engine.setResolving("Connecting to fastest Vega cloud server...")
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            } else if (streamUrl.startsWith("http")) {
+                                val detectedLangs = com.oam.zenithmovies.streaming.player.AudioLanguageDetector.detectLanguages(
+                                    initialStreamTitle,
+                                    initialStreamAudio
+                                )
+                                val isMulti = com.oam.zenithmovies.streaming.player.AudioLanguageDetector.isMultiAudio(
+                                    initialStreamTitle,
+                                    initialStreamAudio
+                                )
+                                val directStream = StreamItem(
+                                    url = streamUrl,
+                                    title = initialStreamTitle,
+                                    serverName = initialStreamServer,
+                                    qualityBadge = initialStreamQuality,
+                                    audioInfo = initialStreamAudio,
+                                    audioLanguages = detectedLangs,
+                                    isMultiAudio = isMulti,
+                                    providerId = initialStreamProviderId,
+                                    providerName = initialStreamProviderName,
+                                    mediaType = initialStreamMediaType,
+                                    headers = initialStreamHeaders,
+                                    isDirectFile = initialStreamMediaType == StreamMediaType.PROGRESSIVE
+                                )
+                                isInitialReleaseResolving = false
+                                multiProviderStreams = (listOf(directStream) + multiProviderStreams).distinctBy { it.url }
+                                engine.handleCapturedStream(directStream)
+                            } else {
+                                isInitialReleaseResolving = false
+                            }
+                        } else {
+                            isInitialReleaseResolving = false
+                        }
+                    }
+
+                    // 1. Fetch external subtitles in background
+                    LaunchedEffect(tmdbId, isTv, currentSeason, currentEpisode) {
+                        try {
+                            val subs = SubtitleRepository.fetchSubtitles(
+                                tmdbId = tmdbId,
+                                isTv = isTv,
+                                season = currentSeason,
+                                episode = currentEpisode
+                            )
+                            if (subs.isNotEmpty()) {
+                                cachedSubtitles = subs
+                                playerEngine.setAvailableSubtitles(subs)
+                            }
+                        } catch (e: Exception) {
+                            Log.w("PlayerActivity", "Subtitle prefetch error: ${e.message}")
+                        }
+                    }
+
+                    // 2. Launch Multi-Provider Direct Stream Resolution in parallel
+                    LaunchedEffect(tmdbId, isTv, currentSeason, currentEpisode) {
+                        lifecycleScope.launch(Dispatchers.IO) {
+                            try {
+                                val preferred = serverPrefMgr.getPreferredServer(tmdbId, isTv, currentSeason, currentEpisode)
+
+                                val finalStreams = kotlinx.coroutines.withTimeoutOrNull(42_000L) {
+                                    MultiProviderResolver.resolveAllStreams(
+                                        tmdbId = tmdbId,
+                                        initialTitle = seriesCleanName,
+                                        isTv = isTv,
+                                        season = currentSeason,
+                                        episode = currentEpisode,
+                                        imdbId = extraImdbId,
+                                        releaseYear = extraReleaseYear,
+                                        preferredServer = preferred,
+                                        preferredAudio = serverPrefMgr.getPreferredAudioLanguage().takeIf { it != "auto" } ?: initialStreamAudio,
+                                        includeBackgroundEmbeds = true,
+                                        onFirstStream = { firstStream ->
+                                            runOnUiThread {
+                                                val currentState = engine.playbackState.value
+                                                if (!isInitialReleaseResolving &&
+                                                    currentState !is PlaybackState.PlayingNative
+                                                ) {
+                                                    engine.handleCapturedStream(firstStream)
+                                                }
+                                            }
+                                        },
+                                        onStreamsUpdated = { updatedList ->
+                                            runOnUiThread {
+                                                multiProviderStreams = (initialResolvedStreams + multiProviderStreams + updatedList).distinctBy { it.url }
+                                                val currentState = engine.playbackState.value
+                                                if (!isInitialReleaseResolving &&
+                                                    currentState is PlaybackState.Resolving
+                                                ) {
+                                                    val candidate = multiProviderStreams.firstOrNull { it.url !in failedStreamUrls }
+                                                    if (candidate != null) {
+                                                        engine.handleCapturedStream(candidate)
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    )
+                                }
+                                runOnUiThread {
+                                    if (finalStreams.isNullOrEmpty() && engine.playbackState.value !is PlaybackState.PlayingNative) {
+                                        val msg = when {
+                                            extraIsUnreleased -> extraReleaseDateLabel?.let {
+                                                "This title hasn't been released yet (Releases $it). No streams are available."
+                                            } ?: "This title has not been released yet. No streams are available."
+                                            finalStreams == null -> "Stream search timed out. No streams found for this title."
+                                            else -> "No playable streams found for this title."
+                                        }
+                                        engine.setError(msg)
+                                    }
+                                }
+                            } catch (e: Exception) {
+                                Log.w("PlayerActivity", "MultiProvider resolution error: ${e.message}")
+                                runOnUiThread {
+                                    if (engine.playbackState.value !is PlaybackState.PlayingNative) {
+                                        engine.setError("Failed to connect to Vega servers: ${e.message}")
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    // Collect background VidLink/VidFast discoveries so manual Server dialog stays updated
+                    LaunchedEffect(tmdbId, isTv, currentSeason, currentEpisode) {
+                        MultiProviderResolver.backgroundStreamUpdates.collect { update ->
+                            if (update.tmdbId == tmdbId &&
+                                update.isTv == isTv &&
+                                update.season == currentSeason &&
+                                update.episode == currentEpisode &&
+                                update.streams.isNotEmpty()
+                            ) {
+                                val merged = (initialResolvedStreams + multiProviderStreams + update.streams).distinctBy { it.url }
+                                if (merged.size != multiProviderStreams.size) {
+                                    multiProviderStreams = merged
+                                    if (!isInitialReleaseResolving && engine.playbackState.value is PlaybackState.Resolving) {
+                                        val candidate = merged.firstOrNull { it.url !in failedStreamUrls }
+                                        if (candidate != null) {
+                                            engine.handleCapturedStream(candidate)
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    // 3. Initialize resolving on initial start only if no initial release was pre-selected
+                    LaunchedEffect(Unit) {
+                        if (!hasInitialRelease) {
+                            engine.setResolving("Connecting to fastest Vega cloud server...")
+                        }
+                    }
+
+                    // Layer A: Native ExoPlayer Screen
+                    if (playbackState is PlaybackState.PlayingNative) {
+                        val nativeState = playbackState as PlaybackState.PlayingNative
+                        LaunchedEffect(nativeState.stream) {
+                            // Start native video playback immediately!
+                            val shouldPreserve = preservePositionOnSwitch
+                            preservePositionOnSwitch = false
+                            playerEngine.playStream(nativeState.stream, preservePosition = shouldPreserve)
+                            val combinedSubs = (nativeState.stream.subtitles + cachedSubtitles).distinctBy { it.url }
+                            if (combinedSubs.isNotEmpty()) {
+                                playerEngine.setAvailableSubtitles(combinedSubs)
+                            }
+                        }
+
+                        val displayStreams = remember(availableStreams, nativeState.stream) {
+                            if (availableStreams.any { it.url == nativeState.stream.url }) {
+                                availableStreams
+                            } else {
+                                listOf(nativeState.stream) + availableStreams
+                            }
+                        }
+
+                        val dualSubState by dualSubtitleManager.state.collectAsState()
+                        val isSubtitleActive = (playerUiState.selectedSubtitleTrackIndex >= 0) ||
+                            (dualSubState.mode != SubtitleMode.OFF)
+
+                        val aspectRatioLabel = when (currentAspectRatioMode) {
+                            AspectRatioFrameLayout.RESIZE_MODE_FILL -> "Fill"
+                            AspectRatioFrameLayout.RESIZE_MODE_ZOOM -> "Zoom"
+                            else -> "Fit"
+                        }
+
+                        val playerModalBackdrop = rememberLayerBackdrop()
+                        Box(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .background(Color.Black)
+                                .layerBackdrop(playerModalBackdrop)
+                        ) {
+                            NativePlayerScreen(
+                                title = currentTitle,
+                                playerEngine = playerEngine,
+                                uiState = playerUiState,
+                                dualSubtitleManager = dualSubtitleManager,
+                                activeServerName = nativeState.stream.serverName,
+                                activeQualityBadge = nativeState.stream.qualityBadge,
+                                activeAudioLabel = nativeState.stream.audioInfo,
+                                serverCount = displayStreams.size,
+                                isTv = isTv,
+                                hasNextEpisode = hasNextEpisode,
+                                isSubtitleActive = isSubtitleActive,
+                                isCasting = castSessionState.connectedDevice != null,
+                                castDeviceName = castSessionState.connectedDevice?.name,
+                                aspectRatioLabel = aspectRatioLabel,
+                                resizeMode = currentAspectRatioMode,
+                                isInPipMode = isInPip,
+                                onPlayerViewReady = { pv -> playerViewRef = pv },
+                                onBackClick = { handleBackPress() },
+                                onEnterPip = { enterPipMode() },
+                                onOpenCastDialog = { showCastDialog = true },
+                                onOpenServerDialog = { showServerDialog = true },
+                                onOpenAudioTracks = { showAudioDialog = true },
+                                onOpenSubtitleTracks = { showSubtitleDialog = true },
+                                onOpenEpisodes = { showEpisodesDialog = true },
+                                onOpenSpeedDialog = { showSpeedDialog = true },
+                                onNextEpisode = { triggerNextEpisode() },
+                                onToggleAspectRatio = {
+                                    val nextMode = when (currentAspectRatioMode) {
+                                        AspectRatioFrameLayout.RESIZE_MODE_FIT -> AspectRatioFrameLayout.RESIZE_MODE_FILL
+                                        AspectRatioFrameLayout.RESIZE_MODE_FILL -> AspectRatioFrameLayout.RESIZE_MODE_ZOOM
+                                        else -> AspectRatioFrameLayout.RESIZE_MODE_FIT
+                                    }
+                                    currentAspectRatioMode = nextMode
+                                    val label = when (nextMode) {
+                                        AspectRatioFrameLayout.RESIZE_MODE_FILL -> "Fill"
+                                        AspectRatioFrameLayout.RESIZE_MODE_ZOOM -> "Zoom"
+                                        else -> "Fit"
+                                    }
+                                    Toast.makeText(this@PlayerActivity, "Screen: $label", Toast.LENGTH_SHORT).show()
+                                },
+                                onRetry = {
+                                    val currentActiveStream = nativeState.stream
+                                    val errMsg = playerUiState.errorMessage.orEmpty()
+                                    failedStreamUrls.clear()
+                                    refreshedStreamUrls.clear()
+                                    RemoteSourceFailures.clearUrl(currentActiveStream.url)
+                                    val isAuthOrDenied = errMsg.contains("403", ignoreCase = true) ||
+                                        errMsg.contains("401", ignoreCase = true) ||
+                                        errMsg.contains("429", ignoreCase = true) ||
+                                        errMsg.contains("denied access", ignoreCase = true)
+                                    if (isAuthOrDenied &&
+                                        currentActiveStream.url.startsWith("http", ignoreCase = true) &&
+                                        !currentActiveStream.providerId.equals("local", ignoreCase = true)
+                                    ) {
+                                        launchStreamRefreshForActivePlayer(
+                                            targetStream = currentActiveStream,
+                                            preservePositionMs = playerEngine.currentPlaybackPositionMs(),
+                                            fallbackToNextOnMiss = false
+                                        )
+                                    } else {
+                                        playerEngine.retry()
+                                    }
+                                }
+                            )
+                        }
+
+                        // Next-Episode Countdown Overlay (Shown over ending video if TV)
+                        if (!isInPip && nextEpisodeCountdown != null) {
+                            val nextEpNumber = if (currentEpisode < currentSeasonEpisodeCount) currentEpisode + 1 else 1
+                            val nextSeasonNumber = if (currentEpisode < currentSeasonEpisodeCount) {
+                                currentSeason
+                            } else {
+                                tvSeasons.firstOrNull { it.seasonNumber > currentSeason }?.seasonNumber ?: currentSeason
+                            }
+                            NextEpisodeCountdownOverlay(
+                                season = nextSeasonNumber,
+                                episode = nextEpNumber,
+                                countdown = nextEpisodeCountdown ?: 5,
+                                backdrop = playerModalBackdrop,
+                                onPlayNow = { triggerNextEpisode() },
+                                onCancel = { nextEpisodeCountdown = null }
+                            )
+                        }
+
+                        // Season Completed Overlay
+                        if (!isInPip && isSeasonCompleted) {
+                            SeasonCompletedOverlay(
+                                title = currentTitle,
+                                season = currentSeason,
+                                backdrop = playerModalBackdrop,
+                                onReplay = {
+                                    isSeasonCompleted = false
+                                    playerEngine.seekTo(0L)
+                                    playerEngine.togglePlayPause()
+                                },
+                                onDismiss = { finish() }
+                            )
+                        }
+
+                        // Transitioning to Next Episode Loading Overlay
+                        if (!isInPip && isTransitioningToNextEpisode) {
+                            NextEpisodeLoadingOverlay(
+                                season = currentSeason,
+                                episode = currentEpisode
+                            )
+                        }
+
+                        if (showServerDialog && !isInPip) {
+                            ServerSelectionDialog(
+                                streams = displayStreams,
+                                currentStream = nativeState.stream,
+                                qualities = playerUiState.videoQualities,
+                                selectedQualityIndex = playerUiState.selectedQualityIndex,
+                                backdrop = playerModalBackdrop,
+                                onSelectStream = { selectedStream ->
+                                    failedStreamUrls.remove(selectedStream.url)
+                                    RemoteSourceFailures.clearUrl(selectedStream.url)
+                                    if (selectedStream.url != nativeState.stream.url) {
+                                        preservePositionOnSwitch = true
+                                        serverPrefMgr.savePreferredServer(
+                                            tmdbId = tmdbId,
+                                            isTv = isTv,
+                                            season = currentSeason,
+                                            episode = currentEpisode,
+                                            stream = selectedStream
+                                        )
+                                        engine.handleCapturedStream(selectedStream)
+                                    }
+                                },
+                                onSelectQuality = { playerEngine.selectVideoQuality(it) },
+                                onPickLocalVideo = {
+                                    localVideoPickerLauncher.launch(arrayOf("video/*", "application/x-matroska", "application/octet-stream"))
+                                },
+                                onDismiss = { showServerDialog = false }
+                            )
+                        }
+
+                        if (showAudioDialog && !isInPip) {
+                            AudioTrackDialog(
+                                tracks = playerUiState.audioTracks,
+                                selectedIndex = playerUiState.selectedAudioTrackIndex,
+                                audioDelayMs = playerUiState.audioDelayMs,
+                                allStreams = displayStreams,
+                                backdrop = playerModalBackdrop,
+                                onSelectTrack = { playerEngine.selectAudioTrack(it) },
+                                onAdjustAudioDelay = { playerEngine.adjustAudioDelay(it) },
+                                onResetAudioDelay = { playerEngine.resetAudioDelay() },
+                                onSwitchServer = { showServerDialog = true },
+                                onDismiss = { showAudioDialog = false }
+                            )
+                        }
+
+                        if (showSubtitleDialog && !isInPip) {
+                            SubtitleTrackDialog(
+                                tracks = playerUiState.subtitleTracks,
+                                selectedIndex = playerUiState.selectedSubtitleTrackIndex,
+                                subtitleDelayMs = playerUiState.subtitleDelayMs,
+                                isAutoTranslateActive = dualSubtitleManager.state.collectAsState().value.mode == SubtitleMode.AUTO_TRANSLATE,
+                                autoTranslateLanguage = dualSubtitleManager.state.collectAsState().value.selectedLanguage?.displayName,
+                                backdrop = playerModalBackdrop,
+                                onSelectTrack = { index ->
+                                    if (index == -1) {
+                                        dualSubtitleManager.turnOff()
+                                        playerEngine.selectSubtitleTrack(-1)
+                                    } else {
+                                        dualSubtitleManager.setOriginalOnly()
+                                        playerEngine.selectSubtitleTrack(index)
+                                        val targetTrack = playerUiState.subtitleTracks.firstOrNull { it.index == index }
+                                        if (targetTrack?.externalSubtitle != null) {
+                                            lifecycleScope.launch(Dispatchers.IO) {
+                                                val file = SubtitleRepository.downloadSubtitleFile(this@PlayerActivity, targetTrack.externalSubtitle)
+                                                if (file != null && file.exists()) {
+                                                    val cues = SubtitleParser.parse(file)
+                                                    val parsed = ParsedSubtitleTrack(
+                                                        id = targetTrack.externalSubtitle.url,
+                                                        label = targetTrack.label,
+                                                        language = targetTrack.language,
+                                                        cues = cues
+                                                    )
+                                                    withContext(Dispatchers.Main) {
+                                                        dualSubtitleManager.setPrimaryTrack(parsed)
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                },
+                                onAdjustSubtitleDelay = { playerEngine.adjustSubtitleDelay(it) },
+                                onResetSubtitleDelay = { playerEngine.resetSubtitleDelay() },
+                                onOpenSearchOnline = { showSearchSubtitlesDialog = true },
+                                onPickLocalSubtitle = {
+                                    subtitleFilePickerLauncher.launch(
+                                        arrayOf("text/vtt", "application/x-subrip", "text/srt", "text/plain", "*/*")
+                                    )
+                                },
+                                onOpenAutoTranslate = { showAutoTranslateDialog = true },
+                                onDismiss = { showSubtitleDialog = false }
+                            )
+                        }
+
+                        if (showAutoTranslateDialog && !isInPip) {
+                            DualSubtitleDialog(
+                                dualSubtitleManager = dualSubtitleManager,
+                                tracks = playerUiState.subtitleTracks,
+                                selectedIndex = playerUiState.selectedSubtitleTrackIndex,
+                                subtitleDelayMs = playerUiState.subtitleDelayMs,
+                                backdrop = playerModalBackdrop,
+                                onSelectPrimaryTrack = { trackIdx ->
+                                    playerEngine.selectSubtitleTrack(trackIdx)
+                                },
+                                onAdjustSubtitleDelay = { playerEngine.adjustSubtitleDelay(it) },
+                                onResetSubtitleDelay = { playerEngine.resetSubtitleDelay() },
+                                onOpenSearchOnline = { showSearchSubtitlesDialog = true },
+                                onPickLocalSubtitle = {
+                                    subtitleFilePickerLauncher.launch(
+                                        arrayOf("text/vtt", "application/x-subrip", "text/srt", "text/plain", "*/*")
+                                    )
+                                },
+                                onSelectLanguage = { targetLang ->
+                                    val curPrimary = dualSubtitleManager.state.value.primaryTrack
+                                    val detectedSource = if (curPrimary != null && curPrimary.cues.isNotEmpty()) {
+                                        SubtitleTranslationManager.detectSourceLanguage(curPrimary.cues, curPrimary.language)
+                                    } else null
+
+                                    // If current primary track is valid English, translate directly
+                                    if (curPrimary != null && curPrimary.cues.isNotEmpty() && detectedSource != "ar") {
+                                        dualSubtitleManager.translateTo(targetLang)
+                                    } else {
+                                        // Prioritize English external subtitle track
+                                        val candidate = playerUiState.subtitleTracks.firstOrNull { track ->
+                                            track.externalSubtitle != null && (
+                                                    track.language.startsWith("en", ignoreCase = true) ||
+                                                            track.label.contains("English", ignoreCase = true) ||
+                                                            track.label.contains("eng", ignoreCase = true)
+                                                    )
+                                        } ?: cachedSubtitles.firstOrNull { sub ->
+                                            sub.language?.startsWith("en", ignoreCase = true) == true ||
+                                                    sub.label?.contains("English", ignoreCase = true) == true
+                                        }?.let { subItem ->
+                                            NativePlayerEngine.SubtitleTrackInfo(
+                                                index = 0,
+                                                label = subItem.label ?: "English",
+                                                language = "en",
+                                                isSelected = false,
+                                                externalSubtitle = subItem
+                                            )
+                                        } ?: playerUiState.subtitleTracks.firstOrNull { track ->
+                                            track.externalSubtitle != null && !track.language.startsWith("ar", ignoreCase = true)
+                                        } ?: playerUiState.subtitleTracks.firstOrNull { it.externalSubtitle != null }
+
+                                        if (candidate?.externalSubtitle != null) {
+                                            lifecycleScope.launch(Dispatchers.IO) {
+                                                val file = SubtitleRepository.downloadSubtitleFile(this@PlayerActivity, candidate.externalSubtitle)
+                                                if (file != null && file.exists()) {
+                                                    val cues = SubtitleParser.parse(file)
+                                                    val parsed = ParsedSubtitleTrack(
+                                                        id = candidate.externalSubtitle.url,
+                                                        label = candidate.label,
+                                                        language = "en",
+                                                        cues = cues
+                                                    )
+                                                    withContext(Dispatchers.Main) {
+                                                        dualSubtitleManager.setPrimaryTrack(parsed)
+                                                        dualSubtitleManager.translateTo(targetLang, cues)
+                                                    }
+                                                }
+                                            }
+                                        } else {
+                                            dualSubtitleManager.translateTo(targetLang)
+                                        }
+                                    }
+                                },
+                                onSelectOriginal = {
+                                    val curPrimary = dualSubtitleManager.state.value.primaryTrack
+                                    val detectedSource = if (curPrimary != null && curPrimary.cues.isNotEmpty()) {
+                                        SubtitleTranslationManager.detectSourceLanguage(curPrimary.cues, curPrimary.language)
+                                    } else null
+
+                                    if (curPrimary != null && curPrimary.cues.isNotEmpty() && detectedSource != "ar") {
+                                        dualSubtitleManager.setOriginalOnly()
+                                    } else {
+                                        val candidate = playerUiState.subtitleTracks.firstOrNull { track ->
+                                            track.externalSubtitle != null && (
+                                                    track.language.startsWith("en", ignoreCase = true) ||
+                                                            track.label.contains("English", ignoreCase = true) ||
+                                                            track.label.contains("eng", ignoreCase = true)
+                                                    )
+                                        } ?: cachedSubtitles.firstOrNull { sub ->
+                                            sub.language?.startsWith("en", ignoreCase = true) == true ||
+                                                    sub.label?.contains("English", ignoreCase = true) == true
+                                        }?.let { subItem ->
+                                            NativePlayerEngine.SubtitleTrackInfo(
+                                                index = 0,
+                                                label = subItem.label ?: "English",
+                                                language = "en",
+                                                isSelected = false,
+                                                externalSubtitle = subItem
+                                            )
+                                        } ?: playerUiState.subtitleTracks.firstOrNull { track ->
+                                            track.externalSubtitle != null && !track.language.startsWith("ar", ignoreCase = true)
+                                        } ?: playerUiState.subtitleTracks.firstOrNull { it.externalSubtitle != null }
+
+                                        if (candidate?.externalSubtitle != null) {
+                                            playerEngine.selectSubtitleTrack(candidate.index)
+                                            lifecycleScope.launch(Dispatchers.IO) {
+                                                val file = SubtitleRepository.downloadSubtitleFile(this@PlayerActivity, candidate.externalSubtitle)
+                                                if (file != null && file.exists()) {
+                                                    val cues = SubtitleParser.parse(file)
+                                                    val parsed = ParsedSubtitleTrack(
+                                                        id = candidate.externalSubtitle.url,
+                                                        label = candidate.label,
+                                                        language = "en",
+                                                        cues = cues
+                                                    )
+                                                    withContext(Dispatchers.Main) {
+                                                        dualSubtitleManager.setPrimaryTrack(parsed)
+                                                        dualSubtitleManager.setOriginalOnly()
+                                                    }
+                                                }
+                                            }
+                                        } else {
+                                            dualSubtitleManager.setOriginalOnly()
+                                        }
+                                    }
+                                },
+                                onTurnOff = {
+                                    dualSubtitleManager.turnOff()
+                                    playerEngine.selectSubtitleTrack(-1)
+                                },
+                                onDismiss = { showAutoTranslateDialog = false }
+                            )
+                        }
+
+                        if (showSearchSubtitlesDialog && !isInPip) {
+                            SearchSubtitlesDialog(
+                                initialTitle = currentTitle,
+                                imdbId = null,
+                                isTv = isTv,
+                                currentSeason = currentSeason,
+                                currentEpisode = currentEpisode,
+                                onSubtitleSelected = { subItem ->
+                                    playerEngine.addCustomSubtitle(subItem, autoSelect = true)
+                                    lifecycleScope.launch(Dispatchers.IO) {
+                                        val file = SubtitleRepository.downloadSubtitleFile(this@PlayerActivity, subItem)
+                                        if (file != null && file.exists()) {
+                                            val cues = SubtitleParser.parse(file)
+                                            val parsed = ParsedSubtitleTrack(
+                                                id = subItem.url,
+                                                label = subItem.label ?: "Online Subtitle",
+                                                language = subItem.language ?: "en",
+                                                cues = cues
+                                            )
+                                            withContext(Dispatchers.Main) {
+                                                dualSubtitleManager.setPrimaryTrack(parsed)
+                                            }
+                                        }
+                                    }
+                                },
+                                onDismiss = { showSearchSubtitlesDialog = false }
+                            )
+                        }
+
+                        if (showSpeedDialog && !isInPip) {
+                            PlaybackSpeedDialog(
+                                currentSpeed = playerUiState.playbackSpeed,
+                                backdrop = playerModalBackdrop,
+                                onSelectSpeed = { speed -> playerEngine.setPlaybackSpeed(speed) },
+                                onDismiss = { showSpeedDialog = false }
+                            )
+                        }
+
+                        if (showEpisodesDialog && isTv && !isInPip) {
+                            EpisodesSelectionDialog(
+                                seriesTitle = seriesCleanName,
+                                seasons = tvSeasons,
+                                currentSeason = currentSeason,
+                                currentEpisode = currentEpisode,
+                                seasonEpisodesMap = seasonEpisodesMap,
+                                isEpisodesLoading = isEpisodesLoading,
+                                fallbackBackdropUrl = seriesBackdropUrl,
+                                fallbackTotalEpisodes = currentSeasonEpisodeCount,
+                                backdrop = playerModalBackdrop,
+                                onLoadSeason = { sNum -> loadSeasonEpisodes(sNum) },
+                                onSelectEpisode = { targetS, targetE, epName ->
+                                    switchToEpisode(targetS, targetE, epName)
+                                },
+                                onDismiss = { showEpisodesDialog = false }
+                            )
+                        }
+
+                        if (showCastDialog && !isInPip) {
+                            CastDevicesDialog(
+                                castManager = localCastManager,
+                                stream = nativeState.stream,
+                                title = currentTitle,
+                                currentPositionMs = playerUiState.currentPositionMs,
+                                backdrop = playerModalBackdrop,
+                                onPauseLocalPlayback = {
+                                    if (playerEngine.uiState.value.isPlaying) {
+                                        playerEngine.togglePlayPause()
+                                    }
+                                },
+                                onDismiss = { showCastDialog = false }
+                            )
+                        }
+                    }
+
+                    // Loading Overlay: User-facing indicator while resolving streams
+                    if (playbackState is PlaybackState.Resolving && !isInPip) {
+                        val resolvingState = playbackState as PlaybackState.Resolving
+                        SniffingLoadingView(
+                            title = currentTitle,
+                            message = resolvingState.message,
+                            onCancel = { handleBackPress() }
+                        )
+                    }
+
+                    // Error Overlay (when playback fails or no streams found)
+                    if (playbackState is PlaybackState.Error && !isInPip) {
+                        val errorState = playbackState as PlaybackState.Error
+                        Box(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .background(Color(0xFF0D0D12))
+                                .padding(24.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            IconButton(
+                                onClick = { handleBackPress() },
+                                modifier = Modifier
+                                    .align(Alignment.TopStart)
+                                    .background(Color.White.copy(alpha = 0.1f), CircleShape)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.AutoMirrored.Filled.ArrowBack,
+                                    contentDescription = "Back",
+                                    tint = Color.White
+                                )
+                            }
+
+                            Column(
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.Center
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.CloudOff,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.size(56.dp)
+                                )
+                                Spacer(modifier = Modifier.height(16.dp))
+                                Text(
+                                    text = "Unable to Stream",
+                                    color = Color.White,
+                                    fontSize = 20.sp,
+                                    fontWeight = FontWeight.Bold
+                                )
+                                Spacer(modifier = Modifier.height(8.dp))
+                                Text(
+                                    text = errorState.message.ifBlank { "No verified streams could be resolved from Vega servers." },
+                                    color = Color(0xFFAAAAAA),
+                                    fontSize = 14.sp,
+                                    textAlign = TextAlign.Center,
+                                    modifier = Modifier.padding(horizontal = 32.dp)
+                                )
+                                Spacer(modifier = Modifier.height(24.dp))
+                                Button(
+                                    onClick = {
+                                        engine.setResolving("Connecting to fastest streaming server...")
+                                        vidLinkTriedEpisodes.remove(currentSeason to currentEpisode)
+                                        vidFastTriedEpisodes.remove(currentSeason to currentEpisode)
+                                        failedStreamUrls.clear()
+                                        lifecycleScope.launch(Dispatchers.IO) {
+                                            com.oam.zenithmovies.data.provider.StreamCacheManager.invalidate(
+                                                tmdbId = tmdbId,
+                                                isTv = isTv,
+                                                season = currentSeason,
+                                                episode = currentEpisode
+                                            )
+                                            MultiProviderResolver.clearEmbedProbeState(
+                                                tmdbId = tmdbId,
+                                                isTv = isTv,
+                                                season = currentSeason,
+                                                episode = currentEpisode
+                                            )
+                                            val finalStreams = kotlinx.coroutines.withTimeoutOrNull(42_000L) {
+                                                MultiProviderResolver.resolveAllStreams(
+                                                    tmdbId = tmdbId,
+                                                    initialTitle = seriesCleanName,
+                                                    isTv = isTv,
+                                                    season = currentSeason,
+                                                    episode = currentEpisode,
+                                                    imdbId = extraImdbId,
+                                                    releaseYear = extraReleaseYear,
+                                                    preferredServer = serverPrefMgr.getPreferredServer(tmdbId, isTv, currentSeason, currentEpisode),
+                                                    preferredAudio = serverPrefMgr.getPreferredAudioLanguage().takeIf { it != "auto" } ?: initialStreamAudio,
+                                                    includeBackgroundEmbeds = true,
+                                                    onFirstStream = { firstStream ->
+                                                        runOnUiThread {
+                                                            engine.handleCapturedStream(firstStream)
+                                                        }
+                                                    },
+                                                    onStreamsUpdated = { updatedList ->
+                                                        runOnUiThread {
+                                                            multiProviderStreams = (initialResolvedStreams + multiProviderStreams + updatedList).distinctBy { it.url }
+                                                        }
+                                                    }
+                                                )
+                                            }
+                                            runOnUiThread {
+                                                if (finalStreams.isNullOrEmpty() && engine.playbackState.value !is PlaybackState.PlayingNative) {
+                                                    val msg = when {
+                                                        extraIsUnreleased -> extraReleaseDateLabel?.let {
+                                                            "This title hasn't been released yet (Releases $it). No streams are available."
+                                                        } ?: "This title has not been released yet. No streams are available."
+                                                        finalStreams == null -> "Stream search timed out. No streams found for this title."
+                                                        else -> "No playable streams found for this title."
+                                                    }
+                                                    engine.setError(msg)
+                                                }
+                                            }
+                                        }
+                                    },
+                                    shape = RoundedCornerShape(24.dp)
+                                ) {
+                                    Icon(Icons.Default.Refresh, contentDescription = null, modifier = Modifier.size(18.dp))
+                                    Spacer(modifier = Modifier.width(8.dp))
+                                    Text("Retry")
+                                }
+                            }
+                        }
+                    }
+                    com.oam.zenithmovies.ui.common.WafSolverDialog()
+                }
+            }
+        }
+    }
+
+    private fun saveWatchProgress() {
+        val engine = nativePlayerEngine ?: return
+        val currentPosition = engine.uiState.value.currentPositionMs
+        val duration = engine.uiState.value.durationMs
+        val tmdbId = intent.getIntExtra(EXTRA_TMDB_ID, -1)
+        if (tmdbId == -1) return
+        val isTv = intent.getBooleanExtra(EXTRA_IS_TV, false)
+        val posterUrl = intent.getStringExtra(EXTRA_POSTER_URL)
+        val backdropUrl = intent.getStringExtra(EXTRA_BACKDROP_URL)
+
+        if (currentPosition > 5_000L) {
+            WatchProgressRepository.getInstance(this).saveProgress(
+                WatchProgressItem(
+                    tmdbId = tmdbId,
+                    title = activeTitle,
+                    posterUrl = posterUrl,
+                    backdropUrl = backdropUrl,
+                    isTv = isTv,
+                    season = activeSeason,
+                    episode = activeEpisode,
+                    episodeTitle = activeEpisodeTitle,
+                    lastPositionMs = currentPosition,
+                    durationMs = duration
+                )
+            )
+        }
+    }
+
+    fun buildPipRestoreSnapshot(): PipSessionStore.PipRestoreSnapshot {
+        val currentPos = nativePlayerEngine?.currentPlaybackPositionMs()?.coerceAtLeast(0L) ?: 0L
+        val activeStream = nativePlayerEngine?.currentActiveStream()
+        return PipSessionStore.PipRestoreSnapshot(
+            tmdbId = intent.getIntExtra(EXTRA_TMDB_ID, -1),
+            title = activeTitle.ifBlank { intent.getStringExtra(EXTRA_TITLE) ?: "Movie Stream" },
+            isTv = intent.getBooleanExtra(EXTRA_IS_TV, false),
+            season = activeSeason,
+            episode = activeEpisode,
+            positionMs = currentPos,
+            posterUrl = intent.getStringExtra(EXTRA_POSTER_URL),
+            backdropUrl = intent.getStringExtra(EXTRA_BACKDROP_URL),
+            episodeTitle = activeEpisodeTitle ?: intent.getStringExtra(EXTRA_EPISODE_TITLE),
+            totalEpisodes = intent.getIntExtra(EXTRA_TOTAL_EPISODES, 1),
+            imdbId = intent.getStringExtra(EXTRA_IMDB_ID),
+            releaseYear = intent.getStringExtra(EXTRA_RELEASE_YEAR),
+            cleanTitle = intent.getStringExtra(EXTRA_CLEAN_TITLE),
+            streamUrl = activeStream?.url ?: intent.getStringExtra(EXTRA_STREAM_URL),
+            streamTitle = activeStream?.title ?: intent.getStringExtra(EXTRA_STREAM_TITLE),
+            streamServer = activeStream?.serverName ?: intent.getStringExtra(EXTRA_STREAM_SERVER),
+            streamQuality = activeStream?.qualityBadge ?: intent.getStringExtra(EXTRA_STREAM_QUALITY),
+            streamAudio = activeStream?.audioInfo ?: intent.getStringExtra(EXTRA_STREAM_AUDIO),
+            streamProviderId = activeStream?.providerId ?: intent.getStringExtra(EXTRA_STREAM_PROVIDER_ID),
+            streamProviderName = activeStream?.providerName ?: intent.getStringExtra(EXTRA_STREAM_PROVIDER_NAME),
+            streamMediaType = activeStream?.mediaType?.name ?: intent.getStringExtra(EXTRA_STREAM_MEDIA_TYPE),
+            streamHeaders = activeStream?.headers ?: emptyMap()
+        )
+    }
+
+    fun buildLatestResumeIntent(): Intent {
+        return buildPipRestoreSnapshot().toPlayerIntent(this)
+    }
+
+    private fun updateLastResumeIntent() {
+        lastPlayerResumeIntent = buildLatestResumeIntent()
+    }
+
+    private fun markPipDismissedInBackground() {
+        wasPipClosedInBackground = true
+        val snapshot = buildPipRestoreSnapshot()
+        lastPlayerResumeIntent = snapshot.toPlayerIntent(this)
+        if (snapshot.tmdbId != -1) {
+            PipSessionStore.savePendingRestore(this, snapshot)
+        }
+    }
+
+    fun enterPipMode() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            try {
+                if (!packageManager.hasSystemFeature(android.content.pm.PackageManager.FEATURE_PICTURE_IN_PICTURE)) {
+                    Toast.makeText(this, "Picture-in-Picture is not supported on this device", Toast.LENGTH_SHORT).show()
+                    return
+                }
+                if (isInPictureInPictureMode) return
+                wasPipClosedInBackground = false
+                PipSessionStore.clearPendingRestore(this)
+                saveWatchProgress()
+                updateLastResumeIntent()
+                val params = buildPipParams()
+                setPictureInPictureParams(params)
+                val entered = enterPictureInPictureMode(params)
+                if (!entered) {
+                    window.decorView.postDelayed({
+                        if (!isFinishing && !isDestroyed && !isInPictureInPictureMode) {
+                            try {
+                                val retryParams = buildPipParams()
+                                setPictureInPictureParams(retryParams)
+                                enterPictureInPictureMode(retryParams)
+                            } catch (e: Exception) {
+                                Log.e(TAG, "PiP retry failed", e)
+                            }
+                        }
+                    }, 120L)
+                }
+            } catch (e: Exception) {
+                Log.e(TAG, "Failed to enter Picture-in-Picture mode", e)
+            }
+        }
+    }
+
+    private fun updatePipParams() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            try {
+                val params = buildPipParams()
+                setPictureInPictureParams(params)
+            } catch (e: Exception) {
+                Log.e(TAG, "Failed to update PiP parameters", e)
+            }
+        }
+    }
+
+    private fun buildPipParams(): PictureInPictureParams {
+        val builder = PictureInPictureParams.Builder()
+        val player = nativePlayerEngine?.player
+        val format = player?.videoFormat
+        val width = format?.width ?: 16
+        val height = format?.height ?: 9
+        if (width > 0 && height > 0) {
+            val ratio = width.toFloat() / height.toFloat()
+            if (ratio in 0.4184f..2.39f) {
+                builder.setAspectRatio(Rational(width, height))
+            } else {
+                builder.setAspectRatio(Rational(16, 9))
+            }
+        } else {
+            builder.setAspectRatio(Rational(16, 9))
+        }
+
+        val isPlaying = player?.isPlaying == true
+        val playPauseIcon = if (isPlaying) R.drawable.ic_pip_pause else R.drawable.ic_pip_play
+        val playPauseTitle = if (isPlaying) "Pause" else "Play"
+
+        val replayIntent = PendingIntent.getBroadcast(
+            this,
+            101,
+            Intent(ACTION_PIP_REPLAY).setPackage(packageName),
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+        val playPauseIntent = PendingIntent.getBroadcast(
+            this,
+            102,
+            Intent(ACTION_PIP_PLAY_PAUSE).setPackage(packageName),
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+        val forwardIntent = PendingIntent.getBroadcast(
+            this,
+            103,
+            Intent(ACTION_PIP_FORWARD).setPackage(packageName),
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+
+        val actions = listOf(
+            RemoteAction(
+                Icon.createWithResource(this, R.drawable.ic_pip_replay_10),
+                "Rewind 10s",
+                "Rewind 10 seconds",
+                replayIntent
+            ),
+            RemoteAction(
+                Icon.createWithResource(this, playPauseIcon),
+                playPauseTitle,
+                playPauseTitle,
+                playPauseIntent
+            ),
+            RemoteAction(
+                Icon.createWithResource(this, R.drawable.ic_pip_forward_10),
+                "Forward 10s",
+                "Forward 10 seconds",
+                forwardIntent
+            )
+        )
+        builder.setActions(actions)
+
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            builder.setAutoEnterEnabled(true)
+            builder.setSeamlessResizeEnabled(true)
+        }
+
+        return builder.build()
+    }
+
+    override fun onUserLeaveHint() {
+        super.onUserLeaveHint()
+        val player = nativePlayerEngine?.player
+        if (!isFinishing && !isInPictureInPictureMode && player != null &&
+            (player.isPlaying || player.playbackState == androidx.media3.common.Player.STATE_READY)
+        ) {
+            enterPipMode()
+        }
+    }
+
+    override fun onPictureInPictureModeChanged(
+        isInPictureInPictureMode: Boolean,
+        newConfig: Configuration
+    ) {
+        super.onPictureInPictureModeChanged(isInPictureInPictureMode, newConfig)
+        isPipModeState.value = isInPictureInPictureMode
+        if (isInPictureInPictureMode) {
+            enteredPipSession = true
+            wasPipClosedInBackground = false
+            PipSessionStore.clearPendingRestore(this)
+            saveWatchProgress()
+            updateLastResumeIntent()
+        } else {
+            saveWatchProgress()
+            updateLastResumeIntent()
+            val isAtLeastStarted = lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.STARTED)
+            if (!isFinishing && isAtLeastStarted) {
+                makeImmersive()
+                playerViewRef?.onResume()
+                nativePlayerEngine?.recoverIfNeeded(autoPlay = false)
+                nativePlayerEngine?.refreshCurrentFrameIfPaused()
+            } else if (enteredPipSession && !isExplicitBackExit && !isAtLeastStarted) {
+                // Handles Android versions where onStop() fires BEFORE onPictureInPictureModeChanged(false)
+                nativePlayerEngine?.player?.pause()
+                if (!MainActivity.isMainForeground) {
+                    markPipDismissedInBackground()
+                } else if (!isFinishing) {
+                    isExplicitBackExit = true
+                    PipSessionStore.clearPendingRestore(this)
+                    finish()
+                }
+            }
+        }
+    }
+
+    private fun handleBackPress() {
+        isExplicitBackExit = true
+        enteredPipSession = false
+        wasPipClosedInBackground = false
+        PipSessionStore.clearPendingRestore(this)
+        activePlayerRef = null
+        lastPlayerResumeIntent = null
+        saveWatchProgress()
+        nativePlayerEngine?.player?.pause()
+        finish()
+    }
+
+    private fun makeImmersive() {
+        window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        androidx.core.view.WindowCompat.setDecorFitsSystemWindows(window, false)
+        val controller = androidx.core.view.WindowCompat.getInsetsController(window, window.decorView)
+        controller.systemBarsBehavior =
+            androidx.core.view.WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+        controller.hide(androidx.core.view.WindowInsetsCompat.Type.systemBars())
+    }
+
+    override fun onStart() {
+        super.onStart()
+        enteredPipSession = false
+        wasPipClosedInBackground = false
+        PipSessionStore.clearPendingRestore(this)
+        makeImmersive()
+        playerViewRef?.onResume()
+        nativePlayerEngine?.recoverIfNeeded(autoPlay = false)
+        nativePlayerEngine?.refreshCurrentFrameIfPaused()
+    }
+
+    override fun onResume() {
+        super.onResume()
+        activePlayerRef = WeakReference(this)
+        enteredPipSession = false
+        wasPipClosedInBackground = false
+        PipSessionStore.clearPendingRestore(this)
+        makeImmersive()
+        playerViewRef?.onResume()
+        nativePlayerEngine?.recoverIfNeeded(autoPlay = false)
+        nativePlayerEngine?.refreshCurrentFrameIfPaused()
+    }
+
+    override fun onPause() {
+        super.onPause()
+        saveWatchProgress()
+        updateLastResumeIntent()
+        if (!isInPictureInPictureMode) {
+            nativePlayerEngine?.player?.pause()
+        }
+    }
+
+    override fun onStop() {
+        super.onStop()
+        saveWatchProgress()
+        updateLastResumeIntent()
+        if (!isInPictureInPictureMode) {
+            nativePlayerEngine?.player?.pause()
+        }
+        // Order 1 or 2: onStop() ONLY runs during a PiP session when PiP leaves visibility (dismissed/closed)
+        if (enteredPipSession && !isExplicitBackExit) {
+            if (!MainActivity.isMainForeground) {
+                markPipDismissedInBackground()
+            } else if (!isFinishing && !isInPictureInPictureMode) {
+                isExplicitBackExit = true
+                PipSessionStore.clearPendingRestore(this)
+                finish()
+            }
+        }
+        // Only stop ExoPlayer when the Activity is explicitly finishing; never stop on screen lock or minimized pause!
+        if (isFinishing) {
+            nativePlayerEngine?.player?.stop()
+        }
+    }
+
+    override fun onDestroy() {
+        saveWatchProgress()
+        if (isExplicitBackExit) {
+            wasPipClosedInBackground = false
+            lastPlayerResumeIntent = null
+            PipSessionStore.clearPendingRestore(this)
+        } else {
+            updateLastResumeIntent()
+            if (enteredPipSession && !MainActivity.isMainForeground) {
+                markPipDismissedInBackground()
+            }
+        }
+        if (activePlayerRef?.get() === this) {
+            activePlayerRef = null
+        }
+        try {
+            unregisterReceiver(pipReceiver)
+        } catch (_: Exception) {}
+        castManager?.release()
+        nativePlayerEngine?.player?.pause()
+        streamingEngine?.stop()
+        nativePlayerEngine?.release()
+        super.onDestroy()
+    }
+
+    companion object {
+        private const val TAG = "PlayerActivity"
+        internal var activePlayerRef: WeakReference<PlayerActivity>? = null
+        @Volatile
+        internal var wasPipClosedInBackground: Boolean = false
+        @Volatile
+        internal var lastPlayerResumeIntent: Intent? = null
+        const val ACTION_PIP_PLAY_PAUSE = "com.oam.zenithmovies.PIP_PLAY_PAUSE"
+        const val ACTION_PIP_REPLAY = "com.oam.zenithmovies.PIP_REPLAY"
+        const val ACTION_PIP_FORWARD = "com.oam.zenithmovies.PIP_FORWARD"
+
+        const val EXTRA_TMDB_ID = "extra_tmdb_id"
+        const val EXTRA_TITLE = "extra_title"
+        const val EXTRA_IS_TV = "extra_is_tv"
+        const val EXTRA_SEASON = "extra_season"
+        const val EXTRA_EPISODE = "extra_episode"
+        const val EXTRA_START_POSITION_MS = "extra_start_position_ms"
+        const val EXTRA_POSTER_URL = "extra_poster_url"
+        const val EXTRA_BACKDROP_URL = "extra_backdrop_url"
+        const val EXTRA_EPISODE_TITLE = "extra_episode_title"
+        const val EXTRA_TOTAL_EPISODES = "extra_total_episodes"
+        const val EXTRA_IMDB_ID = "extra_imdb_id"
+        const val EXTRA_RELEASE_YEAR = "extra_release_year"
+        const val EXTRA_CLEAN_TITLE = "extra_clean_title"
+        const val EXTRA_STREAM_URL = "extra_stream_url"
+        const val EXTRA_STREAM_TITLE = "extra_stream_title"
+        const val EXTRA_STREAM_SERVER = "extra_stream_server"
+        const val EXTRA_STREAM_QUALITY = "extra_stream_quality"
+        const val EXTRA_STREAM_AUDIO = "extra_stream_audio"
+        const val EXTRA_STREAM_PROVIDER_ID = "extra_stream_provider_id"
+        const val EXTRA_STREAM_PROVIDER_NAME = "extra_stream_provider_name"
+        const val EXTRA_STREAM_MEDIA_TYPE = "extra_stream_media_type"
+        const val EXTRA_STREAM_HEADERS = "extra_stream_headers"
+        const val EXTRA_IS_UNRELEASED = "extra_is_unreleased"
+        const val EXTRA_RELEASE_DATE_LABEL = "extra_release_date_label"
+
+        fun launch(
+            context: Context,
+            tmdbId: Int,
+            title: String,
+            isTv: Boolean = false,
+            season: Int = 1,
+            episode: Int = 1,
+            startPositionMs: Long = 0L,
+            posterUrl: String? = null,
+            backdropUrl: String? = null,
+            episodeTitle: String? = null,
+            totalEpisodes: Int = 1,
+            selectedStream: StreamItem? = null,
+            imdbId: String? = null,
+            releaseYear: String? = null,
+            cleanTitle: String? = null,
+            isUnreleased: Boolean = false,
+            releaseDateLabel: String? = null
+        ) {
+            val intent = Intent(context, PlayerActivity::class.java).apply {
+                putExtra(EXTRA_TMDB_ID, tmdbId)
+                putExtra(EXTRA_TITLE, title)
+                putExtra(EXTRA_IS_TV, isTv)
+                putExtra(EXTRA_SEASON, season)
+                putExtra(EXTRA_EPISODE, episode)
+                putExtra(EXTRA_START_POSITION_MS, startPositionMs)
+                putExtra(EXTRA_POSTER_URL, posterUrl)
+                putExtra(EXTRA_BACKDROP_URL, backdropUrl)
+                putExtra(EXTRA_EPISODE_TITLE, episodeTitle)
+                putExtra(EXTRA_TOTAL_EPISODES, totalEpisodes)
+                putExtra(EXTRA_IS_UNRELEASED, isUnreleased)
+                if (!releaseDateLabel.isNullOrBlank()) putExtra(EXTRA_RELEASE_DATE_LABEL, releaseDateLabel)
+                if (!imdbId.isNullOrBlank()) putExtra(EXTRA_IMDB_ID, imdbId)
+                if (!releaseYear.isNullOrBlank()) putExtra(EXTRA_RELEASE_YEAR, releaseYear)
+                if (!cleanTitle.isNullOrBlank()) putExtra(EXTRA_CLEAN_TITLE, cleanTitle)
+                if (selectedStream != null && !selectedStream.url.startsWith("dummy://")) {
+                    putExtra(EXTRA_STREAM_URL, selectedStream.url)
+                    putExtra(EXTRA_STREAM_TITLE, selectedStream.title)
+                    putExtra(EXTRA_STREAM_SERVER, selectedStream.serverName)
+                    putExtra(EXTRA_STREAM_QUALITY, selectedStream.qualityBadge)
+                    putExtra(EXTRA_STREAM_AUDIO, selectedStream.audioInfo)
+                    putExtra(EXTRA_STREAM_PROVIDER_ID, selectedStream.providerId)
+                    putExtra(EXTRA_STREAM_PROVIDER_NAME, selectedStream.providerName)
+                    putExtra(EXTRA_STREAM_MEDIA_TYPE, selectedStream.mediaType.name)
+                    if (selectedStream.headers.isNotEmpty()) {
+                        putExtra(EXTRA_STREAM_HEADERS, HashMap(selectedStream.headers))
+                    }
+                }
+            }
+            context.startActivity(intent)
+        }
+    }
+}
+
+@OptIn(UnstableApi::class)
+@Composable
+private fun NativePlayerScreen(
+    title: String,
+    playerEngine: NativePlayerEngine,
+    uiState: NativePlayerEngine.PlayerUiState,
+    dualSubtitleManager: DualSubtitleManager,
+    activeServerName: String = "",
+    activeQualityBadge: String = "",
+    activeAudioLabel: String = "",
+    serverCount: Int = 1,
+    isTv: Boolean = false,
+    hasNextEpisode: Boolean = false,
+    isSubtitleActive: Boolean = false,
+    isCasting: Boolean = false,
+    castDeviceName: String? = null,
+    aspectRatioLabel: String = "Fit",
+    resizeMode: Int,
+    isInPipMode: Boolean = false,
+    onPlayerViewReady: (PlayerView) -> Unit = {},
+    onBackClick: () -> Unit,
+    onEnterPip: () -> Unit = {},
+    onOpenCastDialog: () -> Unit = {},
+    onOpenServerDialog: () -> Unit = {},
+    onOpenAudioTracks: () -> Unit,
+    onOpenSubtitleTracks: () -> Unit,
+    onOpenEpisodes: () -> Unit = {},
+    onOpenSpeedDialog: () -> Unit = {},
+    onNextEpisode: () -> Unit = {},
+    onToggleAspectRatio: () -> Unit = {},
+    onRetry: () -> Unit = {}
+) {
+    val dualState by dualSubtitleManager.state.collectAsState()
+    var controlsVisible by remember { mutableStateOf(true) }
+    val videoBackdrop = rememberLayerBackdrop()
+
+    Box(modifier = Modifier.fillMaxSize()) {
+        // ExoPlayer Surface View (TextureView backed) + Subtitles captured opaquely for Live Liquid Glass controls
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(Color.Black)
+                .layerBackdrop(videoBackdrop)
+        ) {
+            AndroidView(
+                factory = { ctx ->
+                    val playerView = LayoutInflater.from(ctx).inflate(R.layout.custom_texture_player_view, null) as PlayerView
+                    onPlayerViewReady(playerView)
+                    playerView.apply {
+                        player = playerEngine.player
+                        this.resizeMode = resizeMode
+                        subtitleView?.apply {
+                            setApplyEmbeddedStyles(false)
+                            setApplyEmbeddedFontSizes(false)
+                            val captionStyle = androidx.media3.ui.CaptionStyleCompat(
+                                android.graphics.Color.WHITE,
+                                android.graphics.Color.TRANSPARENT,
+                                android.graphics.Color.TRANSPARENT,
+                                androidx.media3.ui.CaptionStyleCompat.EDGE_TYPE_OUTLINE,
+                                android.graphics.Color.BLACK,
+                                android.graphics.Typeface.DEFAULT_BOLD
+                            )
+                            setStyle(captionStyle)
+                            setFixedTextSize(android.util.TypedValue.COMPLEX_UNIT_SP, 20f)
+                            setBottomPaddingFraction(0.08f)
+                        }
+                    }
+                },
+                update = { playerView ->
+                    onPlayerViewReady(playerView)
+                    playerView.player = playerEngine.player
+                    playerView.resizeMode = resizeMode
+                    // If dual subtitle/auto-translate is off, let ExoPlayer render native subtitles;
+                    // when auto-translate is active, DualSubtitleOverlay exclusively renders translated text
+                    if (dualState.mode == SubtitleMode.OFF) {
+                        playerView.subtitleView?.visibility = android.view.View.VISIBLE
+                    } else {
+                        playerView.subtitleView?.visibility = android.view.View.GONE
+                    }
+                },
+                modifier = Modifier.fillMaxSize()
+            )
+
+            // Dual Subtitle Jetpack Compose Overlay (supports Stacked or Split mode)
+            DualSubtitleOverlay(
+                state = dualState,
+                controlsVisible = controlsVisible
+            )
+        }
+
+        // Custom Overlay Controls (Hidden in PiP mode)
+        if (!isInPipMode) {
+            NativePlayerControls(
+                title = title,
+                uiState = uiState,
+                backdrop = videoBackdrop,
+                activeServerName = activeServerName,
+                activeQualityBadge = activeQualityBadge,
+                activeAudioLabel = activeAudioLabel,
+                serverCount = serverCount,
+                isTv = isTv,
+                hasNextEpisode = hasNextEpisode,
+                isSubtitleActive = isSubtitleActive,
+                isCasting = isCasting,
+                castDeviceName = castDeviceName,
+                aspectRatioLabel = aspectRatioLabel,
+                onControlsVisibilityChanged = { controlsVisible = it },
+                onBackClick = onBackClick,
+                onTogglePlayPause = { playerEngine.togglePlayPause() },
+                onSeekTo = { playerEngine.seekTo(it) },
+                onSeekBy = { playerEngine.seekBy(it) },
+                onOpenCastDialog = onOpenCastDialog,
+                onOpenServerDialog = onOpenServerDialog,
+                onOpenAudioTracks = onOpenAudioTracks,
+                onOpenSubtitleTracks = onOpenSubtitleTracks,
+                onOpenEpisodes = onOpenEpisodes,
+                onOpenSpeedDialog = onOpenSpeedDialog,
+                onNextEpisode = onNextEpisode,
+                onToggleAspectRatio = onToggleAspectRatio,
+                onEnterPip = onEnterPip,
+                onRetry = onRetry
+            )
+        }
+    }
+}
+
+@Composable
+private fun NextEpisodeCountdownOverlay(
+    season: Int,
+    episode: Int,
+    countdown: Int,
+    backdrop: LayerBackdrop,
+    onPlayNow: () -> Unit,
+    onCancel: () -> Unit
+) {
+    val cardShape = RoundedCornerShape(18.dp)
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .displayCutoutPadding()
+            .padding(24.dp),
+        contentAlignment = Alignment.BottomEnd
+    ) {
+        Box(
+            modifier = Modifier
+                .widthIn(max = 310.dp)
+                .liquidGlassSurface(
+                    backdrop = backdrop,
+                    shape = cardShape,
+                    blurRadius = 22.dp,
+                    refractionHeight = 12.dp,
+                    refractionAmount = 24.dp,
+                    surfaceTint = Color(0xFF161622).copy(alpha = 0.58f),
+                    fallbackTint = Color(0xEE161622),
+                    highlightAlpha = 0.72f,
+                    shadowRadius = 20.dp,
+                    shadowAlpha = 0.56f,
+                    innerShadowColor = Color.White.copy(alpha = 0.14f)
+                )
+        ) {
+            Column(
+                modifier = Modifier
+                    .padding(horizontal = 20.dp, vertical = 16.dp)
+                    .fillMaxWidth()
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    CircularProgressIndicator(
+                        progress = { countdown / 5f },
+                        color = Color(0xFFE50914),
+                        trackColor = Color.White.copy(alpha = 0.18f),
+                        modifier = Modifier.size(24.dp),
+                        strokeWidth = 2.5.dp
+                    )
+                    Spacer(modifier = Modifier.width(10.dp))
+                    Text(
+                        text = "Next Episode in ${countdown}s",
+                        color = Color.White,
+                        fontSize = 15.sp,
+                        fontWeight = FontWeight.Bold
+                    )
+                }
+
+                Spacer(modifier = Modifier.height(6.dp))
+
+                Text(
+                    text = "Season $season • Episode $episode",
+                    color = Color(0xFFC2C2D4),
+                    fontSize = 13.sp
+                )
+
+                Spacer(modifier = Modifier.height(14.dp))
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    LiquidGlassPillButton(
+                        backdrop = backdrop,
+                        onClick = onPlayNow,
+                        shape = RoundedCornerShape(10.dp),
+                        isPrimaryGlass = true,
+                        surfaceTint = Color.White.copy(alpha = 0.86f),
+                        fallbackTint = Color.White,
+                        contentPadding = PaddingValues(vertical = 10.dp),
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Text(
+                            text = "Play Now",
+                            color = Color.Black,
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 13.sp
+                        )
+                    }
+
+                    LiquidGlassPillButton(
+                        backdrop = backdrop,
+                        onClick = onCancel,
+                        shape = RoundedCornerShape(10.dp),
+                        isPrimaryGlass = false,
+                        surfaceTint = Color(0xFF20222E).copy(alpha = 0.54f),
+                        fallbackTint = Color(0xFF242434),
+                        contentPadding = PaddingValues(vertical = 10.dp),
+                        modifier = Modifier.weight(0.8f)
+                    ) {
+                        Text(
+                            text = "Cancel",
+                            color = Color(0xFFE0E0EA),
+                            fontSize = 13.sp
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun SeasonCompletedOverlay(
+    title: String,
+    season: Int,
+    backdrop: LayerBackdrop,
+    onReplay: () -> Unit,
+    onDismiss: () -> Unit
+) {
+    val cardShape = RoundedCornerShape(20.dp)
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(Color.Black.copy(alpha = 0.65f)),
+        contentAlignment = Alignment.Center
+    ) {
+        Box(
+            modifier = Modifier
+                .padding(24.dp)
+                .widthIn(max = 380.dp)
+                .liquidGlassSurface(
+                    backdrop = backdrop,
+                    shape = cardShape,
+                    blurRadius = 22.dp,
+                    refractionHeight = 12.dp,
+                    refractionAmount = 26.dp,
+                    surfaceTint = Color(0xFF14141E).copy(alpha = 0.58f),
+                    fallbackTint = Color(0xEE14141E),
+                    highlightAlpha = 0.70f,
+                    shadowRadius = 24.dp,
+                    shadowAlpha = 0.60f,
+                    innerShadowColor = Color.White.copy(alpha = 0.14f)
+                )
+        ) {
+            Column(
+                modifier = Modifier.padding(24.dp),
+                horizontalAlignment = Alignment.CenterHorizontally
+            ) {
+                Text(
+                    text = "🎉 Season $season Completed!",
+                    color = Color.White,
+                    fontSize = 18.sp,
+                    fontWeight = FontWeight.Bold
+                )
+
+                Spacer(modifier = Modifier.height(8.dp))
+
+                Text(
+                    text = "You've reached the finale of Season $season.",
+                    color = Color(0xFFB4B4C6),
+                    fontSize = 13.sp,
+                    textAlign = TextAlign.Center
+                )
+
+                Spacer(modifier = Modifier.height(20.dp))
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    LiquidGlassPillButton(
+                        backdrop = backdrop,
+                        onClick = onReplay,
+                        shape = RoundedCornerShape(10.dp),
+                        isPrimaryGlass = false,
+                        surfaceTint = Color(0xFF20222E).copy(alpha = 0.54f),
+                        fallbackTint = Color(0xFF242434),
+                        contentPadding = PaddingValues(vertical = 10.dp),
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Text(text = "Replay", color = Color.White, fontSize = 13.sp)
+                    }
+
+                    LiquidGlassPillButton(
+                        backdrop = backdrop,
+                        onClick = onDismiss,
+                        shape = RoundedCornerShape(10.dp),
+                        isPrimaryGlass = true,
+                        surfaceTint = Color(0xFFE50914).copy(alpha = 0.72f),
+                        fallbackTint = Color(0xFFE50914),
+                        contentPadding = PaddingValues(vertical = 10.dp),
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Text(text = "Back to Details", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 13.sp)
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun NextEpisodeLoadingOverlay(
+    season: Int,
+    episode: Int
+) {
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(Color.Black.copy(alpha = 0.85f)),
+        contentAlignment = Alignment.Center
+    ) {
+        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+            CircularProgressIndicator(
+                color = Color(0xFFE50914),
+                strokeWidth = 3.dp,
+                modifier = Modifier.size(42.dp)
+            )
+            Spacer(modifier = Modifier.height(16.dp))
+            Text(
+                text = "Starting Season $season • Episode $episode...",
+                color = Color.White,
+                fontSize = 16.sp,
+                fontWeight = FontWeight.SemiBold
+            )
+            Spacer(modifier = Modifier.height(6.dp))
+            Text(
+                text = "Connecting to fastest streaming server...",
+                color = Color(0xFF9898A8),
+                fontSize = 12.5.sp
+            )
+        }
+    }
+}

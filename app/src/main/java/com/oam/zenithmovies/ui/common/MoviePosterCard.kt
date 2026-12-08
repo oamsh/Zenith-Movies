@@ -1,0 +1,224 @@
+package com.oam.zenithmovies.ui.common
+
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Star
+import androidx.compose.material3.Card
+import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.Icon
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.compose.ui.platform.LocalContext
+import com.oam.zenithmovies.core.haptics.ZenithHaptics
+import coil.compose.AsyncImage
+import com.oam.zenithmovies.data.api.HomeMediaItem
+import com.oam.zenithmovies.data.api.MovieDto
+import com.oam.zenithmovies.data.api.TvDto
+
+/**
+ * Shared internal poster card renderer to keep Movie, TV, and mixed Home cards visually consistent
+ * without duplicating badge/layout markup.
+ */
+@Composable
+private fun PosterCardContent(
+    title: String,
+    subtitle: String,
+    posterUrl: String?,
+    voteAverage: Double,
+    isTop10: Boolean,
+    cardWidth: Dp,
+    onClick: () -> Unit
+) {
+    val context = LocalContext.current
+    Column(
+        modifier = Modifier
+            .width(cardWidth)
+            .clickable {
+                ZenithHaptics.click(context)
+                onClick()
+            }
+    ) {
+        Card(
+            shape = RoundedCornerShape(8.dp),
+            colors = CardDefaults.cardColors(containerColor = Color(0xFF14141A)),
+            modifier = Modifier
+                .fillMaxWidth()
+                .aspectRatio(2f / 3f)
+        ) {
+            Box(modifier = Modifier.fillMaxSize()) {
+                AsyncImage(
+                    model = posterUrl,
+                    contentDescription = title,
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier.fillMaxSize()
+                )
+
+                // Netflix-style TOP 10 Badge in top-right corner
+                if (isTop10) {
+                    Surface(
+                        color = Color(0xFFE50914),
+                        shape = RoundedCornerShape(bottomStart = 5.dp, topEnd = 8.dp),
+                        modifier = Modifier.align(Alignment.TopEnd)
+                    ) {
+                        Column(
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            modifier = Modifier.padding(horizontal = 4.dp, vertical = 2.dp)
+                        ) {
+                            Text(
+                                text = "TOP",
+                                color = Color.White,
+                                fontSize = 7.sp,
+                                fontWeight = FontWeight.ExtraBold,
+                                lineHeight = 8.sp
+                            )
+                            Text(
+                                text = "10",
+                                color = Color.White,
+                                fontSize = 10.sp,
+                                fontWeight = FontWeight.Black,
+                                lineHeight = 10.sp
+                            )
+                        }
+                    }
+                } else if (voteAverage > 0) {
+                    // Subtle Rating Badge (when not Top 10)
+                    Surface(
+                        color = Color.Black.copy(alpha = 0.75f),
+                        shape = RoundedCornerShape(bottomEnd = 6.dp),
+                        modifier = Modifier.align(Alignment.TopStart)
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier.padding(horizontal = 5.dp, vertical = 2.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Star,
+                                contentDescription = null,
+                                tint = Color(0xFFFFD700),
+                                modifier = Modifier.size(10.dp)
+                            )
+                            Spacer(modifier = Modifier.width(3.dp))
+                            Text(
+                                text = String.format("%.1f", voteAverage),
+                                color = Color.White,
+                                fontSize = 10.sp,
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
+        Spacer(modifier = Modifier.height(6.dp))
+
+        Text(
+            text = title,
+            color = Color(0xFFE0E0E0),
+            fontSize = 12.sp,
+            fontWeight = FontWeight.Medium,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
+        )
+
+        Text(
+            text = subtitle,
+            color = Color(0xFF757575),
+            fontSize = 11.sp,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
+        )
+    }
+}
+
+/**
+ * Reusable clean cinematic movie poster card.
+ */
+@Composable
+fun MoviePosterCard(
+    movie: MovieDto,
+    isTop10: Boolean = false,
+    cardWidth: Dp = 124.dp,
+    onClick: () -> Unit
+) {
+    PosterCardContent(
+        title = movie.title,
+        subtitle = movie.releaseDate?.take(4)?.takeIf { it.isNotBlank() } ?: "Movie",
+        posterUrl = movie.fullPosterUrl,
+        voteAverage = movie.voteAverage,
+        isTop10 = isTop10,
+        cardWidth = cardWidth,
+        onClick = onClick
+    )
+}
+
+/**
+ * Reusable clean cinematic TV series poster card.
+ */
+@Composable
+fun TvPosterCard(
+    tvShow: TvDto,
+    isTop10: Boolean = false,
+    cardWidth: Dp = 124.dp,
+    onClick: () -> Unit
+) {
+    PosterCardContent(
+        title = tvShow.name,
+        subtitle = tvShow.firstAirDate?.take(4)?.takeIf { it.isNotBlank() } ?: "TV Series",
+        posterUrl = tvShow.fullPosterUrl,
+        voteAverage = tvShow.voteAverage,
+        isTop10 = isTop10,
+        cardWidth = cardWidth,
+        onClick = onClick
+    )
+}
+
+/**
+ * Poster card for mixed Home shelves and Category grids supporting both Movies and TV Series.
+ */
+@Composable
+fun HomeMediaPosterCard(
+    item: HomeMediaItem,
+    isTop10: Boolean = false,
+    cardWidth: Dp = 124.dp,
+    onClick: () -> Unit
+) {
+    val year = item.releaseDate?.take(4)?.takeIf { it.isNotBlank() }
+    val subtitle = when {
+        item.isTv && year != null -> "$year • Series"
+        item.isTv -> "TV Series"
+        year != null -> year
+        else -> "Movie"
+    }
+    PosterCardContent(
+        title = item.title,
+        subtitle = subtitle,
+        posterUrl = item.fullPosterUrl,
+        voteAverage = item.voteAverage,
+        isTop10 = isTop10,
+        cardWidth = cardWidth,
+        onClick = onClick
+    )
+}

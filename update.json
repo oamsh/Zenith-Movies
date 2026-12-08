@@ -1,0 +1,9 @@
+{
+  "versionCode": 1,
+  "versionName": "1.0",
+  "apkUrl": "https://github.com/oamsh/Zenith-Movies/releases/download/v1.0.0/ZenithMovies.apk",
+  "sha256": "0000000000000000000000000000000000000000000000000000000000000000",
+  "mandatory": false,
+  "releaseNotes": "Initial Zenith Movies v1.0 release with OTA update verification and remote UI configuration.",
+  "minimumSupportedVersion": 1
+}
