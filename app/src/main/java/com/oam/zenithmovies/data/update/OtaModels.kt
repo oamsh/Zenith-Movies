@@ -119,17 +119,24 @@ object UpdateManifestParser {
         val root = runCatching { JsonParser.parseString(rawJson).asJsonObject }.getOrNull()
             ?: return ManifestValidationResult.Invalid("Malformed update manifest JSON")
 
-        val versionCode = root.get("versionCode")?.takeIf { it.isJsonPrimitive }?.asInt ?: 0
+        val versionCode = root.get("versionCode")
+            ?.takeIf { it.isJsonPrimitive && it.asJsonPrimitive.isNumber }
+            ?.let { runCatching { it.asInt }.getOrNull() }
+            ?: 0
         if (versionCode <= 0) {
             return ManifestValidationResult.Invalid("Invalid versionCode in update manifest")
         }
 
-        val versionName = root.get("versionName")?.takeIf { it.isJsonPrimitive }?.asString?.trim().orEmpty()
+        val versionName = root.get("versionName")
+            ?.takeIf { it.isJsonPrimitive && it.asJsonPrimitive.isString }
+            ?.asString?.trim().orEmpty()
         if (versionName.isBlank()) {
             return ManifestValidationResult.Invalid("Missing versionName in update manifest")
         }
 
-        val apkUrl = root.get("apkUrl")?.takeIf { it.isJsonPrimitive }?.asString?.trim().orEmpty()
+        val apkUrl = root.get("apkUrl")
+            ?.takeIf { it.isJsonPrimitive && it.asJsonPrimitive.isString }
+            ?.asString?.trim().orEmpty()
         if (!isValidHttpsUrl(apkUrl)) {
             return ManifestValidationResult.Invalid("Update APK URL must use valid HTTPS")
         }
@@ -137,14 +144,31 @@ object UpdateManifestParser {
             return ManifestValidationResult.Invalid("Untrusted APK download host")
         }
 
-        val sha256 = root.get("sha256")?.takeIf { it.isJsonPrimitive }?.asString?.trim().orEmpty()
+        val sha256 = root.get("sha256")
+            ?.takeIf { it.isJsonPrimitive && it.asJsonPrimitive.isString }
+            ?.asString?.trim().orEmpty()
         if (!SHA256_REGEX.matches(sha256)) {
             return ManifestValidationResult.Invalid("Invalid or missing SHA-256 checksum in update manifest")
         }
 
-        val mandatoryFlag = root.get("mandatory")?.takeIf { it.isJsonPrimitive }?.asBoolean == true
-        val releaseNotes = root.get("releaseNotes")?.takeIf { it.isJsonPrimitive }?.asString?.trim().orEmpty()
-        val minSupported = root.get("minimumSupportedVersion")?.takeIf { it.isJsonPrimitive }?.asInt ?: 1
+        val mandatoryEl = root.get("mandatory")
+        val mandatoryFlag = if (mandatoryEl != null && mandatoryEl.isJsonPrimitive && mandatoryEl.asJsonPrimitive.isBoolean) {
+            mandatoryEl.asBoolean
+        } else {
+            false
+        }
+        val releaseNotes = root.get("releaseNotes")
+            ?.takeIf { it.isJsonPrimitive && it.asJsonPrimitive.isString }
+            ?.asString?.trim().orEmpty()
+        val minSupportedEl = root.get("minimumSupportedVersion")
+        val minSupported = if (minSupportedEl == null || minSupportedEl.isJsonNull) {
+            1
+        } else {
+            minSupportedEl
+                .takeIf { it.isJsonPrimitive && it.asJsonPrimitive.isNumber }
+                ?.let { runCatching { it.asInt }.getOrNull() }
+                ?: -1
+        }
         if (minSupported < 1) {
             return ManifestValidationResult.Invalid("Invalid minimumSupportedVersion in update manifest")
         }

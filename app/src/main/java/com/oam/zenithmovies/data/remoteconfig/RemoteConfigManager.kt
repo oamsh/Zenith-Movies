@@ -94,10 +94,13 @@ class RemoteConfigManager private constructor(
                     if (resp.isSuccessful) {
                         return resp.body?.string()
                     }
-                    Log.w(TAG, "Remote config HTTP ${resp.code} on attempt $attempt")
+                    Log.w(TAG, "Remote config HTTP ${resp.code} on attempt $attempt for $url")
+                    if (resp.code == 404 || resp.code == 403 || resp.code == 401) {
+                        return null
+                    }
                 }
             } catch (e: Exception) {
-                Log.w(TAG, "Remote config fetch attempt $attempt failed: ${e.message}")
+                Log.w(TAG, "Remote config fetch attempt $attempt failed for $url: ${e.javaClass.simpleName}: ${e.message}")
             }
         }
         return null

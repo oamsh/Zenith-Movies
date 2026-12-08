@@ -29,7 +29,11 @@ import okhttp3.Request
 import java.io.File
 import java.io.FileOutputStream
 import java.io.IOException
+import java.net.ConnectException
+import java.net.SocketTimeoutException
+import java.net.UnknownHostException
 import java.util.concurrent.TimeUnit
+import javax.net.ssl.SSLException
 
 /**
  * Production OTA update manager for Zenith Movies.
@@ -121,24 +125,26 @@ class OtaUpdateManager private constructor(
                 return@withLock ManifestValidationResult.Invalid(msg)
             }
 
-            val rawJson = fetchManifestWithRetry(targetUrl)
-            if (rawJson == null) {
-                // Offline fallback: evaluate cached manifest for mandatory enforcement or keep quiet
-                val cached = getCachedManifest()
-                if (cached != null && cached.versionCode > installedVersionCode) {
-                    val isMandatory = cached.mandatory || installedVersionCode < cached.minimumSupportedVersion
-                    if (!silent || isMandatory) {
-                        emitCachedOrReadyState(cached, isMandatory, installedVersionCode)
+            val rawJson = when (val fetchResult = fetchManifestWithRetry(targetUrl)) {
+                is ManifestFetchOutcome.Success -> fetchResult.body
+                is ManifestFetchOutcome.Failure -> {
+                    // Offline fallback: evaluate cached manifest for mandatory enforcement or surface exact diagnostic error
+                    val cached = getCachedManifest()
+                    if (cached != null && cached.versionCode > installedVersionCode) {
+                        val isMandatory = cached.mandatory || installedVersionCode < cached.minimumSupportedVersion
+                        if (!silent || isMandatory) {
+                            emitCachedOrReadyState(cached, isMandatory, installedVersionCode)
+                        }
+                        return@withLock ManifestValidationResult.UpdateAvailable(cached, isMandatory)
                     }
-                    return@withLock ManifestValidationResult.UpdateAvailable(cached, isMandatory)
+                    if (!silent) {
+                        _uiState.value = OtaUiState.Error(
+                            message = fetchResult.userMessage,
+                            canRetry = fetchResult.canRetry
+                        )
+                    }
+                    return@withLock null
                 }
-                if (!silent) {
-                    _uiState.value = OtaUiState.Error(
-                        message = "Unable to reach update server. Check your internet connection.",
-                        canRetry = true
-                    )
-                }
-                return@withLock null
             }
 
             prefs.edit().putLong(KEY_LAST_CHECK_AT_MS, System.currentTimeMillis()).apply()
@@ -275,7 +281,15 @@ class OtaUpdateManager private constructor(
                             throw IOException("Range mismatch; retrying full download")
                         }
                         if (!resp.isSuccessful) {
-                            throw IOException("HTTP ${resp.code} while downloading APK")
+                            val code = resp.code
+                            val retryable = code == 429 || code >= 500
+                            val msg = describeHttpError("APK download", code)
+                            Log.w(TAG, "OTA APK download failed with HTTP $code for ${manifest.apkUrl}")
+                            if (!retryable) {
+                                lastErrorMsg = msg
+                                break
+                            }
+                            throw IOException(msg)
                         }
 
                         val body = resp.body ?: throw IOException("Empty download response body")
@@ -325,8 +339,8 @@ class OtaUpdateManager private constructor(
                 } catch (e: CancellationException) {
                     throw e
                 } catch (e: Exception) {
-                    lastErrorMsg = e.message ?: "Download interrupted"
-                    Log.w(TAG, "OTA download attempt $attempt/3 failed: $lastErrorMsg")
+                    lastErrorMsg = describeNetworkException("APK download", e)
+                    Log.w(TAG, "OTA download attempt $attempt/3 failed: ${e.javaClass.simpleName}: ${e.message}")
                     if (attempt < 3) {
                         delay(1_000L * attempt)
                     }
@@ -499,7 +513,34 @@ class OtaUpdateManager private constructor(
         }
     }
 
-    private fun fetchManifestWithRetry(url: String): String? {
+    private sealed class ManifestFetchOutcome {
+        data class Success(val body: String) : ManifestFetchOutcome()
+        data class Failure(val userMessage: String, val canRetry: Boolean) : ManifestFetchOutcome()
+    }
+
+    private fun describeHttpError(operation: String, code: Int): String = when (code) {
+        404 -> "$operation failed: GitHub returned HTTP 404 (file not found)."
+        403 -> "$operation failed: GitHub returned HTTP 403 (access denied or rate limit)."
+        429 -> "$operation failed: GitHub rate-limited the request (HTTP 429)."
+        in 500..599 -> "$operation failed: GitHub server error (HTTP $code)."
+        else -> "$operation failed: Server returned HTTP $code."
+    }
+
+    private fun describeNetworkException(operation: String, error: Exception): String = when (error) {
+        is UnknownHostException -> "DNS resolution failed during $operation. Check DNS or internet settings."
+        is SocketTimeoutException -> "Connection timed out during $operation. Please retry."
+        is SSLException -> "Secure HTTPS handshake failed during $operation."
+        is ConnectException -> "Network connection refused or unavailable during $operation."
+        is IOException -> error.message?.takeIf { it.isNotBlank() }
+            ?: "Network unavailable during $operation."
+        else -> "$operation error: ${error.message ?: error.javaClass.simpleName}"
+    }
+
+    private fun fetchManifestWithRetry(url: String): ManifestFetchOutcome {
+        var lastFailure = ManifestFetchOutcome.Failure(
+            userMessage = "Unable to reach GitHub update server.",
+            canRetry = true
+        )
         for (attempt in 1..3) {
             try {
                 val req = Request.Builder()
@@ -509,22 +550,42 @@ class OtaUpdateManager private constructor(
                     .build()
                 httpClient.newCall(req).execute().use { resp ->
                     if (resp.isSuccessful) {
-                        return resp.body?.string()
+                        val bodyStr = resp.body?.string()
+                        if (!bodyStr.isNullOrBlank()) {
+                            return ManifestFetchOutcome.Success(bodyStr)
+                        }
+                        Log.w(TAG, "OTA manifest response body empty (HTTP ${resp.code}) from $url")
+                        return ManifestFetchOutcome.Failure(
+                            userMessage = "Invalid update JSON: GitHub returned an empty response.",
+                            canRetry = true
+                        )
                     }
-                    Log.w(TAG, "OTA manifest HTTP ${resp.code} on attempt $attempt")
+                    val code = resp.code
+                    val msg = describeHttpError("Update check", code)
+                    Log.w(TAG, "OTA manifest HTTP $code on attempt $attempt for $url")
+                    val retryable = code == 429 || code >= 500
+                    lastFailure = ManifestFetchOutcome.Failure(userMessage = msg, canRetry = retryable)
+                    if (!retryable) {
+                        return lastFailure
+                    }
                 }
             } catch (e: Exception) {
-                Log.w(TAG, "OTA manifest fetch attempt $attempt/3 failed: ${e.message}")
+                val msg = describeNetworkException("update check", e)
+                Log.w(TAG, "OTA manifest fetch attempt $attempt/3 failed for $url: ${e.javaClass.simpleName}: ${e.message}")
+                lastFailure = ManifestFetchOutcome.Failure(
+                    userMessage = msg,
+                    canRetry = e !is SSLException
+                )
             }
             if (attempt < 3) {
                 try {
                     Thread.sleep(500L * attempt)
                 } catch (_: InterruptedException) {
-                    return null
+                    return lastFailure
                 }
             }
         }
-        return null
+        return lastFailure
     }
 
     private fun getUpdatesDir(): File = File(appContext.filesDir, "ota_updates")

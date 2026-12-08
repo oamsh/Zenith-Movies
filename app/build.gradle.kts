@@ -50,11 +50,11 @@ val tmdbApiKey = resolveConfigValue("TMDB_API_KEY")
 val cloudBackupAppKey = resolveConfigValue("CLOUD_BACKUP_APP_KEY")
 val otaManifestUrl = resolveConfigValue(
     "OTA_MANIFEST_URL",
-    "https://raw.githubusercontent.com/oamsh/Zenith-Movies/main/update.json"
+    "https://raw.githubusercontent.com/oamsh/Zenith-Movies/master/update.json"
 )
 val remoteConfigUrl = resolveConfigValue(
     "REMOTE_CONFIG_URL",
-    "https://raw.githubusercontent.com/oamsh/Zenith-Movies/main/remote-config.json"
+    "https://raw.githubusercontent.com/oamsh/Zenith-Movies/master/remote-config.json"
 )
 
 val releaseStorePath = resolveConfigValue(

@@ -4,5 +4,5 @@ sdk.dir=C:\\Users\\YOUR_USER\\AppData\\Local\\Android\\Sdk
 TMDB_API_KEY=your_tmdb_v3_api_key_here
 CLOUD_BACKUP_APP_KEY=your_cloud_backup_app_key_here
 # Optional overrides for testing OTA update.json and remote-config.json locally:
-# OTA_MANIFEST_URL=https://raw.githubusercontent.com/oamsh/Zenith-Movies/main/update.json
-# REMOTE_CONFIG_URL=https://raw.githubusercontent.com/oamsh/Zenith-Movies/main/remote-config.json
+# OTA_MANIFEST_URL=https://raw.githubusercontent.com/oamsh/Zenith-Movies/master/update.json
+# REMOTE_CONFIG_URL=https://raw.githubusercontent.com/oamsh/Zenith-Movies/master/remote-config.json

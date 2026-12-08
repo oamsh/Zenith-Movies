@@ -4,6 +4,7 @@ import android.content.Context
 import android.content.ContextWrapper
 import android.content.SharedPreferences
 import androidx.compose.ui.graphics.Color
+import com.oam.zenithmovies.BuildConfig
 import com.oam.zenithmovies.data.remoteconfig.RemoteConfigManager
 import com.oam.zenithmovies.data.remoteconfig.RemoteConfigParseResult
 import com.oam.zenithmovies.data.remoteconfig.RemoteUiConfig
@@ -23,6 +24,8 @@ import org.junit.Test
 import org.junit.rules.TemporaryFolder
 import java.io.File
 import java.io.IOException
+import java.net.SocketTimeoutException
+import java.net.UnknownHostException
 import java.security.MessageDigest
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicInteger
@@ -303,7 +306,7 @@ class OtaAndRemoteConfigTest {
         val apkSha = sha256Hex(fullApkBytes)
         val certDigest = "aa".repeat(32)
         val apkUrl = "https://github.com/oamsh/Zenith-Movies/releases/download/v1.1.0/ZenithMovies.apk"
-        val manifestUrl = "https://raw.githubusercontent.com/oamsh/Zenith-Movies/main/update.json"
+        val manifestUrl = "https://raw.githubusercontent.com/oamsh/Zenith-Movies/master/update.json"
 
         val manifestJson = """
             {
@@ -422,7 +425,7 @@ class OtaAndRemoteConfigTest {
     @Test
     fun remoteUiConfigParserAndManagerApplyValidConfigAndRejectMalformedSafely() = runBlocking {
         val ctx = FakeAppContext(tempFolder.newFolder("rc_files"))
-        val rcUrl = "https://raw.githubusercontent.com/oamsh/Zenith-Movies/main/remote-config.json"
+        val rcUrl = "https://raw.githubusercontent.com/oamsh/Zenith-Movies/master/remote-config.json"
 
         val validConfigJson = """
             {
@@ -534,6 +537,123 @@ class OtaAndRemoteConfigTest {
     }
 
     @Test
+    fun detectsUpdateFrom101Build2To102Build3AndHandlesDiagnosticErrors() = runBlocking {
+        assertEquals(
+            "https://raw.githubusercontent.com/oamsh/Zenith-Movies/master/update.json",
+            BuildConfig.OTA_MANIFEST_URL
+        )
+        assertEquals(
+            "https://raw.githubusercontent.com/oamsh/Zenith-Movies/master/remote-config.json",
+            BuildConfig.REMOTE_CONFIG_URL
+        )
+
+        val ctx = FakeAppContext(tempFolder.newFolder("diag_files"))
+        val manifestUrl = BuildConfig.OTA_MANIFEST_URL
+        val v102Json = """
+            {
+              "versionCode": 3,
+              "versionName": "1.0.2",
+              "apkUrl": "https://github.com/oamsh/Zenith-Movies/releases/download/v1.0.2/ZenithMovies.apk",
+              "sha256": "B57C17EF40E243F25D668298A7375FC71C6558A0888A93D435A5414DB0C0F976",
+              "mandatory": false,
+              "releaseNotes": "Zenith Movies v1.0.2 - UI improvements and bug fixes.",
+              "minimumSupportedVersion": 1
+            }
+        """.trimIndent()
+
+        // Malformed field types must return Invalid rather than throwing NumberFormatException
+        val nonNumericCode = v102Json.replace("\"versionCode\": 3", "\"versionCode\": \"three\"")
+        assertTrue(UpdateManifestParser.parseAndValidate(nonNumericCode, 2) is ManifestValidationResult.Invalid)
+        val badMinVer = v102Json.replace("\"minimumSupportedVersion\": 1", "\"minimumSupportedVersion\": \"one\"")
+        assertTrue(UpdateManifestParser.parseAndValidate(badMinVer, 2) is ManifestValidationResult.Invalid)
+
+        var mode = "ok"
+        val client = OkHttpClient.Builder()
+            .addInterceptor { chain ->
+                val req = chain.request()
+                when (mode) {
+                    "404" -> Response.Builder()
+                        .request(req)
+                        .protocol(Protocol.HTTP_1_1)
+                        .code(404)
+                        .message("Not Found")
+                        .body("404: Not Found".toResponseBody("text/plain".toMediaType()))
+                        .build()
+
+                    "403" -> Response.Builder()
+                        .request(req)
+                        .protocol(Protocol.HTTP_1_1)
+                        .code(403)
+                        .message("Forbidden")
+                        .body("Rate limit".toResponseBody("text/plain".toMediaType()))
+                        .build()
+
+                    "timeout" -> throw SocketTimeoutException("timeout")
+                    "dns" -> throw UnknownHostException("raw.githubusercontent.com")
+                    else -> Response.Builder()
+                        .request(req)
+                        .protocol(Protocol.HTTP_1_1)
+                        .code(200)
+                        .message("OK")
+                        .body(v102Json.toResponseBody("application/json".toMediaType()))
+                        .build()
+                }
+            }
+            .build()
+
+        val manager = OtaUpdateManager.createForTest(ctx, client, manifestUrl)
+
+        // Exact user scenario: installed 1.0.1 (build 2) -> available 1.0.2 (build 3)
+        val detected = manager.checkForUpdates(
+            force = true,
+            silent = false,
+            installedVersionCode = 2,
+            installedVersionName = "1.0.1"
+        )
+        assertTrue(detected is ManifestValidationResult.UpdateAvailable)
+        val update = detected as ManifestValidationResult.UpdateAvailable
+        assertEquals(3, update.manifest.versionCode)
+        assertEquals("1.0.2", update.manifest.versionName)
+        assertFalse(update.isMandatory)
+        assertEquals(
+            "b57c17ef40e243f25d668298a7375fc71c6558a0888a93d435a5414db0c0f976",
+            update.manifest.sha256
+        )
+        assertTrue(manager.uiState.value is OtaUiState.Available)
+
+        // Diagnostic error scenarios without cached higher-version manifest
+        val errCtx = FakeAppContext(tempFolder.newFolder("diag_err_files"))
+        val errMgr = OtaUpdateManager.createForTest(errCtx, client, manifestUrl)
+
+        mode = "404"
+        errMgr.checkForUpdates(force = true, silent = false, installedVersionCode = 2, installedVersionName = "1.0.1")
+        val err404 = errMgr.uiState.value as? OtaUiState.Error
+        assertNotNull(err404)
+        assertTrue(err404!!.message.contains("404"))
+        assertFalse(err404.canRetry)
+
+        mode = "403"
+        errMgr.checkForUpdates(force = true, silent = false, installedVersionCode = 2, installedVersionName = "1.0.1")
+        val err403 = errMgr.uiState.value as? OtaUiState.Error
+        assertNotNull(err403)
+        assertTrue(err403!!.message.contains("403"))
+
+        mode = "timeout"
+        errMgr.checkForUpdates(force = true, silent = false, installedVersionCode = 2, installedVersionName = "1.0.1")
+        val errTimeout = errMgr.uiState.value as? OtaUiState.Error
+        assertNotNull(errTimeout)
+        assertTrue(errTimeout!!.message.contains("timed out"))
+        assertTrue(errTimeout.canRetry)
+
+        mode = "dns"
+        errMgr.checkForUpdates(force = true, silent = false, installedVersionCode = 2, installedVersionName = "1.0.1")
+        val errDns = errMgr.uiState.value as? OtaUiState.Error
+        assertNotNull(errDns)
+        assertTrue(errDns!!.message.contains("DNS resolution failed"))
+        assertTrue(errDns.canRetry)
+    }
+
+    @Test
     fun checkedInManifestAndRemoteConfigTemplatesAreValid() {
         val candidates = listOf(File("."), File("..")).distinct()
         val updateFile = candidates.map { File(it, "update.json") }.firstOrNull { it.isFile }
@@ -542,10 +662,19 @@ class OtaAndRemoteConfigTest {
         assertNotNull("Root update.json template should exist", updateFile)
         assertNotNull("Root remote-config.json template should exist", rcFile)
 
-        val manifestRes = UpdateManifestParser.parseAndValidate(updateFile!!.readText(), installedVersionCode = 1)
-        assertTrue("Root update.json should parse cleanly: $manifestRes", manifestRes is ManifestValidationResult.UpToDate)
+        val manifestRes = UpdateManifestParser.parseAndValidate(
+            updateFile!!.readText(),
+            installedVersionCode = BuildConfig.VERSION_CODE
+        )
+        assertTrue(
+            "Root update.json should parse cleanly: $manifestRes",
+            manifestRes is ManifestValidationResult.UpToDate || manifestRes is ManifestValidationResult.UpdateAvailable
+        )
 
-        val rcRes = RemoteUiConfigParser.parseAndValidate(rcFile!!.readText(), installedVersionCode = 1)
+        val rcRes = RemoteUiConfigParser.parseAndValidate(
+            rcFile!!.readText(),
+            installedVersionCode = BuildConfig.VERSION_CODE
+        )
         assertTrue("Root remote-config.json should parse cleanly: $rcRes", rcRes is RemoteConfigParseResult.Valid)
     }
 }
