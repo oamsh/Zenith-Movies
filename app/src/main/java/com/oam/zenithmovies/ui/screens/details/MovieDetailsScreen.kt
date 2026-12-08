@@ -14,6 +14,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
@@ -76,7 +77,6 @@ import com.oam.zenithmovies.ui.common.DetailsScreenSkeleton
 import com.oam.zenithmovies.ui.common.LiquidGlassDarkCanvas
 import com.oam.zenithmovies.ui.common.LiquidGlassIconButton
 import com.oam.zenithmovies.ui.common.LiquidGlassPillButton
-import com.oam.zenithmovies.ui.screens.main.floatingBottomBarClearance
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
@@ -359,7 +359,8 @@ fun MovieDetailsScreen(
             modifier = Modifier
                 .fillMaxSize()
                 .verticalScroll(scrollState)
-                .padding(bottom = floatingBottomBarClearance())
+                .navigationBarsPadding()
+                .padding(bottom = 16.dp)
         ) {
         // 1. Hero Section — Large Cinematic Movie Poster + Floating Liquid Glass Buttons
         val posterBackdrop = rememberLayerBackdrop()

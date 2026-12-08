@@ -2,6 +2,7 @@ package com.oam.zenithmovies.ui.screens.main
 
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
@@ -9,7 +10,9 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.animation.scaleIn
 import androidx.compose.animation.scaleOut
 import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.slideOutVertically
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
@@ -277,7 +280,21 @@ fun MainScreen() {
                 }
         }
 
-        if (currentDetailRoute !is DetailRoute.MovieDetails) {
+        val showBottomNavBar = currentDetailRoute !is DetailRoute.MovieDetails &&
+            currentDetailRoute !is DetailRoute.TvShowDetails
+
+        AnimatedVisibility(
+            visible = showBottomNavBar,
+            enter = slideInVertically(
+                animationSpec = tween(durationMillis = 320, easing = FastOutSlowInEasing),
+                initialOffsetY = { fullHeight -> fullHeight }
+            ) + fadeIn(animationSpec = tween(durationMillis = 240)),
+            exit = slideOutVertically(
+                animationSpec = tween(durationMillis = 260, easing = FastOutSlowInEasing),
+                targetOffsetY = { fullHeight -> fullHeight }
+            ) + fadeOut(animationSpec = tween(durationMillis = 200)),
+            modifier = Modifier.align(Alignment.BottomCenter)
+        ) {
             FloatingGlassBottomBar(
                 selectedTab = selectedTab,
                 backdrop = backdrop,
@@ -285,8 +302,7 @@ fun MainScreen() {
                     detailStack.clear()
                     selectedTab = tab
                 },
-                tabs = visibleTabs,
-                modifier = Modifier.align(Alignment.BottomCenter)
+                tabs = visibleTabs
             )
         }
     }

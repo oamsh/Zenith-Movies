@@ -12,6 +12,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
@@ -48,7 +49,6 @@ import com.kyant.backdrop.backdrops.rememberLayerBackdrop
 import com.oam.zenithmovies.ui.common.LiquidGlassDarkCanvas
 import com.oam.zenithmovies.ui.common.LiquidGlassIconButton
 import com.oam.zenithmovies.ui.common.LiquidGlassPillButton
-import com.oam.zenithmovies.ui.screens.main.floatingBottomBarClearance
 import android.util.Log
 import android.widget.Toast
 import androidx.compose.foundation.BorderStroke
@@ -404,7 +404,8 @@ fun TvShowDetailsScreen(
             modifier = Modifier
                 .fillMaxSize()
                 .verticalScroll(scrollState)
-                .padding(bottom = floatingBottomBarClearance())
+                .navigationBarsPadding()
+                .padding(bottom = 16.dp)
         ) {
         // 1. Hero Section — Large Poster + Floating Liquid Glass Back & Download Buttons
         val posterBackdrop = rememberLayerBackdrop()
