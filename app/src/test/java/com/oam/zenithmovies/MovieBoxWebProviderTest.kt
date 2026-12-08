@@ -353,11 +353,13 @@ class MovieBoxWebProviderTest {
                 episode = episode
             )
         }
-        // Tier 1 yields 0 streams, forcing MultiProviderResolver fallback to MovieBox Web
+        // Tier 1 + HDHub4u/MoviesMod yield 0 streams, forcing MultiProviderResolver fallback to MovieBox Web
         MultiProviderResolver.primaryExtractorOverrideForTest = { _, _, _, _, _, _, _ ->
             tier1Called = true
             emptyList()
         }
+        MultiProviderResolver.hdHubExtractorOverrideForTest = { _, _, _, _, _, _, _ -> emptyList() }
+        MultiProviderResolver.moviesModExtractorOverrideForTest = { _, _, _, _, _, _, _ -> emptyList() }
         VidLinkProvider.extractionOverrideForTest = { _, _, _, _, _ ->
             vidLinkCalled = true
             emptyList()

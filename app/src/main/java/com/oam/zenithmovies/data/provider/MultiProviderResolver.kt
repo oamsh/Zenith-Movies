@@ -77,6 +77,14 @@ object MultiProviderResolver {
         (suspend (imdbId: String, title: String, year: String, isTv: Boolean, season: Int, episode: Int, onStreamFound: (StreamItem) -> Unit) -> List<StreamItem>)? = null
 
     @Volatile
+    internal var hdHubExtractorOverrideForTest:
+        (suspend (imdbId: String, title: String, year: String, isTv: Boolean, season: Int, episode: Int, onStreamFound: (StreamItem) -> Unit) -> List<StreamItem>)? = null
+
+    @Volatile
+    internal var moviesModExtractorOverrideForTest:
+        (suspend (imdbId: String, title: String, year: String, isTv: Boolean, season: Int, episode: Int, onStreamFound: (StreamItem) -> Unit) -> List<StreamItem>)? = null
+
+    @Volatile
     internal var metadataResolverOverrideForTest:
         (suspend (tmdbId: Int, initialTitle: String, isTv: Boolean, season: Int, episode: Int) -> ResolvedMediaMeta)? = null
 
@@ -248,7 +256,58 @@ object MultiProviderResolver {
             RemoteConfigManager.getInstance(ZenithApp.instance.applicationContext).config.value.features
         }.getOrDefault(RemoteFeatureFlags())
 
-        // 2. Smart Fallback #1: If VMovies returned 0 streams (like Mirzapur), immediately fall back to MovieBox Web
+        // 1b. Secondary Indian Providers: If VMovies returned 0 streams, query HDHub4u & MoviesMod concurrently
+        val hasPrimaryStreams = synchronized(lock) { collectedStreams.isNotEmpty() }
+        if (!hasPrimaryStreams) {
+            supervisorScope {
+                val hdHubJob = async {
+                    try {
+                        val override = hdHubExtractorOverrideForTest
+                        if (override != null) {
+                            override(meta.imdbId, meta.title, meta.year, meta.isTv, meta.season, meta.episode, handleFound)
+                        } else {
+                            HdHub4uProvider.extractStreams(
+                                imdbId = meta.imdbId,
+                                title = meta.title,
+                                year = meta.year,
+                                isTv = meta.isTv,
+                                season = meta.season,
+                                episode = meta.episode,
+                                onStreamFound = handleFound
+                            )
+                        }
+                    } catch (e: Exception) {
+                        Log.w(TAG, "HDHub4u extraction error: ${e.message}")
+                    }
+                }
+
+                val moviesModJob = async {
+                    try {
+                        val override = moviesModExtractorOverrideForTest
+                        if (override != null) {
+                            override(meta.imdbId, meta.title, meta.year, meta.isTv, meta.season, meta.episode, handleFound)
+                        } else {
+                            MoviesModProvider.extractStreams(
+                                imdbId = meta.imdbId,
+                                title = meta.title,
+                                year = meta.year,
+                                isTv = meta.isTv,
+                                season = meta.season,
+                                episode = meta.episode,
+                                onStreamFound = handleFound
+                            )
+                        }
+                    } catch (e: Exception) {
+                        Log.w(TAG, "MoviesMod extraction error: ${e.message}")
+                    }
+                }
+
+                hdHubJob.await()
+                moviesModJob.await()
+            }
+        }
+
+        // 2. Smart Fallback #1: If VMovies + HDHub4u + MoviesMod returned 0 streams, immediately fall back to MovieBox Web
         val hasStreams = synchronized(lock) { collectedStreams.isNotEmpty() }
         if (!hasStreams && activeFeatureFlags.enableMovieBoxFallback) {
             Log.i(TAG, "VMovies returned 0 streams for '${meta.title}'. Falling back to MovieBox Web...")
@@ -429,7 +488,12 @@ object MultiProviderResolver {
         backgroundDiscoveryJobs.values.forEach { it.cancel() }
         backgroundDiscoveryJobs.clear()
         primaryExtractorOverrideForTest = null
+        hdHubExtractorOverrideForTest = null
+        moviesModExtractorOverrideForTest = null
         metadataResolverOverrideForTest = null
+        HdHub4uProvider.resetForTest()
+        MoviesModProvider.resetForTest()
+        ProviderCloudSupport.resetForTest()
         mediaMetaCache.clear()
     }
 
