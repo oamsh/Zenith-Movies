@@ -1,19 +1,317 @@
 package com.oam.zenithmovies
 
+import com.google.gson.JsonArray
+import com.google.gson.JsonObject
+import com.google.gson.JsonParser
 import com.oam.zenithmovies.data.provider.MovieBoxWebProvider
 import com.oam.zenithmovies.data.provider.MultiProviderResolver
+import com.oam.zenithmovies.data.provider.StreamCacheManager
+import com.oam.zenithmovies.data.provider.VidFastProvider
+import com.oam.zenithmovies.data.provider.VidLinkProvider
 import kotlinx.coroutines.runBlocking
-import org.junit.Assert.assertNotNull
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.OkHttpClient
+import okhttp3.Protocol
+import okhttp3.Response
+import okhttp3.ResponseBody.Companion.toResponseBody
+import okio.Buffer
+import org.junit.After
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
+import org.junit.Before
 import org.junit.Test
+import java.io.ByteArrayOutputStream
+import java.math.BigInteger
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
+import java.nio.charset.StandardCharsets
+import java.security.KeyFactory
+import java.security.KeyPair
+import java.security.KeyPairGenerator
+import java.security.SecureRandom
+import java.security.interfaces.ECPublicKey
+import java.security.spec.ECGenParameterSpec
+import java.security.spec.ECPoint
+import java.security.spec.ECPublicKeySpec
+import java.util.Base64
+import java.util.concurrent.atomic.AtomicReference
+import javax.crypto.Cipher
+import javax.crypto.KeyAgreement
+import javax.crypto.Mac
+import javax.crypto.spec.GCMParameterSpec
+import javax.crypto.spec.SecretKeySpec
 
 class MovieBoxWebProviderTest {
 
+    @Before
+    fun setUp() {
+        MovieBoxWebProvider.resetForTest()
+        VidLinkProvider.extractionOverrideForTest = null
+        VidFastProvider.extractionOverrideForTest = null
+        StreamCacheManager.clear()
+        MultiProviderResolver.clearAllEmbedProbeStateForTest()
+    }
+
+    @After
+    fun tearDown() {
+        MovieBoxWebProvider.resetForTest()
+        VidLinkProvider.extractionOverrideForTest = null
+        VidFastProvider.extractionOverrideForTest = null
+        StreamCacheManager.clear()
+        MultiProviderResolver.clearAllEmbedProbeStateForTest()
+    }
+
+    /**
+     * Builds a deterministic mock MovieBox Web HTTP client implementing:
+     * - `/newWeb/searchResult?keyword=...` returning Nuxt 3 `__NUXT_DATA__` HTML
+     * - `/wefeed-h5api-bff/play/crypto/session` with real P-256 ECDH + HKDF-SHA256
+     * - `/wefeed-h5api-bff/subject/play/v2` verifying X-Play-Signature & encrypting sources with AES-256-GCM
+     * - `/wefeed-h5api-bff/subject/caption` returning WebVTT subtitles
+     */
+    private fun createDeterministicMovieBoxClient(): OkHttpClient {
+        val kpg = KeyPairGenerator.getInstance("EC").apply {
+            initialize(ECGenParameterSpec("secp256r1"), SecureRandom())
+        }
+        val serverKp: KeyPair = kpg.generateKeyPair()
+        val serverPub = serverKp.public as ECPublicKey
+        fun toFixed32(v: BigInteger): ByteArray {
+            val raw = v.toByteArray()
+            return ByteArray(32).also { out ->
+                if (raw.size >= 32) System.arraycopy(raw, raw.size - 32, out, 0, 32)
+                else System.arraycopy(raw, 0, out, 32 - raw.size, raw.size)
+            }
+        }
+        val serverPubUncompressed = ByteArray(65).apply {
+            this[0] = 0x04
+            System.arraycopy(toFixed32(serverPub.w.affineX), 0, this, 1, 32)
+            System.arraycopy(toFixed32(serverPub.w.affineY), 0, this, 33, 32)
+        }
+        val b64Enc = Base64.getUrlEncoder().withoutPadding()
+        val b64Dec = Base64.getUrlDecoder()
+        val salt = "test-salt-16byte".toByteArray(StandardCharsets.UTF_8)
+        val kid = "kid_test_mb"
+        val site = "officialmoviebox.com"
+
+        val activeAesKey = AtomicReference<ByteArray?>(null)
+        val activeSignKey = AtomicReference<ByteArray?>(null)
+
+        fun hkdf(ikm: ByteArray, s: ByteArray, info: ByteArray): ByteArray {
+            val macPrk = Mac.getInstance("HmacSHA256").apply {
+                init(SecretKeySpec(s, "HmacSHA256"))
+            }
+            val prk = macPrk.doFinal(ikm)
+            val macExpand = Mac.getInstance("HmacSHA256").apply {
+                init(SecretKeySpec(prk, "HmacSHA256"))
+            }
+            macExpand.update(info)
+            macExpand.update(1.toByte())
+            return macExpand.doFinal()
+        }
+
+        val nuxtSearchHtml = """
+            <!DOCTYPE html>
+            <html>
+            <body>
+              <script type="application/json" id="__NUXT_DATA__">[
+                {"subjectId": 1, "detailPath": 2, "title": 3, "season": 4, "subjectType": 5},
+                "3729187177100706864",
+                "mirzapur-hindi-E0KUPvrItr4",
+                "Mirzapur [Hindi] S1",
+                1,
+                2
+              ]</script>
+            </body>
+            </html>
+        """.trimIndent()
+
+        val playPayloadJson = """
+            {
+              "hasResource": true,
+              "limited": false,
+              "streams": [
+                {
+                  "id": "stream_1080",
+                  "format": "MP4",
+                  "resolutions": "1080",
+                  "url": "https://cdn.example.invalid/mirzapur/s1e1_1080p.mp4",
+                  "vipLocked": false
+                },
+                {
+                  "id": "stream_720",
+                  "format": "HLS",
+                  "resolutions": "720",
+                  "url": "https://cdn.example.invalid/mirzapur/s1e1_720p.m3u8",
+                  "vipLocked": false
+                }
+              ]
+            }
+        """.trimIndent()
+
+        return OkHttpClient.Builder()
+            .addInterceptor { chain ->
+                val req = chain.request()
+                val path = req.url.encodedPath
+                when {
+                    path == "/newWeb/searchResult" -> {
+                        val kw = req.url.queryParameter("keyword").orEmpty()
+                        assertTrue("Expected query keyword for Mirzapur, got '$kw'", kw.contains("Mirzapur", true))
+                        Response.Builder()
+                            .request(req)
+                            .protocol(Protocol.HTTP_1_1)
+                            .code(200)
+                            .message("OK")
+                            .body(nuxtSearchHtml.toResponseBody("text/html; charset=utf-8".toMediaType()))
+                            .build()
+                    }
+
+                    path == "/wefeed-h5api-bff/play/crypto/session" -> {
+                        val buf = Buffer()
+                        req.body?.writeTo(buf)
+                        val bodyJson = JsonParser.parseString(buf.readUtf8()).asJsonObject
+                        val clientPubBytes = b64Dec.decode(bodyJson.get("client_public_key").asString)
+                        val cx = BigInteger(1, clientPubBytes.copyOfRange(1, 33))
+                        val cy = BigInteger(1, clientPubBytes.copyOfRange(33, 65))
+                        val clientPub = KeyFactory.getInstance("EC")
+                            .generatePublic(ECPublicKeySpec(ECPoint(cx, cy), serverPub.params))
+                        val ka = KeyAgreement.getInstance("ECDH").apply {
+                            init(serverKp.private)
+                            doPhase(clientPub, true)
+                        }
+                        val rawShared = ka.generateSecret()
+                        val shared = if (rawShared.size == 32) rawShared else ByteArray(32).also { out ->
+                            val copy = minOf(rawShared.size, 32)
+                            System.arraycopy(rawShared, rawShared.size - copy, out, 32 - copy, copy)
+                        }
+                        val aesInfo = JsonArray().apply { add("wefeed-play"); add(1); add(kid); add(site) }
+                            .toString().toByteArray(StandardCharsets.UTF_8)
+                        val signInfo = JsonArray().apply { add("wefeed-play-sign"); add(1); add(kid); add(site) }
+                            .toString().toByteArray(StandardCharsets.UTF_8)
+                        activeAesKey.set(hkdf(shared, salt, aesInfo))
+                        activeSignKey.set(hkdf(shared, salt, signInfo))
+
+                        val sessionResp = JsonObject().apply {
+                            addProperty("code", 0)
+                            add("crypto", JsonObject().apply {
+                                addProperty("status", "ok")
+                                addProperty("v", 1)
+                                addProperty("kid", kid)
+                                addProperty("site", site)
+                                addProperty("server_public_key", b64Enc.encodeToString(serverPubUncompressed))
+                                addProperty("salt", b64Enc.encodeToString(salt))
+                                addProperty("server_time", 1_796_728_000L)
+                                addProperty("expires_at", 1_796_731_600L)
+                            })
+                        }
+                        Response.Builder()
+                            .request(req)
+                            .protocol(Protocol.HTTP_1_1)
+                            .code(200)
+                            .message("OK")
+                            .body(sessionResp.toString().toResponseBody("application/json".toMediaType()))
+                            .build()
+                    }
+
+                    path == "/wefeed-h5api-bff/subject/play/v2" -> {
+                        val reqId = req.header("X-Play-Request-Id").orEmpty()
+                        val sig = req.header("X-Play-Signature").orEmpty()
+                        val ts = req.header("X-Play-Timestamp").orEmpty()
+                        val ver = req.header("X-Play-Sign-Version").orEmpty()
+                        val headerKid = req.header("X-Play-Key-Id").orEmpty()
+
+                        // Verify request signature independently
+                        val queryPairs = req.url.queryParameterNames.sorted().map { name ->
+                            name to req.url.queryParameter(name).orEmpty()
+                        }
+                        fun writeU32(out: ByteArrayOutputStream, v: Int) {
+                            out.write(ByteBuffer.allocate(4).order(ByteOrder.BIG_ENDIAN).putInt(v).array())
+                        }
+                        fun writeChunk(out: ByteArrayOutputStream, s: String) {
+                            val b = s.toByteArray(StandardCharsets.UTF_8)
+                            writeU32(out, b.size)
+                            out.write(b)
+                        }
+                        val signBytes = ByteArrayOutputStream().apply {
+                            write("wefeed-play-sign-v1".toByteArray(StandardCharsets.UTF_8))
+                            writeU32(this, queryPairs.size)
+                            for ((k, v) in queryPairs) {
+                                writeChunk(this, k)
+                                writeChunk(this, v)
+                            }
+                            writeChunk(this, headerKid)
+                            writeChunk(this, reqId)
+                            writeChunk(this, ver)
+                            writeChunk(this, ts)
+                        }.toByteArray()
+                        val expectedSig = b64Enc.encodeToString(
+                            Mac.getInstance("HmacSHA256").run {
+                                init(SecretKeySpec(activeSignKey.get()!!, "HmacSHA256"))
+                                doFinal(signBytes)
+                            }
+                        )
+                        assertEquals("MovieBox Play V2 signature mismatch", expectedSig, sig)
+
+                        val iv = "12byte_iv_mb".toByteArray(StandardCharsets.UTF_8)
+                        val aad = JsonArray().apply { add(1); add(kid); add(site); add(reqId) }
+                            .toString().toByteArray(StandardCharsets.UTF_8)
+                        val cipher = Cipher.getInstance("AES/GCM/NoPadding").apply {
+                            init(Cipher.ENCRYPT_MODE, SecretKeySpec(activeAesKey.get()!!, "AES"), GCMParameterSpec(128, iv))
+                            updateAAD(aad)
+                        }
+                        val encrypted = cipher.doFinal(playPayloadJson.toByteArray(StandardCharsets.UTF_8))
+                        val playResp = JsonObject().apply {
+                            addProperty("code", 0)
+                            add("data", JsonObject().apply {
+                                addProperty("iv", b64Enc.encodeToString(iv))
+                                addProperty("ciphertext", b64Enc.encodeToString(encrypted))
+                            })
+                        }
+                        Response.Builder()
+                            .request(req)
+                            .protocol(Protocol.HTTP_1_1)
+                            .code(200)
+                            .message("OK")
+                            .body(playResp.toString().toResponseBody("application/json".toMediaType()))
+                            .build()
+                    }
+
+                    path == "/wefeed-h5api-bff/subject/caption" -> {
+                        val capResp = """
+                            {
+                              "code": 0,
+                              "data": {
+                                "captions": [
+                                  {
+                                    "lan": "en",
+                                    "lanName": "English",
+                                    "url": "https://cdn.example.invalid/subs/mirzapur_s1e1.vtt"
+                                  }
+                                ]
+                              }
+                            }
+                        """.trimIndent()
+                        Response.Builder()
+                            .request(req)
+                            .protocol(Protocol.HTTP_1_1)
+                            .code(200)
+                            .message("OK")
+                            .body(capResp.toResponseBody("application/json".toMediaType()))
+                            .build()
+                    }
+
+                    else -> error("Unexpected request URL in MovieBoxWebProviderTest: ${req.url}")
+                }
+            }
+            .build()
+    }
+
     @Test
     fun testMovieBoxWebExtractionMirzapur() = runBlocking {
-        println("Testing MovieBoxWebProvider.extractStreams for Mirzapur S1E1...")
+        MovieBoxWebProvider.httpClientOverrideForTest = createDeterministicMovieBoxClient()
+        MovieBoxWebProvider.baseUrlOverrideForTest = "https://officialmoviebox.com"
+
         val streams = MovieBoxWebProvider.extractStreams(
-            imdbId = "",
+            imdbId = "tt6473300",
             title = "Mirzapur",
             year = "2018",
             isTv = true,
@@ -21,38 +319,72 @@ class MovieBoxWebProviderTest {
             episode = 1
         )
 
-        println("Found streams: ${streams.size}")
-        streams.forEach { stream ->
-            println("Server: ${stream.serverName} | Quality: ${stream.qualityBadge} | Audio: ${stream.audioInfo} | URL: ${stream.url}")
-        }
-
         assertTrue("Expected at least 1 stream for Mirzapur on MovieBox Web", streams.isNotEmpty())
+        assertEquals(2, streams.size)
         val first = streams.first()
         assertTrue("Stream URL should not be blank", first.url.isNotBlank())
         assertTrue("Server name should be populated", first.serverName.isNotBlank())
+        assertEquals("Hindi 1080", first.serverName)
+        assertEquals("1080p", first.qualityBadge)
+        assertEquals("MovieBox Web", first.providerName)
+        assertEquals(1, first.subtitles.size)
+        assertEquals("English", first.subtitles.first().label)
     }
 
     @Test
     fun testMultiProviderResolverFallbackMirzapur() = runBlocking {
-        println("Testing MultiProviderResolver.resolveAllStreams fallback for Mirzapur...")
+        MovieBoxWebProvider.httpClientOverrideForTest = createDeterministicMovieBoxClient()
+        MovieBoxWebProvider.baseUrlOverrideForTest = "https://officialmoviebox.com"
+
+        var tier1Called = false
+        var vidLinkCalled = false
+        var vidFastCalled = false
+
+        // Override TMDB lookup deterministically (84105 = Mirzapur; avoids live network/API key dependency)
+        MultiProviderResolver.metadataResolverOverrideForTest = { tmdbId, _, isTv, season, episode ->
+            MultiProviderResolver.ResolvedMediaMeta(
+                tmdbId = tmdbId,
+                imdbId = "tt6473300",
+                title = "Mirzapur",
+                year = "2018",
+                releaseDate = "2018-11-16",
+                isTv = isTv,
+                season = season,
+                episode = episode
+            )
+        }
+        // Tier 1 yields 0 streams, forcing MultiProviderResolver fallback to MovieBox Web
+        MultiProviderResolver.primaryExtractorOverrideForTest = { _, _, _, _, _, _, _ ->
+            tier1Called = true
+            emptyList()
+        }
+        VidLinkProvider.extractionOverrideForTest = { _, _, _, _, _ ->
+            vidLinkCalled = true
+            emptyList()
+        }
+        VidFastProvider.extractionOverrideForTest = { _, _, _, _, _ ->
+            vidFastCalled = true
+            emptyList()
+        }
+
         val collected = mutableListOf<String>()
         val streams = MultiProviderResolver.resolveAllStreams(
-            tmdbId = 84439, // Mirzapur TMDB ID
+            tmdbId = 84105,
             initialTitle = "Mirzapur",
             isTv = true,
             season = 1,
             episode = 1,
-            onFirstStream = {
-                println("First stream emitted: ${it.serverName} -> ${it.url}")
-                collected.add(it.serverName)
+            onFirstStream = { stream ->
+                collected.add(stream.serverName)
             },
-            onStreamsUpdated = { updated ->
-                println("Streams updated: ${updated.map { it.serverName }}")
-            }
+            onStreamsUpdated = { }
         )
 
-        println("Final resolved streams count: ${streams.size}")
+        assertTrue("Expected Tier-1 VMovies extractor to run first", tier1Called)
         assertTrue("Expected fallback to resolve streams for Mirzapur", streams.isNotEmpty())
         assertTrue("Expected at least one stream emitted", collected.isNotEmpty())
+        assertEquals("Hindi 1080", streams.first().serverName)
+        assertFalse("Tier-3 VidLink should not run when MovieBox Web resolved streams", vidLinkCalled)
+        assertFalse("Tier-4 VidFast should not run when MovieBox Web resolved streams", vidFastCalled)
     }
 }

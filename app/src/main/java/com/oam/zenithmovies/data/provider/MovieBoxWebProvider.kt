@@ -16,6 +16,7 @@ import kotlinx.coroutines.supervisorScope
 import kotlinx.coroutines.withContext
 import okhttp3.CookieJar
 import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import java.net.URLEncoder
@@ -51,6 +52,22 @@ object MovieBoxWebProvider {
 
     private val playV2SessionRef = AtomicReference<MovieBoxPlayV2Crypto.DerivedSession?>(null)
     private val sessionLock = Any()
+
+    @Volatile
+    internal var httpClientOverrideForTest: OkHttpClient? = null
+
+    @Volatile
+    internal var baseUrlOverrideForTest: String? = null
+
+    internal fun resetForTest() {
+        httpClientOverrideForTest = null
+        baseUrlOverrideForTest = null
+        playV2SessionRef.set(null)
+    }
+
+    private fun activeClient(): OkHttpClient = httpClientOverrideForTest ?: httpClient
+
+    private fun activeBaseUrl(): String = (baseUrlOverrideForTest ?: BASE_URL).trimEnd('/')
 
     data class MovieBoxCandidate(
         val subjectId: String,
@@ -148,10 +165,10 @@ object MovieBoxWebProvider {
             .replace(Regex("""[:\-–_]"""), " ")
             .replace(Regex("""\s+"""), " ")
         val encodedQuery = URLEncoder.encode(cleanQuery, "UTF-8")
-        val searchUrl = "$BASE_URL/newWeb/searchResult?keyword=$encodedQuery"
+        val searchUrl = "${activeBaseUrl()}/newWeb/searchResult?keyword=$encodedQuery"
 
         val html = try {
-            httpClient.newCall(buildApiRequest(searchUrl, isHtml = true)).execute().use { resp ->
+            activeClient().newCall(buildApiRequest(searchUrl, isHtml = true)).execute().use { resp ->
                 if (!resp.isSuccessful) return@withContext emptyList()
                 resp.body?.string().orEmpty()
             }
@@ -295,16 +312,16 @@ object MovieBoxWebProvider {
                     addProperty("client_public_key", clientKp.publicKeyBase64Url)
                 }
                 val sessionReq = Request.Builder()
-                    .url("$BASE_URL/wefeed-h5api-bff/play/crypto/session")
+                    .url("${activeBaseUrl()}/wefeed-h5api-bff/play/crypto/session")
                     .post(reqJson.toString().toRequestBody("application/json; charset=utf-8".toMediaType()))
                     .header("User-Agent", USER_AGENT)
                     .header("x-client-info", CLIENT_INFO)
                     .header("x-source", "")
                     .header("Accept", "application/json")
-                    .header("Referer", "$BASE_URL/")
+                    .header("Referer", "${activeBaseUrl()}/")
                     .build()
 
-                httpClient.newCall(sessionReq).execute().use { resp ->
+                activeClient().newCall(sessionReq).execute().use { resp ->
                     if (!resp.isSuccessful) {
                         Log.w(TAG, "MovieBox play/crypto/session failed: HTTP ${resp.code}")
                         return null
@@ -363,7 +380,7 @@ object MovieBoxWebProvider {
         val query = params.entries.joinToString("&") { (k, v) ->
             "${URLEncoder.encode(k, "UTF-8")}=${URLEncoder.encode(v, "UTF-8")}"
         }
-        val url = "$BASE_URL/wefeed-h5api-bff/subject/play/v2?$query"
+        val url = "${activeBaseUrl()}/wefeed-h5api-bff/subject/play/v2?$query"
         val requestId = MovieBoxPlayV2Crypto.generateRequestId()
         val signHeaders = MovieBoxPlayV2Crypto.buildSignHeaders(session, params, requestId = requestId)
 
@@ -371,7 +388,7 @@ object MovieBoxWebProvider {
         signHeaders.forEach { (k, v) -> reqBuilder.header(k, v) }
 
         return try {
-            httpClient.newCall(reqBuilder.build()).execute().use { resp ->
+            activeClient().newCall(reqBuilder.build()).execute().use { resp ->
                 if (resp.code == 429) {
                     Log.w(TAG, "MovieBox play/v2 API rate-limited (HTTP 429)")
                     return PlayResponse.RateLimited to false
@@ -444,12 +461,12 @@ object MovieBoxWebProvider {
         }
 
         val url = if (season != null && episode != null) {
-            "$BASE_URL/wefeed-h5api-bff/subject/play?subjectId=$subjectId&detailPath=$detailPath&se=$season&ep=$episode"
+            "${activeBaseUrl()}/wefeed-h5api-bff/subject/play?subjectId=$subjectId&detailPath=$detailPath&se=$season&ep=$episode"
         } else {
-            "$BASE_URL/wefeed-h5api-bff/subject/play?subjectId=$subjectId&detailPath=$detailPath"
+            "${activeBaseUrl()}/wefeed-h5api-bff/subject/play?subjectId=$subjectId&detailPath=$detailPath"
         }
         return try {
-            httpClient.newCall(buildApiRequest(url, referer = referer)).execute().use { resp ->
+            activeClient().newCall(buildApiRequest(url, referer = referer)).execute().use { resp ->
                 if (resp.code == 429) {
                     Log.w(TAG, "MovieBox play API rate-limited (HTTP 429)")
                     return PlayResponse.RateLimited
@@ -493,7 +510,8 @@ object MovieBoxWebProvider {
 
         var activeSubjectId = candidate.subjectId
         var activeDetailPath = candidate.detailPath
-        val referer = "$BASE_URL/movies/$activeDetailPath"
+        val baseUrl = activeBaseUrl()
+        val referer = "$baseUrl/movies/$activeDetailPath"
 
         var result = executePlayCall(
             subjectId = activeSubjectId,
@@ -512,7 +530,7 @@ object MovieBoxWebProvider {
         if (primaryEmpty && candidate.fallbackSubjectId.isNotBlank() && candidate.fallbackDetailPath.isNotBlank()) {
             activeSubjectId = candidate.fallbackSubjectId
             activeDetailPath = candidate.fallbackDetailPath
-            val fallbackReferer = "$BASE_URL/movies/$activeDetailPath"
+            val fallbackReferer = "$baseUrl/movies/$activeDetailPath"
             val fbRes = executePlayCall(
                 subjectId = activeSubjectId,
                 detailPath = activeDetailPath,
@@ -608,8 +626,8 @@ object MovieBoxWebProvider {
                         url = rawUrl,
                         headers = mapOf(
                             "User-Agent" to USER_AGENT,
-                            "Referer" to "$BASE_URL/",
-                            "Origin" to BASE_URL
+                            "Referer" to "${activeBaseUrl()}/",
+                            "Origin" to activeBaseUrl()
                         ),
                         mediaType = mediaType,
                         mimeType = mimeType,
@@ -641,10 +659,11 @@ object MovieBoxWebProvider {
         format: String
     ): List<SubtitleItem> = withContext(Dispatchers.IO) {
         try {
-            val captionUrl = "$BASE_URL/wefeed-h5api-bff/subject/caption?format=$format&id=$streamId&subjectId=$subjectId&detailPath=$detailPath"
-            val req = buildApiRequest(captionUrl, referer = "$BASE_URL/movies/$detailPath")
+            val baseUrl = activeBaseUrl()
+            val captionUrl = "$baseUrl/wefeed-h5api-bff/subject/caption?format=$format&id=$streamId&subjectId=$subjectId&detailPath=$detailPath"
+            val req = buildApiRequest(captionUrl, referer = "$baseUrl/movies/$detailPath")
 
-            httpClient.newCall(req).execute().use { resp ->
+            activeClient().newCall(req).execute().use { resp ->
                 if (!resp.isSuccessful) return@withContext emptyList()
                 val body = resp.body?.string().orEmpty()
                 if (body.isBlank()) return@withContext emptyList()

@@ -72,6 +72,14 @@ object MultiProviderResolver {
     private val _backgroundStreamUpdates = MutableSharedFlow<BackgroundStreamsUpdate>(extraBufferCapacity = 32)
     val backgroundStreamUpdates: SharedFlow<BackgroundStreamsUpdate> = _backgroundStreamUpdates.asSharedFlow()
 
+    @Volatile
+    internal var primaryExtractorOverrideForTest:
+        (suspend (imdbId: String, title: String, year: String, isTv: Boolean, season: Int, episode: Int, onStreamFound: (StreamItem) -> Unit) -> List<StreamItem>)? = null
+
+    @Volatile
+    internal var metadataResolverOverrideForTest:
+        (suspend (tmdbId: Int, initialTitle: String, isTv: Boolean, season: Int, episode: Int) -> ResolvedMediaMeta)? = null
+
     /**
      * Resolves rich metadata (IMDb ID, clean title, release year) and executes smart fallback:
      * 1. Check StreamCacheManager for instant 10ms cache hit.
@@ -134,7 +142,8 @@ object MultiProviderResolver {
                 episode = episode
             )
         } else {
-            mediaMetaCache[tmdbId]?.copy(season = season, episode = episode)
+            metadataResolverOverrideForTest?.invoke(tmdbId, initialTitle, isTv, season, episode)
+                ?: mediaMetaCache[tmdbId]?.copy(season = season, episode = episode)
                 ?: resolveMediaMetadata(tmdbId, initialTitle, isTv, season, episode).also {
                     mediaMetaCache[tmdbId] = it
                 }
@@ -214,15 +223,20 @@ object MultiProviderResolver {
         supervisorScope {
             val vegaJob = async {
                 try {
-                    VegaMoviesProvider.extractStreams(
-                        imdbId = meta.imdbId,
-                        title = meta.title,
-                        year = meta.year,
-                        isTv = meta.isTv,
-                        season = meta.season,
-                        episode = meta.episode,
-                        onStreamFound = handleFound
-                    )
+                    val override = primaryExtractorOverrideForTest
+                    if (override != null) {
+                        override(meta.imdbId, meta.title, meta.year, meta.isTv, meta.season, meta.episode, handleFound)
+                    } else {
+                        VegaMoviesProvider.extractStreams(
+                            imdbId = meta.imdbId,
+                            title = meta.title,
+                            year = meta.year,
+                            isTv = meta.isTv,
+                            season = meta.season,
+                            episode = meta.episode,
+                            onStreamFound = handleFound
+                        )
+                    }
                 } catch (e: Exception) {
                     Log.w(TAG, "VMovies extraction error: ${e.message}")
                 }
@@ -414,6 +428,9 @@ object MultiProviderResolver {
         checkedEmbedProviders.clear()
         backgroundDiscoveryJobs.values.forEach { it.cancel() }
         backgroundDiscoveryJobs.clear()
+        primaryExtractorOverrideForTest = null
+        metadataResolverOverrideForTest = null
+        mediaMetaCache.clear()
     }
 
     private fun markEmbedChecked(tmdbId: Int, isTv: Boolean, season: Int, episode: Int, providerId: String) {
