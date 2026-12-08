@@ -1,10 +1,9 @@
-
 {
-  "versionCode": 3,
-  "versionName": "1.0.2",
-  "apkUrl": "https://github.com/oamsh/Zenith-Movies/releases/download/v1.0.2/ZenithMovies.apk",
-  "sha256": "B57C17EF40E243F25D668298A7375FC71C6558A0888A93D435A5414DB0C0F976",
+  "versionCode": 4,
+  "versionName": "1.0.3",
+  "apkUrl": "https://github.com/oamsh/Zenith-Movies/releases/download/v1.0.3/ZenithMovies.apk",
+  "sha256": "5253e1eb41bce5bd850c0dd7983c9c56b76c8b6fbb8c142b873fbfbe3af05e19",
   "mandatory": false,
-  "releaseNotes": "Zenith Movies v1.0.2 - UI improvements and bug fixes.",
+  "releaseNotes": "Zenith Movies v1.0.3 - Smooth animated bottom navigation hiding on Movie & TV Show detail pages and layout polish.",
   "minimumSupportedVersion": 1
 }
