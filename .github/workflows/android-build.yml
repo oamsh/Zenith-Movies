@@ -38,6 +38,7 @@ jobs:
         id: meta
         shell: bash
         env:
+          GH_TOKEN: ${{ github.token }}
           HAS_TMDB_KEY: ${{ secrets.TMDB_API_KEY != '' }}
           HAS_KEYSTORE: ${{ secrets.ANDROID_KEYSTORE_BASE64 != '' }}
           HAS_STORE_PASS: ${{ secrets.ANDROID_KEYSTORE_PASSWORD != '' }}
@@ -84,11 +85,33 @@ jobs:
             SIGNING_READY=true
           fi
 
+          SHOULD_PUBLISH=false
+          if [[ "${IS_TAG_RELEASE}" == "true" ]]; then
+            SHOULD_PUBLISH=true
+          elif [[ "${GITHUB_REF}" == "refs/heads/master" && "${SIGNING_READY}" == "true" && "${HAS_TMDB_KEY}" == "true" ]]; then
+            if [[ "${APP_VERSION_NAME}" =~ ^[0-9]+\.[0-9]+(\.[0-9]+)?$ ]]; then
+              RELEASE_EXISTS=false
+              if git ls-remote --exit-code --tags origin "refs/tags/v${APP_VERSION_NAME}" >/dev/null 2>&1; then
+                RELEASE_EXISTS=true
+              elif gh release view "v${APP_VERSION_NAME}" >/dev/null 2>&1; then
+                RELEASE_EXISTS=true
+              fi
+              if [[ "${RELEASE_EXISTS}" == "false" ]]; then
+                SHOULD_PUBLISH=true
+              else
+                echo "::notice::Release/tag v${APP_VERSION_NAME} already exists; skipping GitHub Release publish. Bump VERSION_CODE and VERSION_NAME in version.properties to auto-publish a new release from master."
+              fi
+            else
+              echo "::warning::Skipping auto-publish: VERSION_NAME '${APP_VERSION_NAME}' does not match MAJOR.MINOR(.PATCH)."
+            fi
+          fi
+
           {
             echo "is_tag_release=${IS_TAG_RELEASE}"
             echo "version_code=${PROP_CODE}"
             echo "version_name=${APP_VERSION_NAME}"
             echo "signing_ready=${SIGNING_READY}"
+            echo "should_publish=${SHOULD_PUBLISH}"
           } >> "${GITHUB_OUTPUT}"
 
       - name: Prepare release signing keystore
@@ -208,9 +231,12 @@ jobs:
           retention-days: 30
 
       - name: Publish signed APK to GitHub Release
-        if: startsWith(github.ref, 'refs/tags/v') && steps.meta.outputs.signing_ready == 'true'
+        if: steps.meta.outputs.should_publish == 'true' && steps.meta.outputs.signing_ready == 'true'
         uses: softprops/action-gh-release@v2
         with:
+          tag_name: v${{ steps.meta.outputs.version_name }}
+          target_commitish: ${{ github.sha }}
+          name: v${{ steps.meta.outputs.version_name }}
           generate_release_notes: true
           body: |
             **Zenith Movies v${{ steps.meta.outputs.version_name }}** (Build `${{ steps.meta.outputs.version_code }}`)
