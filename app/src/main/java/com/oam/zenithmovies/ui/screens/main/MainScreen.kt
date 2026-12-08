@@ -277,15 +277,17 @@ fun MainScreen() {
                 }
         }
 
-        FloatingGlassBottomBar(
-            selectedTab = selectedTab,
-            backdrop = backdrop,
-            onTabSelected = { tab ->
-                detailStack.clear()
-                selectedTab = tab
-            },
-            tabs = visibleTabs,
-            modifier = Modifier.align(Alignment.BottomCenter)
-        )
+        if (currentDetailRoute !is DetailRoute.MovieDetails) {
+            FloatingGlassBottomBar(
+                selectedTab = selectedTab,
+                backdrop = backdrop,
+                onTabSelected = { tab ->
+                    detailStack.clear()
+                    selectedTab = tab
+                },
+                tabs = visibleTabs,
+                modifier = Modifier.align(Alignment.BottomCenter)
+            )
+        }
     }
 }
