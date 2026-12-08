@@ -1,9 +1,9 @@
 {
-  "versionCode": 4,
-  "versionName": "1.0.3",
-  "apkUrl": "https://github.com/oamsh/Zenith-Movies/releases/download/v1.0.3/ZenithMovies.apk",
-  "sha256": "5253e1eb41bce5bd850c0dd7983c9c56b76c8b6fbb8c142b873fbfbe3af05e19",
+  "versionCode": 5,
+  "versionName": "1.0.4",
+  "apkUrl": "https://github.com/oamsh/Zenith-Movies/releases/download/v1.0.4/ZenithMovies.apk",
+  "sha256": "1ae124855be484c5e036b1a8ae985d48e69f0f52e4f51a46dacd736489fcf0d0",
   "mandatory": false,
-  "releaseNotes": "Zenith Movies v1.0.3 - Smooth animated bottom navigation hiding on Movie & TV Show detail pages and layout polish.",
+  "releaseNotes": "Zenith Movies v1.0.4 - Added HDHub4u and MoviesMod streaming providers for broader Hindi, Bollywood & regional title coverage (including titles like Chal Zindagi) while keeping all existing servers unchanged.",
   "minimumSupportedVersion": 1
 }
