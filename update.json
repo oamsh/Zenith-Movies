@@ -1,9 +1,9 @@
 {
-  "versionCode": 5,
-  "versionName": "1.0.4",
-  "apkUrl": "https://github.com/oamsh/Zenith-Movies/releases/download/v1.0.4/ZenithMovies.apk",
-  "sha256": "1ae124855be484c5e036b1a8ae985d48e69f0f52e4f51a46dacd736489fcf0d0",
+  "versionCode": 6,
+  "versionName": "1.0.5",
+  "apkUrl": "https://github.com/oamsh/Zenith-Movies/releases/download/v1.0.5/ZenithMovies.apk",
+  "sha256": "bf38e74918de58a5425cbb0cb73d75981e5c748e66f1f527e7128b78db6273b3",
   "mandatory": false,
-  "releaseNotes": "Zenith Movies v1.0.4 - Added HDHub4u and MoviesMod streaming providers for broader Hindi, Bollywood & regional title coverage (including titles like Chal Zindagi) while keeping all existing servers unchanged.",
+  "releaseNotes": "Zenith Movies v1.0.5 - Fixed 4K (2160p) streaming support for TV series and movies on HDHub4u, resolved random buffering and CDN quality-switching stalls across all HDHub4u sources by prioritizing fast byte-range servers over throttled mirrors, and improved MKV seeking & playback recovery.",
   "minimumSupportedVersion": 1
 }
