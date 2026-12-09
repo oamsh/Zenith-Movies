@@ -62,7 +62,8 @@ object HdHub4uProvider {
     data class HdHubQualityLink(
         val url: String,
         val label: String,
-        val qualityBadge: String
+        val qualityBadge: String,
+        val isEpisodePack: Boolean = false
     )
 
     suspend fun extractStreams(
@@ -85,32 +86,56 @@ object HdHub4uProvider {
         val collected = mutableListOf<StreamItem>()
         val seenUrls = mutableSetOf<String>()
 
-        for (hit in hits.take(2)) {
+        for ((hitIdx, hit) in hits.take(3).withIndex()) {
             val postHtml = fetchHtml(hit.url, referer = "$baseUrl/", withHdbCookie = true) ?: continue
-            val links = if (isTv && episode > 0) {
-                extractTvReleaseLinks(postHtml, hit.url, episode, season)
-            } else {
-                extractMovieReleaseLinks(postHtml, hit.url)
-            }
-
-            for (linkItem in links.take(5)) {
-                val resolved = resolveLinkToStreams(
-                    rawLink = linkItem.url,
-                    postTitle = hit.title,
-                    qualityBadge = linkItem.qualityBadge,
-                    postUrl = hit.url,
-                    isTv = isTv,
-                    episode = episode
-                )
-                for (stream in resolved) {
-                    if (seenUrls.add(stream.url)) {
-                        collected.add(stream)
-                        onStreamFound(stream)
+            if (isTv && episode > 0) {
+                val postLinks = extractTvReleaseLinks(postHtml, hit.url, episode, season)
+                val selectedLinks = selectDiversifiedQualityLinks(postLinks, maxTotal = 8)
+                for (linkItem in selectedLinks) {
+                    val resolved = resolveLinkToStreams(
+                        rawLink = linkItem.url,
+                        postTitle = hit.title,
+                        qualityBadge = linkItem.qualityBadge,
+                        postUrl = hit.url,
+                        isTv = linkItem.isEpisodePack,
+                        episode = episode,
+                        season = season
+                    )
+                    for (stream in resolved) {
+                        if (seenUrls.add(stream.url)) {
+                            collected.add(stream)
+                            onStreamFound(stream)
+                        }
                     }
+                    if (collected.size >= 14) break
                 }
-                if (collected.size >= 6) break
+            } else {
+                val links = extractMovieReleaseLinks(postHtml, hit.url)
+                val selectedLinks = selectDiversifiedQualityLinks(links, maxTotal = 8)
+                for (linkItem in selectedLinks) {
+                    val resolved = resolveLinkToStreams(
+                        rawLink = linkItem.url,
+                        postTitle = hit.title,
+                        qualityBadge = linkItem.qualityBadge,
+                        postUrl = hit.url,
+                        isTv = false,
+                        episode = 0,
+                        season = season
+                    )
+                    for (stream in resolved) {
+                        if (seenUrls.add(stream.url)) {
+                            collected.add(stream)
+                            onStreamFound(stream)
+                        }
+                    }
+                    if (collected.size >= 14) break
+                }
             }
-            if (collected.isNotEmpty()) break
+            val has4kCollected = collected.any { ProviderCloudSupport.qualityRank(it.qualityBadge) >= 4 }
+            val nextHitMightHave4k = hits.drop(hitIdx + 1).any {
+                it.title.contains("4k", ignoreCase = true) || it.title.contains("2160", ignoreCase = true)
+            }
+            if (collected.isNotEmpty() && (has4kCollected || !nextHitMightHave4k)) break
         }
 
         Log.i(TAG, "HDHub4u extracted ${collected.size} streams for '$title'")
@@ -225,6 +250,12 @@ object HdHub4uProvider {
             val lowerHref = href.lowercase()
             val text = a.text().trim()
             val lowerText = text.lowercase()
+            val postHost = runCatching { java.net.URI(postUrl).host.orEmpty().lowercase() }.getOrDefault("")
+            val hrefHost = runCatching { java.net.URI(href).host.orEmpty().lowercase() }.getOrDefault("")
+            val isSameHostArticleLink = postHost.isNotBlank() && hrefHost == postHost &&
+                !lowerHref.contains("?id=") &&
+                !lowerHref.contains("/file/") &&
+                !lowerHref.contains("/drive/")
             val looksLikeQualityOrLocker =
                 Regex("""\b(480p|720p|1080p|2160p|4k)\b""", RegexOption.IGNORE_CASE).containsMatchIn(lowerText) ||
                     lowerHref.contains("hubcloud") ||
@@ -233,19 +264,55 @@ object HdHub4uProvider {
                     lowerHref.contains("greenmotors") ||
                     lowerHref.contains("gadgetsweb") ||
                     lowerHref.contains("hblinks") ||
+                    lowerHref.contains("4khdhub") ||
                     lowerHref.contains("?id=")
 
             if (looksLikeQualityOrLocker &&
+                !isSameHostArticleLink &&
+                !lowerHref.contains("hubstream.art") &&
                 !lowerHref.contains("imdb.com") &&
                 !lowerHref.contains("t.me/") &&
+                !lowerHref.contains("whatsapp.com") &&
                 seen.add(href)
             ) {
-                val badge = ProviderCloudSupport.normalizeQualityBadge("$text $href")
+                var badge = ProviderCloudSupport.normalizeQualityBadge("$text $href")
+                if (badge == "HD" && lowerHref.contains("4khdhub")) badge = "4K"
                 results.add(HdHubQualityLink(url = href, label = text.ifBlank { badge }, qualityBadge = badge))
             }
         }
 
         return results.sortedByDescending { ProviderCloudSupport.qualityRank(it.qualityBadge) }
+    }
+
+    /**
+     * Picks up to [maxTotal] links spanning quality tiers (`4K` -> `1080p` -> `720p` -> `480p`)
+     * so multiple `1080p` mirrors never crowd out `4K` or `720p`/`480p` alternatives.
+     */
+    internal fun selectDiversifiedQualityLinks(
+        links: List<HdHubQualityLink>,
+        maxTotal: Int = 6
+    ): List<HdHubQualityLink> {
+        if (links.size <= maxTotal) return links
+        val ordered = links.sortedByDescending { ProviderCloudSupport.qualityRank(it.qualityBadge) }
+        val picked = mutableListOf<HdHubQualityLink>()
+        val perBadgeLimit = mapOf("4K" to 2, "1080p" to 2, "720p" to 1, "480p" to 1, "HD" to 1)
+        val counts = mutableMapOf<String, Int>()
+        for (item in ordered) {
+            val count = counts[item.qualityBadge] ?: 0
+            val limit = perBadgeLimit[item.qualityBadge] ?: 1
+            if (count < limit) {
+                picked.add(item)
+                counts[item.qualityBadge] = count + 1
+                if (picked.size >= maxTotal) return picked
+            }
+        }
+        for (item in ordered) {
+            if (item !in picked) {
+                picked.add(item)
+                if (picked.size >= maxTotal) break
+            }
+        }
+        return picked
     }
 
     internal fun extractTvReleaseLinks(
@@ -264,13 +331,14 @@ object HdHub4uProvider {
         var activeQuality = ""
 
         val epNumberRegex = Regex("""^(?:episodes?\s*[:.-]?\s*|ep\.?\s*|e)0*(\d+)\b""", RegexOption.IGNORE_CASE)
+        val epNumberAnywhereRegex = Regex("""\b(?:episodes?\s*[:.-]?\s*|ep\.?\s*[:.-]?\s*)0*(\d+)\b""", RegexOption.IGNORE_CASE)
         container.select("h2,h3,h4,h5,h6,p,strong,a[href]").forEach { el ->
             val tagName = el.tagName().lowercase()
             if (tagName != "a") {
                 val own = el.clone()
                 own.select("h1,h2,h3,h4,h5,h6,p,strong").remove()
                 val txt = own.text().replace(Regex("""\s+"""), " ").trim()
-                val num = epNumberRegex.find(txt)?.groupValues?.getOrNull(1)?.toIntOrNull()
+                val num = (epNumberRegex.find(txt) ?: epNumberAnywhereRegex.find(txt))?.groupValues?.getOrNull(1)?.toIntOrNull()
                 if (Regex("""episode.*(?:links|index)|single\s+episode""", RegexOption.IGNORE_CASE).containsMatchIn(txt) && num == null) {
                     sectionQuality = ProviderCloudSupport.normalizeQualityBadge(txt)
                     activeQuality = sectionQuality
@@ -288,17 +356,21 @@ object HdHub4uProvider {
                 }
             } else {
                 val anchorText = el.text().trim()
-                val numInAnchor = epNumberRegex.find(anchorText)?.groupValues?.getOrNull(1)?.toIntOrNull()
+                val numInAnchor = (epNumberRegex.find(anchorText) ?: epNumberAnywhereRegex.find(anchorText))
+                    ?.groupValues?.getOrNull(1)?.toIntOrNull()
                 val effectiveEp = numInAnchor ?: currentEpisode
                 if (effectiveEp == targetEpisode) {
                     val href = ProviderCloudSupport.resolveAbsoluteUrl(el.attr("href"), postUrl) ?: return@forEach
+                    val lowerHref = href.lowercase()
+                    if (lowerHref.contains("hubstream.art")) return@forEach
                     val isCandidate = numInAnchor != null ||
                         href.contains("hubdrive", true) ||
                         href.contains("hubcloud", true) ||
                         href.contains("greenmotors", true) ||
+                        href.contains("hdstream4u", true) ||
+                        href.contains("4khdhub", true) ||
                         href.contains("?id=") ||
-                        anchorText.contains("drive", true) ||
-                        anchorText.contains("watch", true)
+                        anchorText.contains("drive", true)
                     if (isCandidate && seen.add(href)) {
                         val badge = ProviderCloudSupport.normalizeQualityBadge(anchorText).let {
                             if (it != "HD") it else activeQuality.ifBlank { "HD" }
@@ -309,12 +381,34 @@ object HdHub4uProvider {
             }
         }
 
-        if (epSpecific.isNotEmpty()) {
-            return epSpecific.sortedByDescending { ProviderCloudSupport.qualityRank(it.qualityBadge) }
+        // Preserve 4K/2160p season packs & 4khdhub companion links even when 720p/1080p per-episode links exist
+        val highResPackAndCompanionLinks = extractMovieReleaseLinks(html, postUrl)
+            .filter { item ->
+                val is4khdhub = item.url.contains("4khdhub", ignoreCase = true)
+                val is4kTier = ProviderCloudSupport.qualityRank(item.qualityBadge) >= 4
+                (is4khdhub || is4kTier) && seen.add(item.url)
+            }
+            .map { item ->
+                val is4khdhub = item.url.contains("4khdhub", ignoreCase = true)
+                item.copy(
+                    qualityBadge = if (is4khdhub && item.qualityBadge == "HD") "4K" else item.qualityBadge,
+                    isEpisodePack = !is4khdhub
+                )
+            }
+
+        if (epSpecific.isNotEmpty() || highResPackAndCompanionLinks.isNotEmpty()) {
+            val merged = (highResPackAndCompanionLinks + epSpecific)
+                .distinctBy { it.url }
+                .sortedByDescending { ProviderCloudSupport.qualityRank(it.qualityBadge) }
+            return if (highResPackAndCompanionLinks.isNotEmpty() && epSpecific.isNotEmpty()) {
+                selectDiversifiedQualityLinks(merged, maxTotal = 8)
+            } else {
+                merged
+            }
         }
 
         // Fall back to season-pack links (extractFromHubcloud unpacks Episode N inside HubCloud packs)
-        return extractMovieReleaseLinks(html, postUrl)
+        return extractMovieReleaseLinks(html, postUrl).map { it.copy(isEpisodePack = true) }
     }
 
     /**
@@ -352,22 +446,38 @@ object HdHub4uProvider {
         qualityBadge: String,
         postUrl: String,
         isTv: Boolean,
-        episode: Int
+        episode: Int,
+        season: Int = 1
     ): List<StreamItem> {
         var currentUrl = rawLink.trim()
         val streams = mutableListOf<StreamItem>()
+
+        if (currentUrl.contains("hubstream.art", true)) {
+            return emptyList()
+        }
+
+        if (currentUrl.contains("hdstream4u.com", true)) {
+            return extractHdStream4uHls(currentUrl, postTitle, qualityBadge, postUrl)
+        }
+
+        if (currentUrl.contains("4khdhub", true)) {
+            return resolve4kHdHubStreams(currentUrl, postTitle, qualityBadge, postUrl, isTv, season, episode)
+        }
+
+        val lockerTargets = mutableListOf<HdHubQualityLink>()
 
         if (!currentUrl.contains("hubcloud", true) &&
             !currentUrl.contains("/drive/", true) &&
             !currentUrl.contains("gdflix", true) &&
             !currentUrl.contains("gofile.io", true)
         ) {
-            var html = fetchHtml(currentUrl, referer = postUrl, withHdbCookie = true).orEmpty()
+            val useHdbCookie = !currentUrl.contains("hubdrive", true) && !currentUrl.contains("hblinks", true)
+            var html = fetchHtml(currentUrl, referer = postUrl, withHdbCookie = useHdbCookie).orEmpty()
             val reurl = Regex("""var\s+reurl\s*=\s*["']([^"']+)["']""", RegexOption.IGNORE_CASE)
                 .find(html)?.groupValues?.getOrNull(1)
             if (!reurl.isNullOrBlank()) {
                 val absReurl = ProviderCloudSupport.resolveAbsoluteUrl(reurl, currentUrl) ?: reurl
-                html = fetchHtml(absReurl, referer = currentUrl, withHdbCookie = true) ?: html
+                html = fetchHtml(absReurl, referer = currentUrl, withHdbCookie = useHdbCookie) ?: html
                 currentUrl = absReurl
             }
 
@@ -385,7 +495,7 @@ object HdHub4uProvider {
 
             if (html.isNotBlank()) {
                 val doc = Jsoup.parse(html)
-                val directR2 = doc.selectFirst("a[href*='r2.dev']")?.attr("href")?.trim()
+                val directR2 = doc.selectFirst("a[href*='r2.dev'], a[href*='r2.cloudflarestorage.com']")?.attr("href")?.trim()
                 if (!directR2.isNullOrBlank() && directR2.startsWith("http")) {
                     streams.add(
                         ProviderCloudSupport.buildDirectStream(
@@ -399,53 +509,345 @@ object HdHub4uProvider {
                     )
                 }
 
-                val lockerHref = doc.select("a[href*='hubcloud'][href*='/drive/'], a[href*='hubcloud'], a[href*='hubdrive']")
-                    .firstOrNull()?.attr("href")?.trim()
-                if (!lockerHref.isNullOrBlank()) {
-                    ProviderCloudSupport.resolveAbsoluteUrl(lockerHref, currentUrl)?.let {
-                        currentUrl = it
+                lockerTargets.addAll(
+                    extractOrderedLockerTargets(
+                        doc = doc,
+                        pageUrl = currentUrl,
+                        fallbackBadge = qualityBadge
+                    )
+                )
+            }
+        }
+
+        val orderedCandidates = if (lockerTargets.isNotEmpty()) {
+            lockerTargets
+        } else {
+            listOf(HdHubQualityLink(url = currentUrl, label = qualityBadge, qualityBadge = qualityBadge))
+        }
+
+        // If an hblinks pack explicitly labels individual episodes (Episode 1..N), narrow to targetEpisode before slicing
+        val episodeFiltered = if (episode > 0) {
+            val epRegex = Regex("""\b(?:episodes?\s*[:.-]?\s*|ep\.?\s*)0*(\d+)\b""", RegexOption.IGNORE_CASE)
+            val labeled = orderedCandidates.filter { epRegex.containsMatchIn(it.label) }
+            if (labeled.isNotEmpty()) {
+                orderedCandidates.filter { epRegex.find(it.label)?.groupValues?.getOrNull(1)?.toIntOrNull() == episode }
+            } else {
+                orderedCandidates
+            }
+        } else {
+            orderedCandidates
+        }
+
+        val candidates = selectDiversifiedQualityLinks(episodeFiltered, maxTotal = 6)
+
+        // Unwrap HubDrive/Search-Recover intermediate pages -> HubCloud, then resolve diversified targets
+        for (target in candidates) {
+            var lockerUrl = target.url
+            val effectiveBadge = target.qualityBadge.takeIf { it != "HD" } ?: qualityBadge
+
+            if (lockerUrl.contains("search-recover.php", true)) {
+                resolveHubCloudSearchRecover(lockerUrl, episode)?.let { lockerUrl = it }
+            }
+
+            if (lockerUrl.contains("hubdrive", true)) {
+                val hdHtml = fetchHtml(lockerUrl, referer = postUrl, withHdbCookie = false).orEmpty()
+                val hdDoc = Jsoup.parse(hdHtml)
+                val unwrapped = hdDoc.selectFirst(".btn.btn-primary.btn-user.btn-success1[href]")?.attr("href")?.trim()
+                    ?: hdDoc.selectFirst("a[href*='hubcloud'][href*='/drive/'], a[href*='hubcloud'][href*='/file/']")?.attr("href")?.trim()
+                    ?: hdDoc.selectFirst("a[href*='hubcloud']:not([href*='/tg/'])")?.attr("href")?.trim()
+                    ?: Regex("""<META\s+HTTP-EQUIV=["']refresh["']\s+content=["']0;\s*url=([^"']+)["']""", RegexOption.IGNORE_CASE)
+                        .find(hdHtml)?.groupValues?.getOrNull(1)
+                if (!unwrapped.isNullOrBlank()) {
+                    ProviderCloudSupport.resolveAbsoluteUrl(unwrapped, lockerUrl)?.let { lockerUrl = it }
+                }
+            }
+
+            if ((lockerUrl.contains("hubcloud", true) && !lockerUrl.contains("/tg/", true)) ||
+                lockerUrl.contains("/drive/", true) ||
+                lockerUrl.contains("gdflix", true) ||
+                lockerUrl.contains("gofile.io", true)
+            ) {
+                val candidate = VegaMoviesProvider.VegaReleaseCandidate(
+                    fullTitle = "$postTitle $effectiveBadge",
+                    downloadUrl = lockerUrl,
+                    qualityBadge = effectiveBadge,
+                    audioInfo = ProviderCloudSupport.inferAudioSummary(postTitle),
+                    sizeFormatted = ""
+                )
+                streams.addAll(
+                    ProviderCloudSupport.resolveCandidateCloudStreams(
+                        candidate = candidate,
+                        isTv = isTv,
+                        episode = episode,
+                        providerId = PROVIDER_ID,
+                        providerName = PROVIDER_NAME,
+                        client = activeClient()
+                    )
+                )
+            }
+        }
+
+        return streams.distinctBy { it.url }
+            .sortedByDescending { ProviderCloudSupport.streamReliabilityScore(it) }
+    }
+
+    internal suspend fun resolve4kHdHubStreams(
+        fourKUrl: String,
+        postTitle: String,
+        qualityBadge: String,
+        postUrl: String,
+        isTv: Boolean,
+        season: Int,
+        episode: Int
+    ): List<StreamItem> {
+        val html = fetchHtml(fourKUrl, referer = postUrl, withHdbCookie = false) ?: return emptyList()
+        if (ProviderCloudSupport.isCloudflareChallenge(html)) return emptyList()
+        val doc = Jsoup.parse(html)
+        val candidateUrls = mutableListOf<HdHubQualityLink>()
+        val seen = mutableSetOf<String>()
+        val targetEpRegex = if (episode > 0) {
+            Regex("""\b(?:S0?${season.coerceAtLeast(1)}E0?${episode}|Episode[- ]?0?${episode}|Ep[- ]?0?${episode})\b""", RegexOption.IGNORE_CASE)
+        } else {
+            null
+        }
+        val anySeasonRegex = Regex("""\bS0?(\d+)\b""", RegexOption.IGNORE_CASE)
+
+        doc.select(".episode-download-item").forEach { item ->
+            val fileTitle = item.selectFirst(".episode-file-title")?.text().orEmpty().trim()
+            val fileInfo = item.selectFirst(".episode-file-info")?.text().orEmpty().trim()
+            val sectionHeader = item.parent()?.previousElementSibling()?.text()
+                ?: item.closest("section, .season-block, .accordion-item")?.selectFirst(".episode-title, h3, h4")?.text().orEmpty()
+            val context = "$sectionHeader $fileTitle $fileInfo"
+
+            if (isTv && season > 0) {
+                val explicitSeason = anySeasonRegex.find(context)?.groupValues?.getOrNull(1)?.toIntOrNull()
+                if (explicitSeason != null && explicitSeason != season) return@forEach
+            }
+            if (isTv && episode > 0 && targetEpRegex != null) {
+                val matchesTargetEp = targetEpRegex.containsMatchIn(fileTitle) || targetEpRegex.containsMatchIn(fileInfo)
+                if (!matchesTargetEp) return@forEach
+            }
+
+            val badge = ProviderCloudSupport.normalizeQualityBadge(context).let {
+                if (it != "HD") it else qualityBadge
+            }
+            val links = item.select(".episode-links a[href], a[href]")
+                .sortedBy { a ->
+                    val txt = a.text().lowercase()
+                    when {
+                        txt.contains("hubcloud") -> 0
+                        txt.contains("hubdrive") -> 1
+                        else -> 2
                     }
+                }
+            for (a in links) {
+                val href = ProviderCloudSupport.resolveAbsoluteUrl(a.attr("href"), fourKUrl) ?: continue
+                if (href.contains("4khdhub", true) && !href.contains("?id=")) continue
+                if (seen.add(href)) {
+                    candidateUrls.add(HdHubQualityLink(url = href, label = fileTitle.ifBlank { a.text() }, qualityBadge = badge))
                 }
             }
         }
 
-        // Unwrap HubDrive intermediate page -> HubCloud link
-        if (currentUrl.contains("hubdrive", true)) {
-            val hdHtml = fetchHtml(currentUrl, referer = postUrl, withHdbCookie = false).orEmpty()
-            val doc = Jsoup.parse(hdHtml)
-            val unwrapped = doc.selectFirst(".btn.btn-primary.btn-user.btn-success1")?.attr("href")?.trim()
-                ?: doc.selectFirst("a[href*='hubcloud']")?.attr("href")?.trim()
-                ?: Regex("""<META\s+HTTP-EQUIV=["']refresh["']\s+content=["']0;\s*url=([^"']+)["']""", RegexOption.IGNORE_CASE)
-                    .find(hdHtml)?.groupValues?.getOrNull(1)
-            if (!unwrapped.isNullOrBlank()) {
-                ProviderCloudSupport.resolveAbsoluteUrl(unwrapped, currentUrl)?.let { currentUrl = it }
+        val resolved = mutableListOf<StreamItem>()
+        val selected = selectDiversifiedQualityLinks(candidateUrls, maxTotal = 4)
+        for (item in selected) {
+            resolved.addAll(
+                resolveLinkToStreams(
+                    rawLink = item.url,
+                    postTitle = "$postTitle ${item.label}".trim(),
+                    qualityBadge = item.qualityBadge,
+                    postUrl = fourKUrl,
+                    isTv = false,
+                    episode = episode,
+                    season = season
+                )
+            )
+            if (resolved.size >= 6) break
+        }
+        return resolved.distinctBy { it.url }
+            .sortedByDescending { ProviderCloudSupport.streamReliabilityScore(it) }
+    }
+
+    internal fun resolveHubCloudSearchRecover(searchUrl: String, targetEpisode: Int): String? {
+        return try {
+            val uri = java.net.URI(searchUrl)
+            val baseOrigin = "${uri.scheme ?: "https"}://${uri.host}${uri.path}"
+            val params = uri.rawQuery.orEmpty().split("&").mapNotNull { part ->
+                val eq = part.indexOf('=')
+                if (eq <= 0) null
+                else part.substring(0, eq) to java.net.URLDecoder.decode(part.substring(eq + 1), "UTF-8")
+            }.toMap()
+            val fromAc = params["from_ac"].orEmpty()
+            val rawQ = params["q"].orEmpty()
+            val decodedQ = runCatching {
+                val padded = rawQ + "=".repeat((4 - rawQ.length % 4) % 4)
+                val txt = String(Base64.getDecoder().decode(padded), StandardCharsets.UTF_8).trim()
+                if (txt.isNotBlank() && txt.all { it.code in 32..126 }) txt else rawQ
+            }.getOrDefault(rawQ)
+            if (decodedQ.isBlank()) return null
+
+            val apiUrl = "$baseOrigin?api=search&from_ac=${URLEncoder.encode(fromAc, "UTF-8")}&q=${URLEncoder.encode(decodedQ, "UTF-8")}&page=1"
+            val json = fetchHtml(apiUrl, referer = searchUrl, withHdbCookie = false, acceptJson = true) ?: return null
+            val root = JsonParser.parseString(json).asJsonObject
+            val hits = root.getAsJsonArray("hits") ?: return null
+            val epRegex = if (targetEpisode > 0) {
+                Regex("""\b(?:S\d+E0?${targetEpisode}|Episode\s*0?${targetEpisode}|Ep\s*0?${targetEpisode})\b""", RegexOption.IGNORE_CASE)
+            } else null
+
+            for (elem in hits) {
+                val obj = elem.takeIf { it.isJsonObject }?.asJsonObject ?: continue
+                val fileName = obj.get("file_name")?.takeIf { it.isJsonPrimitive }?.asString.orEmpty()
+                if (ProviderCloudSupport.isNonPlayableArchiveOrWrapperUrl(fileName)) continue
+                val hitUrl = obj.get("url")?.takeIf { it.isJsonPrimitive }?.asString.orEmpty().trim()
+                if (hitUrl.isBlank()) continue
+                if (epRegex == null || epRegex.containsMatchIn(fileName)) {
+                    return hitUrl
+                }
+            }
+            hits.firstOrNull()?.asJsonObject?.get("url")?.asString?.takeIf { it.startsWith("http") }
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    /**
+     * Extracts ordered cloud locker URLs from an `hblinks.lol` / `hubdrive` page,
+     * strictly prioritizing `hubcloud` drive links over `hubdrive/file/` links
+     * and ignoring bare domain homepage header links.
+     */
+    internal fun extractOrderedLockerTargets(
+        doc: org.jsoup.nodes.Document,
+        pageUrl: String,
+        fallbackBadge: String
+    ): List<HdHubQualityLink> {
+        val rawOrdered = mutableListOf<HdHubQualityLink>()
+        val seen = mutableSetOf<String>()
+
+        fun inferAnchorBadge(el: org.jsoup.nodes.Element, href: String): String {
+            val ownBadge = ProviderCloudSupport.normalizeQualityBadge("${el.text()} $href")
+            if (ownBadge != "HD") return ownBadge
+            val parentBadge = ProviderCloudSupport.normalizeQualityBadge(el.parent()?.text().orEmpty())
+            if (parentBadge != "HD") return parentBadge
+            val prevContext = listOfNotNull(
+                el.previousElementSibling()?.text(),
+                el.parent()?.previousElementSibling()?.text()
+            ).joinToString(" ")
+            val prevBadge = ProviderCloudSupport.normalizeQualityBadge(prevContext)
+            return if (prevBadge != "HD") prevBadge else fallbackBadge
+        }
+
+        fun buildAnchorLabel(el: org.jsoup.nodes.Element): String {
+            val direct = el.text().trim()
+            if (Regex("""\b(?:episodes?|ep\.?)\s*0*\d+""", RegexOption.IGNORE_CASE).containsMatchIn(direct)) {
+                return direct
+            }
+            val parentText = el.parent()?.text().orEmpty().trim()
+            return if (Regex("""\b(?:episodes?|ep\.?)\s*0*\d+""", RegexOption.IGNORE_CASE).containsMatchIn(parentText)) {
+                parentText
+            } else {
+                direct
             }
         }
 
-        if (currentUrl.contains("hubcloud", true) ||
-            currentUrl.contains("/drive/", true) ||
-            currentUrl.contains("gdflix", true) ||
-            currentUrl.contains("gofile.io", true)
-        ) {
-            val candidate = VegaMoviesProvider.VegaReleaseCandidate(
-                fullTitle = postTitle,
-                downloadUrl = currentUrl,
-                qualityBadge = qualityBadge,
-                audioInfo = ProviderCloudSupport.inferAudioSummary(postTitle),
-                sizeFormatted = ""
-            )
-            streams.addAll(
-                ProviderCloudSupport.resolveCandidateCloudStreams(
-                    candidate = candidate,
-                    isTv = isTv,
-                    episode = episode,
-                    providerId = PROVIDER_ID,
-                    providerName = PROVIDER_NAME
-                )
-            )
+        fun collectBySelector(selector: String, requirePathMatch: ((String) -> Boolean)? = null) {
+            doc.select(selector).forEach { a ->
+                val abs = ProviderCloudSupport.resolveAbsoluteUrl(a.attr("href"), pageUrl) ?: return@forEach
+                val lower = abs.lowercase()
+                if (lower.contains("/tg/") || lower.contains("/drive/admin") || lower.contains("hubdrive.live/login")) {
+                    return@forEach
+                }
+                if (requirePathMatch != null && !requirePathMatch(lower)) return@forEach
+                if (seen.add(abs)) {
+                    val badge = inferAnchorBadge(a, abs)
+                    rawOrdered.add(HdHubQualityLink(url = abs, label = buildAnchorLabel(a), qualityBadge = badge))
+                }
+            }
         }
 
-        return streams.distinctBy { it.url }
+        // Priority 1: HubCloud drive/file links (explicit .btn-success1 or drive/file path)
+        collectBySelector("a.btn-success1[href*='hubcloud'], a[href*='hubcloud'][href*='/drive/'], a[href*='hubcloud'][href*='/file/']")
+        // Priority 2: Other HubCloud locker anchors (with non-root path)
+        collectBySelector("a[href*='hubcloud'][href]") { lower ->
+            runCatching { java.net.URI(lower).path.orEmpty().trim('/').isNotEmpty() }.getOrDefault(false)
+        }
+        // Priority 3: HubDrive /file/, GDFlix, and Gofile links that cover uncovered quality tiers (e.g. 4K) or episodes
+        val coveredQualities = rawOrdered.mapTo(mutableSetOf()) { it.qualityBadge }
+        val hasAnyOrdered = rawOrdered.isNotEmpty()
+        val fallbackTargets = mutableListOf<HdHubQualityLink>()
+        doc.select("a[href*='hubdrive'][href*='/file/'], a[href*='gdflix'][href*='/file/'], a[href*='gofile.io/d/']").forEach { a ->
+            val abs = ProviderCloudSupport.resolveAbsoluteUrl(a.attr("href"), pageUrl) ?: return@forEach
+            val lower = abs.lowercase()
+            if (lower.contains("/tg/") || lower.contains("/drive/admin") || lower.contains("hubdrive.live/login")) {
+                return@forEach
+            }
+            if (seen.add(abs)) {
+                val badge = inferAnchorBadge(a, abs)
+                val label = buildAnchorLabel(a)
+                val isEpisodeSpecific = Regex("""\b(?:episodes?\s*[:.-]?\s*|ep\.?\s*)0*\d+\b""", RegexOption.IGNORE_CASE)
+                    .containsMatchIn(label)
+                if (!hasAnyOrdered || badge !in coveredQualities || isEpisodeSpecific) {
+                    fallbackTargets.add(HdHubQualityLink(url = abs, label = label, qualityBadge = badge))
+                }
+            }
+        }
+        rawOrdered.addAll(fallbackTargets)
+
+        return rawOrdered.sortedWith(
+            compareByDescending<HdHubQualityLink> { ProviderCloudSupport.qualityRank(it.qualityBadge) }
+                .thenBy { if (it.url.contains("hubcloud", ignoreCase = true)) 0 else 1 }
+        )
+    }
+
+    internal fun extractHdStream4uHls(
+        playerUrl: String,
+        postTitle: String,
+        qualityBadge: String,
+        referer: String
+    ): List<StreamItem> {
+        val html = fetchHtml(playerUrl, referer = referer, withHdbCookie = false) ?: return emptyList()
+        val unpacked = unpackDeanEdwards(html) ?: html
+        val hlsUrl = Regex("""["'](https?://[^"']+\.m3u8[^"']*)["']""", RegexOption.IGNORE_CASE)
+            .find(unpacked)?.groupValues?.getOrNull(1)
+            ?.replace("\\/", "/")
+            ?: return emptyList()
+        return listOf(
+            ProviderCloudSupport.buildDirectStream(
+                url = hlsUrl,
+                serverName = "HDStream4u HLS",
+                title = postTitle,
+                qualityBadge = qualityBadge,
+                providerId = PROVIDER_ID,
+                providerName = PROVIDER_NAME,
+                headers = mapOf(
+                    "Referer" to (ProviderCloudSupport.resolveAbsoluteUrl("/", playerUrl) ?: playerUrl),
+                    "User-Agent" to ProviderCloudSupport.DESKTOP_USER_AGENT
+                ),
+                mimeTypeOverride = androidx.media3.common.MimeTypes.APPLICATION_M3U8
+            )
+        )
+    }
+
+    private fun unpackDeanEdwards(html: String): String? {
+        val match = Regex(
+            """eval\(function\(p,a,c,k,e,d\)\{.*?\}\('(.*?)',(\d+),(\d+),'(.*?)'\.split\('\|'\)""",
+            RegexOption.DOT_MATCHES_ALL
+        ).find(html) ?: return null
+        val payload = match.groupValues[1]
+        val radix = match.groupValues[2].toIntOrNull() ?: return null
+        val count = match.groupValues[3].toIntOrNull() ?: return null
+        val symtab = match.groupValues[4].split('|')
+        if (radix < 2 || count <= 0 || symtab.isEmpty()) return null
+
+        return Regex("""\b[0-9a-zA-Z]+\b""").replace(payload) { m ->
+            val word = m.value
+            val idx = runCatching { Integer.parseInt(word, radix) }.getOrNull()
+            if (idx != null && idx in symtab.indices && symtab[idx].isNotEmpty()) {
+                symtab[idx]
+            } else {
+                word
+            }
+        }
     }
 
     private fun fetchHtml(

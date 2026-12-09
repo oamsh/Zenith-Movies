@@ -31,8 +31,8 @@ object StreamFastArbiter {
 
     private val probeClient: OkHttpClient by lazy {
         NetworkClient.defaultOkHttpClient.newBuilder()
-            .connectTimeout(2500, TimeUnit.MILLISECONDS)
-            .readTimeout(2500, TimeUnit.MILLISECONDS)
+            .connectTimeout(3000, TimeUnit.MILLISECONDS)
+            .readTimeout(4000, TimeUnit.MILLISECONDS)
             .followRedirects(true)
             .followSslRedirects(true)
             .build()
@@ -43,7 +43,9 @@ object StreamFastArbiter {
         val isHealthy: Boolean,
         val latencyMs: Long,
         val contentType: String? = null,
-        val failureReason: String? = null
+        val failureReason: String? = null,
+        val throughputBps: Long = 0L,
+        val supportsByteRange: Boolean = true
     )
 
     // Cache probe results for 3 minutes (URL -> ProbeResult + timestamp)
@@ -70,7 +72,7 @@ object StreamFastArbiter {
                 .header("User-Agent", stream.headers["User-Agent"] ?: UserAgent.MODERN_MOBILE_CHROME)
                 .apply {
                     if (stream.mediaType == StreamMediaType.PROGRESSIVE) {
-                        header("Range", "bytes=0-2048")
+                        header("Range", "bytes=0-65535")
                     }
                     stream.cookie?.takeIf { it.isNotBlank() }?.let { header("Cookie", it) }
                 }
@@ -94,22 +96,45 @@ object StreamFastArbiter {
             }
 
             client.newCall(reqBuilder.build()).execute().use { response ->
-                val elapsed = System.currentTimeMillis() - startTime
+                val headerElapsed = (System.currentTimeMillis() - startTime).coerceAtLeast(1L)
                 val code = response.code
                 val contentType = response.header("Content-Type")?.lowercase().orEmpty()
 
                 if (code !in 200..299 && code != 302 && code != 301) {
-                    val res = ProbeResult(stream, false, elapsed, contentType, "HTTP $code")
+                    val res = ProbeResult(stream, false, headerElapsed, contentType, "HTTP $code")
                     healthCache[stream.url] = res to now
                     return@withContext res
                 }
 
                 // Check if server returned HTML error/captcha instead of media
                 if (contentType.contains("text/html") && !stream.url.contains(".m3u8", ignoreCase = true)) {
-                    val res = ProbeResult(stream, false, elapsed, contentType, "HTML error/block page")
+                    val res = ProbeResult(stream, false, headerElapsed, contentType, "HTML error/block page")
                     healthCache[stream.url] = res to now
                     return@withContext res
                 }
+
+                val supportsRange = if (stream.mediaType == StreamMediaType.PROGRESSIVE) {
+                    code == 206 || response.header("Accept-Ranges").orEmpty().contains("bytes", ignoreCase = true)
+                } else {
+                    true
+                }
+
+                // Sample up to 64 KB to distinguish fast CDNs (~2 MB/s) from throttled edges (< 400 KB/s)
+                var sampledBytes = 0L
+                val sampleStart = System.currentTimeMillis()
+                runCatching {
+                    response.body?.byteStream()?.use { input ->
+                        val buf = ByteArray(8192)
+                        while (sampledBytes < 65_536L) {
+                            val read = input.read(buf)
+                            if (read <= 0) break
+                            sampledBytes += read
+                        }
+                    }
+                }
+                val totalElapsed = (System.currentTimeMillis() - startTime).coerceAtLeast(1L)
+                val transferElapsed = (System.currentTimeMillis() - sampleStart).coerceAtLeast(1L)
+                val throughputBps = if (sampledBytes > 0L) (sampledBytes * 1000L) / transferElapsed else 0L
 
                 // Auto-detect HLS stream misclassified as Progressive
                 var updatedStream = stream
@@ -126,7 +151,14 @@ object StreamFastArbiter {
                     )
                 }
 
-                val res = ProbeResult(updatedStream, true, elapsed, contentType)
+                val res = ProbeResult(
+                    stream = updatedStream,
+                    isHealthy = true,
+                    latencyMs = totalElapsed,
+                    contentType = contentType,
+                    throughputBps = throughputBps,
+                    supportsByteRange = supportsRange
+                )
                 healthCache[stream.url] = res to now
                 return@withContext res
             }
@@ -197,12 +229,22 @@ object StreamFastArbiter {
                     if (r.stream.serverName.equals("CF Storage", ignoreCase = true) || r.stream.serverName.contains("CF Storage", ignoreCase = true)) score += 500
                     if (r.stream.serverName.equals("CF Worker", ignoreCase = true) || r.stream.serverName.contains("CF Worker", ignoreCase = true)) score += 450
                     if (r.stream.serverName.equals("Gofile", ignoreCase = true)) score += 420
-                    if (r.stream.serverName.equals("filepress", ignoreCase = true) || r.stream.serverName.contains("filepress", ignoreCase = true)) score += 400
-                    if (r.stream.serverName.equals("Pixeldrain", ignoreCase = true) || r.stream.serverName.equals("Buzzheavier", ignoreCase = true)) score += 380
+                    if (r.stream.serverName.equals("Pixeldrain", ignoreCase = true) || r.stream.serverName.equals("Buzzheavier", ignoreCase = true)) score += 410
+                    if (r.stream.serverName.equals("CF Mirror", ignoreCase = true)) score += 320
+                    if (r.stream.serverName.equals("filepress", ignoreCase = true) || r.stream.serverName.contains("filepress", ignoreCase = true)) score += 380
                     if (r.stream.serverName.equals("Transfer.it", ignoreCase = true)) score += 350
                     if (r.stream.serverName.equals("ResumeCloud", ignoreCase = true) || r.stream.serverName.equals("ResumeBot", ignoreCase = true) || r.stream.serverName.equals("HubCdn", ignoreCase = true)) score += 320
                     if (r.stream.serverName.contains("FastDL", ignoreCase = true) || r.stream.serverName.equals("Instant Download", ignoreCase = true)) score += 300
-                    if (r.stream.serverName.contains("GDrive", ignoreCase = true) || r.stream.url.contains("googleusercontent.com", ignoreCase = true)) score += 200
+                    if (r.stream.serverName.contains("GDrive", ignoreCase = true) || r.stream.url.contains("googleusercontent.com", ignoreCase = true)) score -= 200
+
+                    if (r.supportsByteRange) {
+                        score += 250
+                    } else {
+                        score -= 400
+                    }
+                    if (r.throughputBps > 0L) {
+                        score += (r.throughputBps / 50_000L).toInt().coerceIn(0, 350)
+                    }
 
                     // Penalize Dolby Vision / HEVC 10-bit which cause decoder failure on devices without DV Profile 8
                     if (r.stream.title.contains("Dolby Vision", ignoreCase = true) || r.stream.title.contains(" DV ", ignoreCase = true)) {
@@ -219,7 +261,7 @@ object StreamFastArbiter {
                         else -> score += 40
                     }
                     score
-                }.thenBy { it.latencyMs }
+                }.thenByDescending { it.throughputBps }.thenBy { it.latencyMs }
             ).first().stream
 
             Log.i(TAG, "Selected fastest healthy stream [${best.serverName}]: ${best.url}")

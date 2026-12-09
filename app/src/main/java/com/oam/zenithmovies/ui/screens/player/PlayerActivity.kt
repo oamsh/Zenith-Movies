@@ -693,7 +693,9 @@ class PlayerActivity : ComponentActivity() {
                         val preferredUrl = com.oam.zenithmovies.streaming.player.StreamErrorRecoveryPolicy
                             .selectNextFailoverCandidateUrl(
                                 availableUrls = availableStreams.map { it.url to it.serverName },
-                                failedUrls = failedStreamUrls
+                                failedUrls = failedStreamUrls,
+                                urlQualities = availableStreams.associate { it.url to it.qualityBadge },
+                                preferredQualityBadge = failedStream.qualityBadge
                             )
                         val nextCandidate = availableStreams.firstOrNull { it.url == preferredUrl }
                         val maxFailoverCount = if (playerEngine.hasStartedPlayback) 2 else 4

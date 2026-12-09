@@ -194,16 +194,30 @@ fun MovieDetailsScreen(
                                     if (selectedReleaseIndex !in sorted.indices) {
                                         val defaultIdx = if (prefersHindi) {
                                             sorted.indexOfFirst {
-                                                it.audioInfo.contains("Hindi", ignoreCase = true) && it.qualityBadge == "1080p"
+                                                it.audioInfo.contains("Hindi", ignoreCase = true) &&
+                                                    (it.qualityBadge.equals("4K", ignoreCase = true) ||
+                                                        it.qualityBadge.contains("2160", ignoreCase = true) ||
+                                                        it.qualityBadge == "1080p")
                                             }.takeIf { it >= 0 }
                                                 ?: sorted.indexOfFirst { it.audioInfo.contains("Hindi", ignoreCase = true) }.takeIf { it >= 0 }
-                                                ?: sorted.indexOfFirst { it.qualityBadge == "1080p" }.takeIf { it >= 0 }
+                                                ?: sorted.indexOfFirst {
+                                                    it.qualityBadge.equals("4K", ignoreCase = true) ||
+                                                        it.qualityBadge.contains("2160", ignoreCase = true) ||
+                                                        it.qualityBadge == "1080p"
+                                                }.takeIf { it >= 0 }
                                                 ?: 0
                                         } else {
                                             sorted.indexOfFirst {
-                                                (it.audioInfo.contains("English", ignoreCase = true) || it.audioInfo.contains("Multi", ignoreCase = true)) && it.qualityBadge == "1080p"
+                                                (it.audioInfo.contains("English", ignoreCase = true) || it.audioInfo.contains("Multi", ignoreCase = true)) &&
+                                                    (it.qualityBadge.equals("4K", ignoreCase = true) ||
+                                                        it.qualityBadge.contains("2160", ignoreCase = true) ||
+                                                        it.qualityBadge == "1080p")
                                             }.takeIf { it >= 0 }
-                                                ?: sorted.indexOfFirst { it.qualityBadge == "1080p" }.takeIf { it >= 0 }
+                                                ?: sorted.indexOfFirst {
+                                                    it.qualityBadge.equals("4K", ignoreCase = true) ||
+                                                        it.qualityBadge.contains("2160", ignoreCase = true) ||
+                                                        it.qualityBadge == "1080p"
+                                                }.takeIf { it >= 0 }
                                                 ?: 0
                                         }
                                         selectedReleaseIndex = defaultIdx

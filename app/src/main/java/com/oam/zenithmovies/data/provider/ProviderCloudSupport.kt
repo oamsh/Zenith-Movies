@@ -179,7 +179,8 @@ internal object ProviderCloudSupport {
         isTv: Boolean,
         episode: Int,
         providerId: String,
-        providerName: String
+        providerName: String,
+        client: OkHttpClient = sharedProviderClient
     ): List<StreamItem> {
         val override = cloudResolverOverrideForTest
         val raw = if (override != null) {
@@ -187,11 +188,167 @@ internal object ProviderCloudSupport {
         } else {
             VegaMoviesProvider.resolveReleaseToStreams(candidate, isTv, episode)
         }
-        return raw.map { item ->
-            item.copy(
-                providerId = providerId,
-                providerName = providerName
-            )
+        return sanitizeCloudStreams(
+            raw = raw,
+            providerId = providerId,
+            providerName = providerName,
+            verifyPixeldrain = (override == null),
+            client = client
+        )
+    }
+
+    /**
+     * Unwraps `hbplay.pages.dev/?u=<base64>` player wrappers into direct media URLs,
+     * promotes T3/FSLv2 `r2.cloudflarestorage.com` streams to `CF Storage` (separating
+     * the rate-limited `FSL` mirror bucket into `CF Mirror`), drops HTML/archive wrapper
+     * links, and filters dead `pixeldrain` 404 placeholders.
+     */
+    internal fun sanitizeCloudStreams(
+        raw: List<StreamItem>,
+        providerId: String,
+        providerName: String,
+        verifyPixeldrain: Boolean = false,
+        client: OkHttpClient = sharedProviderClient
+    ): List<StreamItem> {
+        val cleaned = mutableListOf<StreamItem>()
+        val seenUrls = mutableSetOf<String>()
+
+        for (item in raw) {
+            var currentUrl = item.url.trim()
+            var currentServer = item.serverName
+
+            if (currentUrl.contains("hbplay.pages.dev", ignoreCase = true)) {
+                val unwrapped = decodeBase64QueryParam(currentUrl, "u") ?: continue
+                currentUrl = unwrapped
+                currentServer = classifyR2OrWorkerServer(currentUrl, defaultWorkerName = "CF Worker")
+            }
+
+            if (isNonPlayableArchiveOrWrapperUrl(currentUrl)) {
+                continue
+            }
+
+            if (currentServer.equals("GDrive (download only)", ignoreCase = true)) {
+                if (isCloudflareR2Url(currentUrl)) {
+                    currentServer = classifyR2OrWorkerServer(currentUrl, defaultWorkerName = "CF Storage")
+                } else if (!currentUrl.contains("googleusercontent.com", true)) {
+                    continue
+                }
+            } else if (isCloudflareR2Url(currentUrl) && isThrottledFslR2Url(currentUrl)) {
+                currentServer = "CF Mirror"
+            }
+
+            if (verifyPixeldrain && currentUrl.contains("pixeldrain.", ignoreCase = true)) {
+                if (!isDirectMediaReachable(currentUrl, client)) continue
+            }
+
+            if (seenUrls.add(currentUrl)) {
+                cleaned.add(
+                    item.copy(
+                        url = currentUrl,
+                        serverName = currentServer,
+                        providerId = providerId,
+                        providerName = providerName
+                    )
+                )
+            }
+        }
+        return cleaned.sortedByDescending { streamReliabilityScore(it) }
+    }
+
+    internal fun isCloudflareR2Url(url: String): Boolean {
+        return url.contains("r2.cloudflarestorage.com", true) || url.contains(".r2.dev", true)
+    }
+
+    internal fun isThrottledFslR2Url(url: String): Boolean {
+        return url.contains("ea440757db08188919db6927408e5661", true)
+    }
+
+    internal fun classifyR2OrWorkerServer(url: String, defaultWorkerName: String): String {
+        return when {
+            isCloudflareR2Url(url) -> if (isThrottledFslR2Url(url)) "CF Mirror" else "CF Storage"
+            else -> defaultWorkerName
+        }
+    }
+
+    internal fun isNonPlayableArchiveOrWrapperUrl(url: String): Boolean {
+        val lower = url.lowercase()
+        val pathOnly = lower.substringBefore('?').substringBefore('#')
+        return (lower.contains("pixel.") && lower.contains(".workers.dev/?id=")) ||
+            pathOnly.endsWith(".zip") ||
+            pathOnly.endsWith(".rar") ||
+            pathOnly.endsWith(".7z") ||
+            pathOnly.endsWith(".tar") ||
+            pathOnly.endsWith(".ac3") ||
+            pathOnly.endsWith(".dts")
+    }
+
+    internal fun isLowReliabilityOrNoRangeStream(serverName: String, url: String): Boolean {
+        val server = serverName.trim()
+        return server.equals("GDrive (download only)", ignoreCase = true) ||
+            server.equals("Instant Download", ignoreCase = true) ||
+            server.equals("CF Mirror", ignoreCase = true) ||
+            url.contains("googleusercontent.com", ignoreCase = true)
+    }
+
+    /**
+     * Scores mirror reliability within a quality tier so fast range-capable CDNs
+     * (`FSLv2` / `T3` `CF Storage`, `CF Worker`, `Pixeldrain`) consistently outrank
+     * throttled R2 mirrors (`CF Mirror`) and non-range `GDrive` URLs.
+     */
+    internal fun streamReliabilityScore(stream: StreamItem): Int {
+        val server = stream.serverName.trim()
+        return when {
+            server.equals("GDrive (download only)", ignoreCase = true) ||
+                server.equals("Instant Download", ignoreCase = true) ||
+                stream.url.contains("googleusercontent.com", ignoreCase = true) -> 150
+            server.equals("CF Storage", ignoreCase = true) -> {
+                if (isThrottledFslR2Url(stream.url)) 620
+                else if (stream.url.contains("t3", ignoreCase = true)) 880
+                else 950
+            }
+            server.equals("CF Worker", ignoreCase = true) -> 830
+            server.equals("Pixeldrain", ignoreCase = true) -> 790
+            server.equals("Gofile", ignoreCase = true) -> 760
+            server.equals("CF Mirror", ignoreCase = true) -> 620
+            server.equals("HDStream4u HLS", ignoreCase = true) -> 600
+            server.equals("filepress", ignoreCase = true) -> 580
+            server.equals("FastDl", ignoreCase = true) || server.equals("HubCdn", ignoreCase = true) -> 540
+            else -> 400
+        }
+    }
+
+    internal fun decodeBase64QueryParam(url: String, paramName: String): String? {
+        return runCatching {
+            val rawQuery = URI(url).rawQuery.orEmpty()
+            val encoded = rawQuery.split("&")
+                .mapNotNull { part ->
+                    val eq = part.indexOf('=')
+                    if (eq <= 0) null
+                    else part.substring(0, eq) to java.net.URLDecoder.decode(part.substring(eq + 1), "UTF-8")
+                }
+                .firstOrNull { it.first == paramName }
+                ?.second
+                ?: return null
+            val padded = encoded + "=".repeat((4 - encoded.length % 4) % 4)
+            val decoded = String(java.util.Base64.getDecoder().decode(padded), java.nio.charset.StandardCharsets.UTF_8).trim()
+            decoded.takeIf { it.startsWith("http://", true) || it.startsWith("https://", true) }
+        }.getOrNull()
+    }
+
+    private fun isDirectMediaReachable(url: String, client: OkHttpClient): Boolean {
+        return try {
+            val req = Request.Builder()
+                .url(url)
+                .header("User-Agent", DESKTOP_USER_AGENT)
+                .header("Range", "bytes=0-0")
+                .build()
+            client.newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful && resp.code != 206) return false
+                val contentType = resp.header("Content-Type").orEmpty().lowercase()
+                !contentType.contains("text/html")
+            }
+        } catch (_: Exception) {
+            false
         }
     }
 

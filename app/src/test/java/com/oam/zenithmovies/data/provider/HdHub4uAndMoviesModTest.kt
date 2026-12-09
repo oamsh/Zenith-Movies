@@ -27,6 +27,8 @@ class HdHub4uAndMoviesModTest {
         MovieBoxWebProvider.resetForTest()
         VidLinkProvider.extractionOverrideForTest = null
         VidFastProvider.extractionOverrideForTest = null
+        HdHub4uProvider.resetForTest()
+        ProviderCloudSupport.resetForTest()
     }
 
     @After
@@ -36,6 +38,8 @@ class HdHub4uAndMoviesModTest {
         MovieBoxWebProvider.resetForTest()
         VidLinkProvider.extractionOverrideForTest = null
         VidFastProvider.extractionOverrideForTest = null
+        HdHub4uProvider.resetForTest()
+        ProviderCloudSupport.resetForTest()
     }
 
     private fun rot13(input: String): String = buildString(input.length) {
@@ -476,5 +480,559 @@ class HdHub4uAndMoviesModTest {
         assertEquals(2, resolved.size)
         assertTrue(resolved.any { it.providerId == "hdhub4u" })
         assertTrue(resolved.any { it.providerId == "moviesmod" })
+    }
+
+    @Test
+    fun multiProviderResolverSortStreamsRanks4KAbove1080p() {
+        val stream1080 = ProviderCloudSupport.buildDirectStream(
+            url = "https://cf.mock/drishyam-1080p.mkv",
+            serverName = "CF Storage",
+            title = "Drishyam The Conclusion 2026 1080p Hindi",
+            qualityBadge = "1080p",
+            providerId = "hdhub4u",
+            providerName = "HDHub4u"
+        )
+        val stream720 = ProviderCloudSupport.buildDirectStream(
+            url = "https://cf.mock/drishyam-720p.mkv",
+            serverName = "CF Storage",
+            title = "Drishyam The Conclusion 2026 720p Hindi",
+            qualityBadge = "720p",
+            providerId = "hdhub4u",
+            providerName = "HDHub4u"
+        )
+        val stream4K = ProviderCloudSupport.buildDirectStream(
+            url = "https://cf.mock/drishyam-4k.mkv",
+            serverName = "CF Storage",
+            title = "Drishyam The Conclusion 2026 4K 2160p Hindi",
+            qualityBadge = "4K",
+            providerId = "hdhub4u",
+            providerName = "HDHub4u"
+        )
+
+        val sorted = MultiProviderResolver.sortStreams(
+            streams = listOf(stream720, stream1080, stream4K),
+            preferredServer = null,
+            preferredAudio = "Hindi"
+        )
+
+        assertEquals(listOf("4K", "1080p", "720p"), sorted.map { it.qualityBadge })
+    }
+
+    @Test
+    fun hdHub4uDiversifiesReleaseLinksAcross4k1080p720pAnd480p() {
+        val drishyamLikeHtml = """
+            <html><body><div class="page-body">
+              <p><a href="https://hubcdn.club/file/p480">480p [520MB]</a></p>
+              <p><a href="https://hubdrive.blog/file/p720a">720p HEVC [880MB]</a></p>
+              <p><a href="https://greenmotors.club/?id=p720b">720p 10Bit HEVC [1GB]</a></p>
+              <p><a href="https://hubdrive.blog/file/p1080a">1080p HEVC [2GB]</a></p>
+              <p><a href="https://greenmotors.club/?id=p1080b">1080p 10Bit HEVC [2.3GB]</a></p>
+              <p><a href="https://greenmotors.club/?id=p1080c">1080p x264 [3GB]</a></p>
+              <p><a href="https://hubdrive.blog/file/p1080d">1080p WEB-DL [5.7GB]</a></p>
+              <p><a href="https://hubdrive.blog/file/p4k">4K [2160p SDR WEB-DL - 16.8GB]</a></p>
+              <p><a href="/other-movie-2026-4k-1080p-full-movie/">Other Movie 4K 1080p</a></p>
+            </div></body></html>
+        """.trimIndent()
+
+        val extracted = HdHub4uProvider.extractMovieReleaseLinks(
+            html = drishyamLikeHtml,
+            postUrl = "https://new17.hdhub4u.cl/drishyam-the-conclusion-2026-hindi-webrip-full-movie/"
+        )
+
+        assertFalse(extracted.any { it.url.contains("other-movie") })
+        assertEquals("4K", extracted.first().qualityBadge)
+
+        val picked = HdHub4uProvider.selectDiversifiedQualityLinks(extracted, maxTotal = 6)
+        assertEquals(1, picked.count { it.qualityBadge == "4K" })
+        assertTrue(picked.count { it.qualityBadge == "1080p" } >= 2)
+        assertEquals(1, picked.count { it.qualityBadge == "720p" })
+        assertEquals(1, picked.count { it.qualityBadge == "480p" })
+    }
+
+    @Test
+    fun nativePlayerEngineNormalizesCinemaResolutionLabels() {
+        assertEquals(
+            "1080p",
+            com.oam.zenithmovies.streaming.player.NativePlayerEngine.formatStandardResolutionLabel(1920, 804)
+        )
+        assertEquals(
+            "4K",
+            com.oam.zenithmovies.streaming.player.NativePlayerEngine.formatStandardResolutionLabel(3840, 1608)
+        )
+        assertEquals(
+            "720p",
+            com.oam.zenithmovies.streaming.player.NativePlayerEngine.formatStandardResolutionLabel(1280, 536)
+        )
+    }
+
+    @Test
+    fun hdHub4uUnwrapsHubDriveSkippingSidebarHomepageLogoFor4K() = runBlocking {
+        val mockClient = OkHttpClient.Builder()
+            .addInterceptor { chain ->
+                val req = chain.request()
+                when (req.url.toString()) {
+                    "https://hubdrive.blog/file/2976112207" -> htmlResponse(
+                        req,
+                        """
+                        <html><body>
+                          <a class="sidebar-brand" href="https://hubdrive.blog">HubDrive</a>
+                          <h5><a class="btn btn-primary btn-user btn-success1" href="https://hubcloud.mov/drive/uy21qla1uhkh7kf">[HubCloud Server]</a></h5>
+                        </body></html>
+                        """.trimIndent()
+                    )
+
+                    "https://hubdrive.blog" -> htmlResponse(req, "<html><body>Homepage without links</body></html>")
+                    else -> htmlResponse(req, "Not found", code = 404)
+                }
+            }
+            .build()
+
+        HdHub4uProvider.httpClientOverrideForTest = mockClient
+        ProviderCloudSupport.cloudResolverOverrideForTest = { candidate, _, _ ->
+            assertEquals("https://hubcloud.mov/drive/uy21qla1uhkh7kf", candidate.downloadUrl)
+            listOf(
+                ProviderCloudSupport.buildDirectStream(
+                    url = "https://r2.mock/Drishyam.2026.4K.mkv",
+                    serverName = "CF Storage",
+                    title = "Drishyam: The Conclusion 4K",
+                    qualityBadge = candidate.qualityBadge,
+                    providerId = "hdhub4u",
+                    providerName = "HDHub4u"
+                )
+            )
+        }
+
+        val resolved = HdHub4uProvider.resolveLinkToStreams(
+            rawLink = "https://hubdrive.blog/file/2976112207",
+            postTitle = "Drishyam: The Conclusion (2026)",
+            qualityBadge = "4K",
+            postUrl = "https://hdhub.mock/drishyam-4k/",
+            isTv = false,
+            episode = 0
+        )
+
+        assertEquals(1, resolved.size)
+        assertEquals("4K", resolved.first().qualityBadge)
+        assertEquals("https://r2.mock/Drishyam.2026.4K.mkv", resolved.first().url)
+    }
+
+    @Test
+    fun hdHub4uTvEpisodeSkipsHubDriveWhenHubCloudExistsAndIgnoresHubstreamWatch() = runBlocking {
+        val encodedHblinks = encodeSRedirect("https://hblinks.lol/archives/119525")
+
+        val mockClient = OkHttpClient.Builder()
+            .addInterceptor { chain ->
+                val req = chain.request()
+                val url = req.url.toString()
+                when {
+                    url.startsWith("https://pingora.mock/search") -> jsonResponse(
+                        req,
+                        """
+                        {
+                          "hits": [
+                            {
+                              "document": {
+                                "post_title": "Family Full House with Rohit Sharma (Season 1) WEB-DL Hindi",
+                                "permalink": "/family-full-house-season-1/",
+                                "imdb_id": "tt46182660"
+                              }
+                            }
+                          ]
+                        }
+                        """.trimIndent()
+                    )
+
+                    url == "https://hdhub.mock/family-full-house-season-1/" -> htmlResponse(
+                        req,
+                        """
+                        <html><body><div class="page-body">
+                          <h3><a href="https://greenmotors.club/?id=ffh1">EPiSODE 1</a> | <a href="https://hubstream.art/#hrp9a6">WATCH</a></h3>
+                          <h3><a href="https://greenmotors.club/?id=ffh2">EPiSODE 2</a> | <a href="https://hubstream.art/#jw83ir">WATCH</a></h3>
+                        </div></body></html>
+                        """.trimIndent()
+                    )
+
+                    url == "https://greenmotors.club/?id=ffh1" -> htmlResponse(
+                        req,
+                        """<html><script>s('o','$encodedHblinks',180);</script></html>"""
+                    )
+
+                    url == "https://hblinks.lol/archives/119525" -> htmlResponse(
+                        req,
+                        """
+                        <html><body>
+                          <h3>480p – <a href="https://hubdrive.blog/file/ep1-480p">Drive</a> | <a href="https://hubcloud.mov/drive/f9zz1fzxiqdvzlj">Direct</a></h3>
+                          <h3>720p – <a href="https://hubdrive.blog/file/ep1-720p">Drive</a> | <a href="https://hubcloud.mov/drive/ujuutquyqr1ttaj">Direct</a></h3>
+                          <h3>1080p – <a href="https://hubdrive.blog/file/ep1-1080p">Drive</a> | <a href="https://hubcloud.mov/drive/ocfcibqcfj9a1f1">Direct</a></h3>
+                        </body></html>
+                        """.trimIndent()
+                    )
+
+                    else -> htmlResponse(req, "Unexpected request: $url", code = 404)
+                }
+            }
+            .build()
+
+        HdHub4uProvider.httpClientOverrideForTest = mockClient
+        HdHub4uProvider.baseUrlOverrideForTest = "https://hdhub.mock"
+        HdHub4uProvider.pingoraSearchUrlOverrideForTest = "https://pingora.mock/search"
+        ProviderCloudSupport.cloudResolverOverrideForTest = { candidate, _, _ ->
+            when {
+                candidate.downloadUrl.contains("ocfcibqcfj9a1f1") -> listOf(
+                    ProviderCloudSupport.buildDirectStream(
+                        url = "https://r2.mock/FFH.S01E01.1080p.mkv",
+                        serverName = "CF Storage",
+                        title = "Family Full House S01E01",
+                        qualityBadge = "1080p",
+                        providerId = "hdhub4u",
+                        providerName = "HDHub4u"
+                    )
+                )
+                candidate.downloadUrl.contains("ujuutquyqr1ttaj") -> listOf(
+                    ProviderCloudSupport.buildDirectStream(
+                        url = "https://r2.mock/FFH.S01E01.720p.mkv",
+                        serverName = "CF Storage",
+                        title = "Family Full House S01E01",
+                        qualityBadge = "720p",
+                        providerId = "hdhub4u",
+                        providerName = "HDHub4u"
+                    )
+                )
+                else -> emptyList()
+            }
+        }
+
+        val streams = HdHub4uProvider.extractStreams(
+            imdbId = "",
+            title = "Family Full House with Rohit Sharma",
+            year = "2026",
+            isTv = true,
+            season = 1,
+            episode = 1
+        )
+
+        assertEquals(2, streams.size)
+        assertTrue(streams.any { it.qualityBadge == "1080p" && it.url == "https://r2.mock/FFH.S01E01.1080p.mkv" })
+        assertTrue(streams.any { it.qualityBadge == "720p" && it.url == "https://r2.mock/FFH.S01E01.720p.mkv" })
+    }
+
+    @Test
+    fun providerCloudSupportUnwrapsHbplayAndPromotesT3R2ToCfStorage() {
+        val rawDirectR2 = "https://t3.r2.cloudflarestorage.com/hub/Drishyam.4K.mkv"
+        val encodedU = Base64.getEncoder().encodeToString(rawDirectR2.toByteArray(StandardCharsets.UTF_8))
+
+        val rawItems = listOf(
+            ProviderCloudSupport.buildDirectStream(
+                url = "https://hbplay.pages.dev/?u=$encodedU&m=dmlkZW8=&t=dGVzdA==",
+                serverName = "CF Worker",
+                title = "Drishyam 4K",
+                qualityBadge = "4K",
+                providerId = "hdhub4u",
+                providerName = "HDHub4u"
+            ),
+            ProviderCloudSupport.buildDirectStream(
+                url = "https://pixel.rohitkiskk.workers.dev/?id=abc123",
+                serverName = "GDrive (download only)",
+                title = "Drishyam 4K",
+                qualityBadge = "4K",
+                providerId = "hdhub4u",
+                providerName = "HDHub4u"
+            ),
+            ProviderCloudSupport.buildDirectStream(
+                url = "https://t3wnam.r2.cloudflarestorage.com/Drishyam.4K.mkv",
+                serverName = "GDrive (download only)",
+                title = "Drishyam 4K",
+                qualityBadge = "4K",
+                providerId = "hdhub4u",
+                providerName = "HDHub4u"
+            )
+        )
+
+        val cleaned = ProviderCloudSupport.sanitizeCloudStreams(
+            raw = rawItems,
+            providerId = "hdhub4u",
+            providerName = "HDHub4u",
+            verifyPixeldrain = false
+        )
+
+        assertEquals(2, cleaned.size)
+        assertTrue(cleaned.none { it.url.contains("hbplay.pages.dev") || it.url.contains("pixel.rohitkiskk") })
+        assertTrue(cleaned.all { it.serverName == "CF Storage" })
+        assertTrue(cleaned.any { it.url == rawDirectR2 })
+        assertTrue(cleaned.any { it.url == "https://t3wnam.r2.cloudflarestorage.com/Drishyam.4K.mkv" })
+    }
+
+    @Test
+    fun hdHub4uTvPreserves4kPackAnd4khdhubCompanionAlongsideEpisodeLinks() = runBlocking {
+        val mockClient = OkHttpClient.Builder()
+            .addInterceptor { chain ->
+                val req = chain.request()
+                val url = req.url.toString()
+                when (url) {
+                    "https://pingora.mock/search?q=Dark&query_by=post_title,category,stars,director,imdb_id&query_by_weights=4,2,2,2,4&sort_by=sort_by_date:desc&limit=15&highlight_fields=none&use_cache=true" ->
+                        jsonResponse(
+                            req,
+                            """{"hits":[{"document":{"post_title":"Dark (Season 1) Hindi 4K 1080p 720p","permalink":"/dark-s1/","imdb_id":"tt5753856"}}]}"""
+                        )
+
+                    "https://hdhub.mock/dark-s1/" -> htmlResponse(
+                        req,
+                        """
+                        <html><body><div class="page-body">
+                          <h3>4K [2160p] – <a href="https://4khdhub.one/dark-series-mock/">4K | SDR | HEVC</a></h3>
+                          <h3>EPiSODE 1</h3>
+                          <p><a href="https://hubcloud.mov/drive/darkep1080">1080p</a></p>
+                          <h3>EPiSODE 2</h3>
+                          <p><a href="https://hubcloud.mov/drive/darkep2">1080p</a></p>
+                        </div></body></html>
+                        """.trimIndent()
+                    )
+
+                    "https://4khdhub.one/dark-series-mock/" -> htmlResponse(
+                        req,
+                        """
+                        <html><body>
+                          <h3 class="episode-title">S01 2160p WEB-DL SDR HEVC</h3>
+                          <div class="episode-download-item">
+                            <div class="episode-file-title">Dark S01E01 2160p NF WEB-DL x265-4kHDHub.com.mkv</div>
+                            <div class="episode-file-info"><span class="badge-psa">Episode-01</span></div>
+                            <div class="episode-links"><a href="https://hubcloud.mov/drive/dark4kep1">Download HubCloud</a></div>
+                          </div>
+                          <div class="episode-download-item">
+                            <div class="episode-file-title">Dark S01E02 2160p NF WEB-DL x265-4kHDHub.com.mkv</div>
+                            <div class="episode-file-info"><span class="badge-psa">Episode-02</span></div>
+                            <div class="episode-links"><a href="https://hubcloud.mov/drive/dark4kep2">Download HubCloud</a></div>
+                          </div>
+                        </body></html>
+                        """.trimIndent()
+                    )
+
+                    else -> htmlResponse(req, "Not found: $url", code = 404)
+                }
+            }
+            .build()
+
+        HdHub4uProvider.httpClientOverrideForTest = mockClient
+        HdHub4uProvider.baseUrlOverrideForTest = "https://hdhub.mock"
+        HdHub4uProvider.pingoraSearchUrlOverrideForTest = "https://pingora.mock/search"
+        ProviderCloudSupport.cloudResolverOverrideForTest = { candidate, _, _ ->
+            when {
+                candidate.downloadUrl.contains("dark4kep1") -> listOf(
+                    ProviderCloudSupport.buildDirectStream(
+                        url = "https://1e944b5039411ad4aa3552df9a08743d.r2.cloudflarestorage.com/hub/Dark.S01E01.2160p.mkv",
+                        serverName = "CF Storage",
+                        title = candidate.fullTitle,
+                        qualityBadge = "4K",
+                        providerId = "hdhub4u",
+                        providerName = "HDHub4u"
+                    )
+                )
+                candidate.downloadUrl.contains("darkep1080") -> listOf(
+                    ProviderCloudSupport.buildDirectStream(
+                        url = "https://1c8e2ebb17c55ccc855414dc97ed1e80.r2.cloudflarestorage.com/hub/Dark.S01E01.1080p.mkv",
+                        serverName = "CF Storage",
+                        title = candidate.fullTitle,
+                        qualityBadge = "1080p",
+                        providerId = "hdhub4u",
+                        providerName = "HDHub4u"
+                    )
+                )
+                else -> emptyList()
+            }
+        }
+
+        val streams = HdHub4uProvider.extractStreams(
+            imdbId = "",
+            title = "Dark",
+            year = "2017",
+            isTv = true,
+            season = 1,
+            episode = 1
+        )
+
+        assertTrue(streams.any { it.qualityBadge == "4K" && it.url.contains("Dark.S01E01.2160p.mkv") })
+        assertTrue(streams.any { it.qualityBadge == "1080p" && it.url.contains("Dark.S01E01.1080p.mkv") })
+    }
+
+    @Test
+    fun hdHub4uCollectsUncovered4kHubDriveAlongsideHubCloudInHblinks() = runBlocking {
+        val mockClient = OkHttpClient.Builder()
+            .addInterceptor { chain ->
+                val req = chain.request()
+                when (req.url.toString()) {
+                    "https://hblinks.lol/archives/119795" -> htmlResponse(
+                        req,
+                        """
+                        <html><body>
+                          <h3>720p – <a href="https://hubcloud.mov/drive/kapil720">Direct</a></h3>
+                          <h3>1080p – <a href="https://hubcloud.mov/drive/kapil1080">Direct</a></h3>
+                          <h3>4K SDR WEB-DL [5.9GB] – <a href="https://hubdrive.blog/file/6741768836">Drive</a></h3>
+                        </body></html>
+                        """.trimIndent()
+                    )
+
+                    "https://hubdrive.blog/file/6741768836" -> htmlResponse(
+                        req,
+                        """
+                        <html><body>
+                          <a class="sidebar-brand" href="https://hubdrive.blog">HubDrive</a>
+                          <h5><a class="btn btn-primary btn-user btn-success1" href="https://hubcloud.mov/drive/zgyzosvtzbwwzl2">[HubCloud Server]</a></h5>
+                        </body></html>
+                        """.trimIndent()
+                    )
+
+                    else -> htmlResponse(req, "Unexpected: ${req.url}", code = 404)
+                }
+            }
+            .build()
+
+        HdHub4uProvider.httpClientOverrideForTest = mockClient
+        ProviderCloudSupport.cloudResolverOverrideForTest = { candidate, _, _ ->
+            when {
+                candidate.downloadUrl.contains("zgyzosvtzbwwzl2") -> listOf(
+                    ProviderCloudSupport.buildDirectStream(
+                        url = "https://1e944b5039411ad4aa3552df9a08743d.r2.cloudflarestorage.com/hub/Kapil.S05E01.4K.mkv",
+                        serverName = "CF Storage",
+                        title = "Kapil S05E01 4K",
+                        qualityBadge = "4K",
+                        providerId = "hdhub4u",
+                        providerName = "HDHub4u"
+                    )
+                )
+                candidate.downloadUrl.contains("kapil1080") -> listOf(
+                    ProviderCloudSupport.buildDirectStream(
+                        url = "https://1c8e2ebb17c55ccc855414dc97ed1e80.r2.cloudflarestorage.com/hub/Kapil.S05E01.1080p.mkv",
+                        serverName = "CF Storage",
+                        title = "Kapil S05E01 1080p",
+                        qualityBadge = "1080p",
+                        providerId = "hdhub4u",
+                        providerName = "HDHub4u"
+                    )
+                )
+                else -> emptyList()
+            }
+        }
+
+        val streams = HdHub4uProvider.resolveLinkToStreams(
+            rawLink = "https://hblinks.lol/archives/119795",
+            postTitle = "The Great Indian Kapil Show S05",
+            qualityBadge = "HD",
+            postUrl = "https://hdhub.mock/kapil/",
+            isTv = false,
+            episode = 1,
+            season = 5
+        )
+
+        assertTrue(streams.any { it.qualityBadge == "4K" && it.url.contains("Kapil.S05E01.4K.mkv") })
+        assertTrue(streams.any { it.qualityBadge == "1080p" && it.url.contains("Kapil.S05E01.1080p.mkv") })
+    }
+
+    @Test
+    fun hdHub4uResolvesSearchRecoverApiAndDeprioritizesThrottledFslR2() = runBlocking {
+        val mockQueryB64 = Base64.getEncoder().encodeToString("The Royals S01 Episode 1 1080p".toByteArray(StandardCharsets.UTF_8))
+        val mockClient = OkHttpClient.Builder()
+            .addInterceptor { chain ->
+                val req = chain.request()
+                val url = req.url.toString()
+                when {
+                    url.startsWith("https://hubcloud.mov/drive/search-recover.php") && url.contains("api=search") ->
+                        jsonResponse(
+                            req,
+                            """{"hits":[{"file_name":"The.Royals.S01E01.1080p.mkv","url":"https://hubcloud.mov/drive/royals1080e1"}]}"""
+                        )
+
+                    else -> htmlResponse(req, "Not found", code = 404)
+                }
+            }
+            .build()
+
+        HdHub4uProvider.httpClientOverrideForTest = mockClient
+        val resolvedTarget = HdHub4uProvider.resolveHubCloudSearchRecover(
+            "https://hubcloud.mov/drive/search-recover.php?from_ac=tok&q=$mockQueryB64",
+            targetEpisode = 1
+        )
+        assertEquals("https://hubcloud.mov/drive/royals1080e1", resolvedTarget)
+
+        val slowFsl = ProviderCloudSupport.buildDirectStream(
+            url = "https://ea440757db08188919db6927408e5661.r2.cloudflarestorage.com/hub/file1080.mkv",
+            serverName = "CF Storage",
+            title = "Maatrubhumi 1080p -HDHub4u.Ms",
+            qualityBadge = "1080p",
+            providerId = "hdhub4u",
+            providerName = "HDHub4u"
+        )
+        val fastFslv2 = ProviderCloudSupport.buildDirectStream(
+            url = "https://701ab416771ea1b49a24683d35a33206.r2.cloudflarestorage.com/hub/file1080.mkv",
+            serverName = "CF Storage",
+            title = "Maatrubhumi 1080p -HDHub4u.Ms",
+            qualityBadge = "1080p",
+            providerId = "hdhub4u",
+            providerName = "HDHub4u"
+        )
+        val gdrive = ProviderCloudSupport.buildDirectStream(
+            url = "https://video-downloads.googleusercontent.com/abc",
+            serverName = "GDrive (download only)",
+            title = "Maatrubhumi 1080p -HDHub4u.Ms",
+            qualityBadge = "1080p",
+            providerId = "hdhub4u",
+            providerName = "HDHub4u"
+        )
+
+        val cleaned = ProviderCloudSupport.sanitizeCloudStreams(
+            raw = listOf(gdrive, slowFsl, fastFslv2),
+            providerId = "hdhub4u",
+            providerName = "HDHub4u",
+            verifyPixeldrain = false
+        )
+
+        assertEquals(3, cleaned.size)
+        assertEquals("CF Storage", cleaned[0].serverName)
+        assertEquals(fastFslv2.url, cleaned[0].url)
+        assertEquals("CF Mirror", cleaned[1].serverName)
+        assertEquals("GDrive (download only)", cleaned[2].serverName)
+    }
+
+    @Test
+    fun googleUserContentFastDlAndInstantDownloadScoreBelowRangeCapableMirrors() {
+        val instantDownload = ProviderCloudSupport.buildDirectStream(
+            url = "https://video-downloads.googleusercontent.com/xyz123",
+            serverName = "Instant Download",
+            title = "The Royals S01E01 1080p",
+            qualityBadge = "1080p",
+            providerId = "moviesmod",
+            providerName = "MoviesMod"
+        )
+        val fastDlGoogle = ProviderCloudSupport.buildDirectStream(
+            url = "https://video-downloads.googleusercontent.com/uvw789",
+            serverName = "FastDl",
+            title = "The Devil's Hour S03E01 1080p",
+            qualityBadge = "1080p",
+            providerId = "vegamovies",
+            providerName = "VegaMovies"
+        )
+        val pixeldrain = ProviderCloudSupport.buildDirectStream(
+            url = "https://pixeldrain.dev/api/file/abc123?download",
+            serverName = "Pixeldrain",
+            title = "The Royals S01E01 1080p",
+            qualityBadge = "1080p",
+            providerId = "hdhub4u",
+            providerName = "HDHub4u"
+        )
+
+        assertTrue(ProviderCloudSupport.isLowReliabilityOrNoRangeStream(instantDownload.serverName, instantDownload.url))
+        assertTrue(ProviderCloudSupport.isLowReliabilityOrNoRangeStream(fastDlGoogle.serverName, fastDlGoogle.url))
+        assertFalse(ProviderCloudSupport.isLowReliabilityOrNoRangeStream(pixeldrain.serverName, pixeldrain.url))
+
+        assertTrue(
+            ProviderCloudSupport.streamReliabilityScore(pixeldrain) >
+                ProviderCloudSupport.streamReliabilityScore(fastDlGoogle)
+        )
+        assertTrue(
+            ProviderCloudSupport.streamReliabilityScore(pixeldrain) >
+                ProviderCloudSupport.streamReliabilityScore(instantDownload)
+        )
+        assertEquals(150, ProviderCloudSupport.streamReliabilityScore(fastDlGoogle))
+        assertEquals(150, ProviderCloudSupport.streamReliabilityScore(instantDownload))
+        assertEquals(10, MultiProviderResolver.serverPriorityScore(instantDownload))
     }
 }

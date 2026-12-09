@@ -5,8 +5,11 @@ import androidx.media3.common.ParserException
 import androidx.media3.datasource.DataSpec
 import androidx.media3.extractor.Extractor
 import androidx.media3.extractor.ExtractorInput
+import androidx.media3.extractor.DiscardingTrackOutput
 import androidx.media3.extractor.ExtractorOutput
 import androidx.media3.extractor.PositionHolder
+import androidx.media3.extractor.SeekMap
+import androidx.media3.extractor.TrackOutput
 import com.oam.zenithmovies.streaming.download.HlsSegmentSanitizer
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
@@ -184,6 +187,266 @@ class PlaybackResilienceTest {
         }
         // 9th failure without seek() exceeds MAX_RECOVERIES and throws ParserException
         recovering.read(ByteArrayExtractorInput(validClusterStream), PositionHolder())
+    }
+
+    @Test
+    fun recoveringMatroskaExtractorSynthesizesSeekMapAndAlignsSeekToClusterTimecode() {
+        val streamBytes = byteArrayOf(
+            // Fake header bytes 0..19 (Cluster #1 at offset 20)
+            0x1A, 0x45, 0xDF.toByte(), 0xA3.toByte(), 0x00, 0x00, 0x00, 0x00,
+            0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+            // Byte 20: Cluster #1
+            0x1F, 0x43, 0xB6.toByte(), 0x75, 0x8A.toByte(), 0xE7.toByte(), 0x81.toByte(), 0x00,
+            // False cluster inside video payload at offset 28 (missing Timecode 0xE7)
+            0x1F, 0x43, 0xB6.toByte(), 0x75, 0x85.toByte(), 0xA3.toByte(), 0x11, 0x22,
+            // Mid-cluster compressed payload noise
+            0x01, 0x02, 0x03, 0x04, 0x05,
+            // Byte 41: True Cluster #2 with Timecode element (0xE7 0x82 ...)
+            0x1F, 0x43, 0xB6.toByte(), 0x75, 0x90.toByte(), 0xE7.toByte(), 0x82.toByte(), 0x03, 0xE8.toByte(),
+            0xA3.toByte(), 0x01
+        )
+        var capturedSeekMap: SeekMap? = null
+        var delegateSeekPos = -1L
+        var delegateSeekTimeUs = -1L
+        var observedReadStartPos = -1L
+        var outputRef: ExtractorOutput? = null
+
+        val delegate = object : Extractor {
+            override fun sniff(input: ExtractorInput) = true
+            override fun init(output: ExtractorOutput) {
+                outputRef = output
+            }
+            override fun seek(position: Long, timeUs: Long) {
+                delegateSeekPos = position
+                delegateSeekTimeUs = timeUs
+            }
+            override fun release() {}
+            override fun read(input: ExtractorInput, seekPosition: PositionHolder): Int {
+                observedReadStartPos = input.position
+                if (capturedSeekMap == null) {
+                    input.skipFully(25) // advance past Cluster #1 header
+                    outputRef?.seekMap(SeekMap.Unseekable(10_000_000L))
+                }
+                return Extractor.RESULT_CONTINUE
+            }
+        }
+
+        val recovering = RecoveringMatroskaExtractor(delegate)
+        recovering.init(object : ExtractorOutput {
+            override fun track(id: Int, type: Int): TrackOutput {
+                throw UnsupportedOperationException()
+            }
+            override fun endTracks() {}
+            override fun seekMap(seekMap: SeekMap) {
+                capturedSeekMap = seekMap
+            }
+        })
+
+        // Initial read emits synthetic seekable SeekMap
+        val initialInput = ByteArrayExtractorInput(streamBytes)
+        recovering.read(initialInput, PositionHolder())
+
+        val seekMap = capturedSeekMap
+        assertNotNull(seekMap)
+        assertTrue(seekMap!!.isSeekable)
+        assertEquals(10_000_000L, seekMap.durationUs)
+        val midpoint = seekMap.getSeekPoints(5_000_000L).first
+        assertTrue(midpoint.position in 9L until streamBytes.size.toLong())
+
+        // Simulate player seeking to byte offset 26 (mid-payload before Cluster #2 at byte 41)
+        val seekInput = ByteArrayExtractorInput(streamBytes)
+        seekInput.skipFully(26)
+        recovering.seek(26L, 5_000_000L)
+        recovering.read(seekInput, PositionHolder())
+
+        assertEquals(41L, delegateSeekPos)
+        assertEquals(5_000_000L, delegateSeekTimeUs)
+        assertEquals(41L, observedReadStartPos)
+    }
+
+    @Test
+    fun estimatedMkvSeekMapScalesLargeMultiGigabyteStreamsWithoutOverflow() {
+        val sizeBytes = 18_000_000_000L // ~18 GB 4K MKV
+        val durationUs = 8_839_000_000L // ~147 min
+        val map = RecoveringMatroskaExtractor.EstimatedMkvSeekMap(
+            durationUs = durationUs,
+            dataStartOffset = 4096L,
+            streamLength = sizeBytes
+        )
+        assertTrue(map.isSeekable)
+        val start = map.getSeekPoints(0L).first
+        assertEquals(4096L, start.position)
+        val half = map.getSeekPoints(durationUs / 2L).first
+        assertTrue(half.position in 8_900_000_000L..9_100_000_000L)
+        val end = map.getSeekPoints(durationUs * 2L).first
+        assertEquals(sizeBytes - 1L, end.position)
+    }
+
+    @Test
+    fun recoveringMatroskaExtractorRefinesVbrSeekWithResultSeek() {
+        val totalLen = 20_000_000L
+        val durationUs = 1_000_000_000L // 1000s
+        val initialSeekPos = 10_000_000L // 50% byte offset
+        val targetSeekTimeUs = 500_000_000L // 500s
+        val earlyPtsUs = 200_000_000L // VBR landing is 300s earlier than target -> must refine forward
+        val clusterHeader = byteArrayOf(
+            0x1F, 0x43, 0xB6.toByte(), 0x75, 0x90.toByte(), 0xE7.toByte(), 0x82.toByte(), 0x00, 0x01
+        )
+        var videoTrack: TrackOutput? = null
+        var outputRef: ExtractorOutput? = null
+        var firstReadDone = false
+
+        val delegate = object : Extractor {
+            override fun sniff(input: ExtractorInput) = true
+            override fun init(output: ExtractorOutput) {
+                outputRef = output
+                videoTrack = output.track(1, C.TRACK_TYPE_VIDEO)
+            }
+            override fun seek(position: Long, timeUs: Long) {}
+            override fun release() {}
+            override fun read(input: ExtractorInput, seekPosition: PositionHolder): Int {
+                if (!firstReadDone) {
+                    firstReadDone = true
+                    input.skipFully(64)
+                    outputRef?.seekMap(SeekMap.Unseekable(durationUs))
+                    return Extractor.RESULT_CONTINUE
+                }
+                videoTrack?.sampleMetadata(earlyPtsUs, 0, 100, 0, null)
+                return Extractor.RESULT_CONTINUE
+            }
+        }
+
+        val recovering = RecoveringMatroskaExtractor(delegate)
+        recovering.init(object : ExtractorOutput {
+            override fun track(id: Int, type: Int): TrackOutput = DiscardingTrackOutput()
+            override fun endTracks() {}
+            override fun seekMap(seekMap: SeekMap) {}
+        })
+
+        // Initial read emits Unseekable -> enables synthetic seeking
+        recovering.read(SparseExtractorInput(totalLen, 0L, clusterHeader, clusterHeaderAt = 64L), PositionHolder())
+
+        // Simulate seek to 500s at 10MB where observed PTS is 200s -> expects RESULT_SEEK forward toward ~13.7MB
+        val positionHolder = PositionHolder()
+        recovering.seek(initialSeekPos, targetSeekTimeUs)
+        val result = recovering.read(
+            SparseExtractorInput(totalLen, initialSeekPos, clusterHeader, clusterHeaderAt = initialSeekPos + 10L),
+            positionHolder
+        )
+
+        assertEquals(Extractor.RESULT_SEEK, result)
+        assertTrue(
+            "Expected refined position > initialSeekPos ($initialSeekPos), got ${positionHolder.position}",
+            positionHolder.position > initialSeekPos + 2_000_000L
+        )
+        assertTrue(positionHolder.position < totalLen - RecoveringMatroskaExtractor.MIN_REFINE_STEP_BYTES)
+    }
+
+    private class SparseExtractorInput(
+        private val totalLength: Long,
+        initialPos: Long,
+        private val clusterHeader: ByteArray,
+        private val clusterHeaderAt: Long
+    ) : ExtractorInput {
+        private var pos = initialPos
+        private var peekPos = initialPos
+
+        private fun byteAt(index: Long): Byte {
+            val rel = (index - clusterHeaderAt).toInt()
+            return if (rel in clusterHeader.indices) clusterHeader[rel] else 0x11
+        }
+
+        override fun read(buffer: ByteArray, offset: Int, length: Int): Int {
+            if (pos >= totalLength) return C.RESULT_END_OF_INPUT
+            val n = min(length.toLong(), totalLength - pos).toInt()
+            for (i in 0 until n) buffer[offset + i] = byteAt(pos + i)
+            pos += n
+            peekPos = pos
+            return n
+        }
+
+        override fun readFully(target: ByteArray, offset: Int, length: Int, allowEndOfInput: Boolean): Boolean {
+            if (pos + length > totalLength) {
+                if (allowEndOfInput) return false
+                throw EOFException()
+            }
+            for (i in 0 until length) target[offset + i] = byteAt(pos + i)
+            pos += length
+            peekPos = pos
+            return true
+        }
+
+        override fun readFully(target: ByteArray, offset: Int, length: Int) {
+            readFully(target, offset, length, false)
+        }
+
+        override fun skip(length: Int): Int {
+            if (pos >= totalLength) return C.RESULT_END_OF_INPUT
+            val n = min(length.toLong(), totalLength - pos).toInt()
+            pos += n
+            peekPos = pos
+            return n
+        }
+
+        override fun skipFully(length: Int, allowEndOfInput: Boolean): Boolean {
+            if (pos + length > totalLength) {
+                if (allowEndOfInput) return false
+                throw EOFException()
+            }
+            pos += length
+            peekPos = pos
+            return true
+        }
+
+        override fun skipFully(length: Int) {
+            skipFully(length, false)
+        }
+
+        override fun peek(target: ByteArray, offset: Int, length: Int): Int {
+            if (peekPos >= totalLength) return C.RESULT_END_OF_INPUT
+            val n = min(length.toLong(), totalLength - peekPos).toInt()
+            for (i in 0 until n) target[offset + i] = byteAt(peekPos + i)
+            peekPos += n
+            return n
+        }
+
+        override fun peekFully(target: ByteArray, offset: Int, length: Int, allowEndOfInput: Boolean): Boolean {
+            if (peekPos + length > totalLength) {
+                if (allowEndOfInput) return false
+                throw EOFException()
+            }
+            for (i in 0 until length) target[offset + i] = byteAt(peekPos + i)
+            peekPos += length
+            return true
+        }
+
+        override fun peekFully(target: ByteArray, offset: Int, length: Int) {
+            peekFully(target, offset, length, false)
+        }
+
+        override fun advancePeekPosition(length: Int, allowEndOfInput: Boolean): Boolean {
+            if (peekPos + length > totalLength) {
+                if (allowEndOfInput) return false
+                throw EOFException()
+            }
+            peekPos += length
+            return true
+        }
+
+        override fun advancePeekPosition(length: Int) {
+            advancePeekPosition(length, false)
+        }
+
+        override fun resetPeekPosition() {
+            peekPos = pos
+        }
+
+        override fun getPeekPosition(): Long = peekPos
+        override fun getPosition(): Long = pos
+        override fun getLength(): Long = totalLength
+        override fun <E : Throwable?> setRetryPosition(position: Long, e: E) {
+            if (e != null) throw e
+        }
     }
 
     private class ByteArrayExtractorInput(private val data: ByteArray) : ExtractorInput {

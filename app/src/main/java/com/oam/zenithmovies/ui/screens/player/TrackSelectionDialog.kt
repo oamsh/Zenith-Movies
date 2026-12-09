@@ -44,6 +44,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
@@ -157,6 +158,26 @@ fun ServerSelectionDialog(
                                         fontWeight = if (isSelected) FontWeight.Bold else FontWeight.SemiBold,
                                         modifier = Modifier.weight(1f)
                                     )
+                                    val badge = stream.qualityBadge.trim()
+                                    if (badge.isNotBlank() && !badge.equals("HD", ignoreCase = true)) {
+                                        Surface(
+                                            shape = RoundedCornerShape(6.dp),
+                                            color = if (badge.equals("4K", true) || badge.contains("2160")) {
+                                                Color(0xFFE50914).copy(alpha = 0.28f)
+                                            } else {
+                                                Color.White.copy(alpha = 0.14f)
+                                            },
+                                            modifier = Modifier.padding(end = if (isSelected) 8.dp else 0.dp)
+                                        ) {
+                                            Text(
+                                                text = badge,
+                                                color = Color.White,
+                                                fontSize = 10.5.sp,
+                                                fontWeight = FontWeight.Bold,
+                                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                                            )
+                                        }
+                                    }
                                     if (isSelected) {
                                         Icon(
                                             imageVector = Icons.Default.CheckCircle,
@@ -246,9 +267,36 @@ fun ServerSelectionDialog(
 
                     val displayQualities = qualities.filter { it.index >= 0 }
                     val hasMultiple = displayQualities.size > 1
+                    val streamQualityOptions = remember(streams, currentStream) {
+                        streams
+                            .groupBy { item ->
+                                when (com.oam.zenithmovies.data.provider.MultiProviderResolver.qualityTierScore(item)) {
+                                    5 -> "4K"
+                                    4 -> "1080p"
+                                    3 -> "720p"
+                                    2 -> "480p"
+                                    1 -> "360p"
+                                    else -> item.qualityBadge.ifBlank { "HD" }
+                                }
+                            }
+                            .map { (_, candidates) ->
+                                val sortedByHealth = candidates.sortedByDescending {
+                                    com.oam.zenithmovies.data.provider.ProviderCloudSupport.streamReliabilityScore(it)
+                                }
+                                sortedByHealth.firstOrNull {
+                                    it.serverName.equals(currentStream.serverName, ignoreCase = true) &&
+                                        com.oam.zenithmovies.data.provider.ProviderCloudSupport.streamReliabilityScore(it) >= 750
+                                } ?: sortedByHealth.firstOrNull {
+                                    !it.serverName.equals("GDrive (download only)", ignoreCase = true)
+                                } ?: sortedByHealth.first()
+                            }
+                            .sortedByDescending {
+                                com.oam.zenithmovies.data.provider.MultiProviderResolver.qualityTierScore(it)
+                            }
+                    }
+                    val hasStreamQualityOptions = !hasMultiple && streamQualityOptions.size > 1
                     val subtitleText = when {
-                        displayQualities.isEmpty() -> "This stream has a single quality"
-                        hasMultiple -> "Select stream quality"
+                        hasMultiple || hasStreamQualityOptions -> "Select stream quality"
                         else -> "This stream has a single quality"
                     }
 
@@ -268,8 +316,100 @@ fun ServerSelectionDialog(
                             .fillMaxWidth(),
                         verticalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        if (displayQualities.isEmpty()) {
-                            val qBadge = currentStream.qualityBadge.ifBlank { "HD" }
+                        if (hasStreamQualityOptions) {
+                            items(streamQualityOptions) { option ->
+                                val activeTier = com.oam.zenithmovies.data.provider.MultiProviderResolver.qualityTierScore(currentStream)
+                                val optionTier = com.oam.zenithmovies.data.provider.MultiProviderResolver.qualityTierScore(option)
+                                val isSelected = option.url == currentStream.url ||
+                                    (optionTier > 0 && optionTier == activeTier)
+                                val qLabel = when (optionTier) {
+                                    5 -> "4K"
+                                    4 -> "1080p"
+                                    3 -> "720p"
+                                    2 -> "480p"
+                                    1 -> "360p"
+                                    else -> option.qualityBadge.ifBlank { "HD" }
+                                }
+                                val pillTag = if (optionTier >= 5) "UHD" else if (optionTier >= 4) "FHD" else "HD"
+                                val activeTrack = displayQualities.firstOrNull()
+                                val subMeta = if (isSelected && activeTrack != null) {
+                                    listOf(
+                                        activeTrack.resolution,
+                                        activeTrack.codecs.ifBlank { activeTrack.bitrateText }
+                                    ).filter { it.isNotBlank() && it != "Auto" }
+                                        .joinToString(" · ")
+                                        .ifBlank { "via ${option.serverName}" }
+                                } else {
+                                    "via ${option.serverName}"
+                                }
+
+                                LiquidGlassCardItem(
+                                    backdrop = innerBackdrop,
+                                    shape = RoundedCornerShape(12.dp),
+                                    isSelected = isSelected,
+                                    accentColor = Color.White,
+                                    selectedTint = Color.White.copy(alpha = 0.16f),
+                                    selectedBorderColor = Color.White.copy(alpha = 0.88f),
+                                    onClick = {
+                                        ZenithHaptics.tick(context, isNav = false)
+                                        onSelectStream(option)
+                                        onDismiss()
+                                    },
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(horizontal = 12.dp, vertical = 12.dp),
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Surface(
+                                            shape = RoundedCornerShape(6.dp),
+                                            color = Color.White.copy(alpha = 0.16f),
+                                            modifier = Modifier.padding(end = 12.dp)
+                                        ) {
+                                            Text(
+                                                text = pillTag,
+                                                color = Color.White,
+                                                fontWeight = FontWeight.Bold,
+                                                fontSize = 11.sp,
+                                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                                            )
+                                        }
+                                        Column(modifier = Modifier.weight(1f)) {
+                                            Text(
+                                                text = qLabel,
+                                                color = Color.White,
+                                                fontSize = 14.sp,
+                                                fontWeight = if (isSelected) FontWeight.Bold else FontWeight.SemiBold
+                                            )
+                                            Text(
+                                                text = subMeta,
+                                                color = Color(0xFFA8A8BE),
+                                                fontSize = 11.sp
+                                            )
+                                        }
+                                        if (isSelected) {
+                                            Icon(
+                                                imageVector = Icons.Default.CheckCircle,
+                                                contentDescription = "Selected",
+                                                tint = Color.White,
+                                                modifier = Modifier.size(20.dp)
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        } else if (displayQualities.isEmpty() || !hasMultiple) {
+                            val activeTrack = displayQualities.firstOrNull()
+                            val qBadge = activeTrack?.label?.takeIf { it.isNotBlank() }
+                                ?: currentStream.qualityBadge.ifBlank { "HD" }
+                            val metaText = if (activeTrack != null) {
+                                listOf(
+                                    activeTrack.resolution,
+                                    activeTrack.codecs.ifBlank { activeTrack.bitrateText }
+                                ).filter { it.isNotBlank() && it != "Auto" }.joinToString(" · ")
+                            } else ""
                             item {
                                 LiquidGlassCardItem(
                                     backdrop = innerBackdrop,
@@ -292,7 +432,7 @@ fun ServerSelectionDialog(
                                             modifier = Modifier.padding(end = 12.dp)
                                         ) {
                                             Text(
-                                                text = "HD",
+                                                text = if (qBadge.contains("4K", true) || qBadge.contains("2160")) "UHD" else "HD",
                                                 color = Color.White,
                                                 fontWeight = FontWeight.Bold,
                                                 fontSize = 11.sp,
@@ -307,7 +447,7 @@ fun ServerSelectionDialog(
                                                 fontWeight = FontWeight.Bold
                                             )
                                             Text(
-                                                text = "Direct high-speed cloud stream",
+                                                text = metaText.ifBlank { "Direct high-speed cloud stream" },
                                                 color = Color(0xFFA8A8BE),
                                                 fontSize = 11.sp
                                             )

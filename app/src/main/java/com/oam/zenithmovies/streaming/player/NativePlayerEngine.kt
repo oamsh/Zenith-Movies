@@ -2,6 +2,7 @@ package com.oam.zenithmovies.streaming.player
 
 import android.content.Context
 import android.net.Uri
+import android.os.SystemClock
 import java.net.URI
 import android.util.Log
 import androidx.annotation.OptIn
@@ -21,6 +22,7 @@ import androidx.media3.datasource.okhttp.OkHttpDataSource
 import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.SeekParameters
 import androidx.media3.exoplayer.dash.DashMediaSource
 import androidx.media3.exoplayer.hls.HlsMediaSource
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
@@ -129,6 +131,10 @@ class NativePlayerEngine(
 
     private var currentStream: StreamItem? = null
     private var lastKnownPositionMs: Long = 0L
+    @Volatile
+    private var pendingSeekTargetMs: Long = -1L
+    @Volatile
+    private var pendingSeekDeadlineElapsedMs: Long = 0L
     private var hasAttemptedFailover = false
     @Volatile
     private var hasPlaybackStartedForCurrentStream = false
@@ -168,18 +174,27 @@ class NativePlayerEngine(
             if (playbackState == Player.STATE_ENDED) {
                 startupWatchdogJob?.cancel()
                 startupWatchdogJob = null
+                midPlaybackStallJob?.cancel()
+                midPlaybackStallJob = null
                 Log.i(TAG, "Playback ended (STATE_ENDED)")
                 onPlaybackEnded?.invoke()
+            } else if (playbackState == Player.STATE_IDLE) {
+                midPlaybackStallJob?.cancel()
+                midPlaybackStallJob = null
             } else if (playbackState == Player.STATE_READY) {
                 hasPlaybackStartedForCurrentStream = true
                 startupWatchdogJob?.cancel()
                 startupWatchdogJob = null
+                midPlaybackStallJob?.cancel()
+                midPlaybackStallJob = null
                 if (midPlaybackRecoveryAttempts > 0 &&
                     (System.currentTimeMillis() - lastMidPlaybackRecoveryAtMs) > RECOVERY_WINDOW_RESET_MS
                 ) {
                     midPlaybackRecoveryAttempts = 0
                 }
                 currentStream?.let { onPlaybackStarted?.invoke(it) }
+            } else if (isBuffering && hasPlaybackStartedForCurrentStream && exoPlayer?.playWhenReady == true && midPlaybackStallJob == null) {
+                startMidPlaybackStallWatchdog()
             }
         }
 
@@ -189,6 +204,8 @@ class NativePlayerEngine(
                 hasPlaybackStartedForCurrentStream = true
                 startupWatchdogJob?.cancel()
                 startupWatchdogJob = null
+                midPlaybackStallJob?.cancel()
+                midPlaybackStallJob = null
                 currentStream?.let { onPlaybackStarted?.invoke(it) }
             }
         }
@@ -274,11 +291,13 @@ class NativePlayerEngine(
                 return
             }
 
+            val isDecodingFailure = error.errorCode == PlaybackException.ERROR_CODE_DECODING_FAILED
             if (stream != null &&
-                StreamErrorRecoveryPolicy.canFailoverToAnotherServer(
-                    hasPlaybackStarted = hasPlaybackStartedForCurrentStream,
-                    isRecoverableIoError = isRecoverableIo
-                ) &&
+                (isDecodingFailure ||
+                    StreamErrorRecoveryPolicy.canFailoverToAnotherServer(
+                        hasPlaybackStarted = hasPlaybackStartedForCurrentStream,
+                        isRecoverableIoError = isRecoverableIo
+                    )) &&
                 onStreamPlaybackFailed?.invoke(stream) == true
             ) {
                 Log.i(TAG, "Automatic multi-provider failover triggered from failed server: ${stream.serverName}")
@@ -337,14 +356,15 @@ class NativePlayerEngine(
             .setExtensionRendererMode(DefaultRenderersFactory.EXTENSION_RENDERER_MODE_PREFER)
             .setEnableDecoderFallback(true)
 
-        // Ultra-low latency playback start: 500ms initial buffer starts video instantly
+        // Balanced adaptive buffer cushions prevent mid-playback micro-stalls on progressive 720p/1080p/4K streams
         val loadControl = DefaultLoadControl.Builder()
             .setBufferDurationsMs(
-                10_000, // Min buffer 10s
-                45_000, // Max buffer 45s
-                500,    // Playback start buffer 0.5s -> INSTANT PLAYBACK START!
-                1_500   // Rebuffer 1.5s
+                20_000, // Min buffer 20s
+                60_000, // Max buffer 60s
+                1_500,  // Playback start buffer 1.5s
+                3_000   // Rebuffer 3.0s
             )
+            .setBackBuffer(15_000, true)
             .setPrioritizeTimeOverSizeThresholds(true)
             .build()
 
@@ -353,6 +373,7 @@ class NativePlayerEngine(
             .setLoadControl(loadControl)
             .build().apply {
                 playWhenReady = true
+                setSeekParameters(SeekParameters.CLOSEST_SYNC)
                 // Keep subtitles off by default until chosen by viewer
                 trackSelectionParameters = trackSelectionParameters.buildUpon()
                     .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, true)
@@ -399,6 +420,8 @@ class NativePlayerEngine(
         lastMidPlaybackRecoveryAtMs = 0L
         currentStream = stream
         lastKnownPositionMs = targetPosition
+        pendingSeekTargetMs = -1L
+        pendingSeekDeadlineElapsedMs = 0L
         selectedVideoQualityIndex = -1
         selectedAudioIndex = -1
 
@@ -449,6 +472,7 @@ class NativePlayerEngine(
     }
 
     private var startupWatchdogJob: kotlinx.coroutines.Job? = null
+    private var midPlaybackStallJob: kotlinx.coroutines.Job? = null
     private var recoveryJob: kotlinx.coroutines.Job? = null
 
     private fun playStreamInternal(
@@ -460,6 +484,8 @@ class NativePlayerEngine(
         val playerInstance = exoPlayer ?: return
         startupWatchdogJob?.cancel()
         startupWatchdogJob = null
+        midPlaybackStallJob?.cancel()
+        midPlaybackStallJob = null
 
         _uiState.value = _uiState.value.copy(errorMessage = null, isBuffering = true)
         Log.i(TAG, "Preparing stream for instant playback [${stream.serverName}]: ${stream.url}")
@@ -511,6 +537,58 @@ class NativePlayerEngine(
                     if (!handled) {
                         Log.w(TAG, "Watchdog: no alternate server available yet, continuing to wait...")
                     }
+                }
+            }
+        }
+    }
+
+    private fun startMidPlaybackStallWatchdog() {
+        val stream = currentStream ?: return
+        midPlaybackStallJob?.cancel()
+        midPlaybackStallJob = scope.launch {
+            var anchorPosMs = exoPlayer?.currentPosition?.coerceAtLeast(0L) ?: 0L
+            var stalledElapsedMs = 0L
+            while (isActive) {
+                delay(2_000L)
+                val activePlayer = exoPlayer ?: return@launch
+                if (!hasPlaybackStartedForCurrentStream ||
+                    currentStream?.url != stream.url ||
+                    !activePlayer.playWhenReady ||
+                    activePlayer.playbackState != Player.STATE_BUFFERING
+                ) {
+                    return@launch
+                }
+                val nowPos = activePlayer.currentPosition.coerceAtLeast(0L)
+                if (kotlin.math.abs(nowPos - anchorPosMs) >= 300L) {
+                    anchorPosMs = nowPos
+                    stalledElapsedMs = 0L
+                    continue
+                }
+                if (android.os.SystemClock.elapsedRealtime() < pendingSeekDeadlineElapsedMs) {
+                    continue
+                }
+                stalledElapsedMs += 2_000L
+                if (stalledElapsedMs >= MID_PLAYBACK_STALL_TIMEOUT_MS) {
+                    val resumePos = nowPos.takeIf { it > 0L } ?: lastKnownPositionMs
+                    Log.w(
+                        TAG,
+                        "Mid-playback stall watchdog: [${stream.serverName}] stalled for ${stalledElapsedMs / 1000}s at ${resumePos}ms"
+                    )
+                    if (onStreamPlaybackFailed?.invoke(stream) == true) {
+                        return@launch
+                    }
+                    if (midPlaybackRecoveryAttempts < StreamErrorRecoveryPolicy.MAX_MID_PLAYBACK_RECOVERY_ATTEMPTS) {
+                        midPlaybackRecoveryAttempts++
+                        lastMidPlaybackRecoveryAtMs = System.currentTimeMillis()
+                        Log.w(TAG, "No alternate server for [${stream.serverName}]; reconnecting at ${resumePos}ms")
+                        playStreamInternal(
+                            stream = stream,
+                            preservePositionMs = resumePos,
+                            autoPlay = true,
+                            enableStartupWatchdog = false
+                        )
+                    }
+                    return@launch
                 }
             }
         }
@@ -771,7 +849,8 @@ class NativePlayerEngine(
                     }
                     val res = if (format.width > 0 && format.height > 0) "${format.width}x${format.height}" else ""
                     val bitrateVal = if (format.bitrate > 0) format.bitrate else format.peakBitrate
-                    val cleanLabel = if (format.height > 0) "${format.height}p" else TrackFormatter.videoTitle(format)
+                    val cleanLabel = formatStandardResolutionLabel(format.width, format.height)
+                        ?: TrackFormatter.videoTitle(format)
                     val codecStr = format.codecs?.trim().orEmpty()
                     rawVideoTracks.add(
                         VideoQualityInfo(
@@ -793,7 +872,8 @@ class NativePlayerEngine(
             val sortedVideos = rawVideoTracks.sortedWith(
                 compareByDescending<VideoQualityInfo> {
                     val group = tracks.groups.getOrNull(it.groupIndex)
-                    group?.getTrackFormat(it.trackIndexInGroup)?.height ?: 0
+                    val fmt = group?.getTrackFormat(it.trackIndexInGroup)
+                    maxOf(fmt?.width ?: 0, fmt?.height ?: 0)
                 }.thenByDescending {
                     val group = tracks.groups.getOrNull(it.groupIndex)
                     val fmt = group?.getTrackFormat(it.trackIndexInGroup)
@@ -1307,21 +1387,39 @@ class NativePlayerEngine(
     }
 
     fun seekTo(positionMs: Long) {
-        val target = positionMs.coerceAtLeast(0L)
+        val dur = exoPlayer?.duration ?: C.TIME_UNSET
+        val target = if (dur > 0L && dur != C.TIME_UNSET) {
+            positionMs.coerceIn(0L, dur)
+        } else {
+            positionMs.coerceAtLeast(0L)
+        }
         lastKnownPositionMs = target
+        pendingSeekTargetMs = target
+        pendingSeekDeadlineElapsedMs = SystemClock.elapsedRealtime() + 2_800L
+        _uiState.value = _uiState.value.copy(currentPositionMs = target)
         exoPlayer?.seekTo(target)
     }
 
     fun seekBy(offsetMs: Long) {
         exoPlayer?.let { player ->
             val dur = player.duration
-            val target = player.currentPosition + offsetMs
-            val newPos = if (dur > 0L) {
+            val basePos = if (pendingSeekTargetMs >= 0L &&
+                SystemClock.elapsedRealtime() < pendingSeekDeadlineElapsedMs
+            ) {
+                pendingSeekTargetMs
+            } else {
+                player.currentPosition
+            }
+            val target = basePos + offsetMs
+            val newPos = if (dur > 0L && dur != C.TIME_UNSET) {
                 target.coerceIn(0L, dur)
             } else {
                 target.coerceAtLeast(0L)
             }
             lastKnownPositionMs = newPos
+            pendingSeekTargetMs = newPos
+            pendingSeekDeadlineElapsedMs = SystemClock.elapsedRealtime() + 2_800L
+            _uiState.value = _uiState.value.copy(currentPositionMs = newPos)
             player.seekTo(newPos)
         }
     }
@@ -1331,15 +1429,29 @@ class NativePlayerEngine(
             while (isActive) {
                 exoPlayer?.let { player ->
                     if (player.playbackState == Player.STATE_READY || player.playbackState == Player.STATE_BUFFERING) {
-                        val pos = player.currentPosition.coerceAtLeast(0L)
-                        if (player.playbackState == Player.STATE_READY || pos > 0L) {
-                            lastKnownPositionMs = pos
+                        val rawPos = player.currentPosition.coerceAtLeast(0L)
+                        val pending = pendingSeekTargetMs
+                        val reportedPos = if (pending >= 0L) {
+                            val settled = (player.playbackState == Player.STATE_READY &&
+                                kotlin.math.abs(rawPos - pending) <= 3_500L) ||
+                                SystemClock.elapsedRealtime() >= pendingSeekDeadlineElapsedMs
+                            if (settled) {
+                                pendingSeekTargetMs = -1L
+                                rawPos
+                            } else {
+                                pending
+                            }
+                        } else {
+                            rawPos
+                        }
+                        if (player.playbackState == Player.STATE_READY || reportedPos > 0L) {
+                            lastKnownPositionMs = reportedPos
                         }
                         val dur = player.duration.coerceAtLeast(0L)
                         val buf = player.bufferedPercentage
-                        onPositionUpdate?.invoke(pos)
+                        onPositionUpdate?.invoke(reportedPos)
                         _uiState.value = _uiState.value.copy(
-                            currentPositionMs = pos,
+                            currentPositionMs = reportedPos,
                             durationMs = if (dur == C.TIME_UNSET) 0L else dur,
                             bufferedPercentage = buf
                         )
@@ -1353,6 +1465,8 @@ class NativePlayerEngine(
     fun release() {
         startupWatchdogJob?.cancel()
         startupWatchdogJob = null
+        midPlaybackStallJob?.cancel()
+        midPlaybackStallJob = null
         recoveryJob?.cancel()
         recoveryJob = null
         exoPlayer?.removeListener(playerListener)
@@ -1363,6 +1477,23 @@ class NativePlayerEngine(
     companion object {
         private const val TAG = "NativePlayerEngine"
         private const val RECOVERY_WINDOW_RESET_MS = 60_000L
+        private const val MID_PLAYBACK_STALL_TIMEOUT_MS = 12_000L
+
+        /**
+         * Normalizes letterboxed cinema dimensions (e.g. `1920x804` -> `"1080p"`, `3840x1608` -> `"4K"`)
+         * while preserving exact pixel dimensions in [VideoQualityInfo.resolution].
+         */
+        internal fun formatStandardResolutionLabel(width: Int, height: Int): String? {
+            if (width <= 0 && height <= 0) return null
+            return when {
+                width >= 3800 || height >= 2100 -> "4K"
+                width >= 1900 || height >= 1000 -> "1080p"
+                width >= 1260 || height >= 680 -> "720p"
+                width >= 820 || height >= 460 -> "480p"
+                height > 0 -> "${height}p"
+                else -> null
+            }
+        }
     }
 }
 
@@ -1455,17 +1586,38 @@ object StreamErrorRecoveryPolicy {
 
     fun selectNextFailoverCandidateUrl(
         availableUrls: List<Pair<String, String>>,
-        failedUrls: Set<String>
+        failedUrls: Set<String>,
+        urlQualities: Map<String, String> = emptyMap(),
+        preferredQualityBadge: String? = null
     ): String? {
         val failedHosts = failedUrls.mapNotNullTo(HashSet()) { extractHostOrNull(it) }
         val nonFailed = availableUrls.filter { it.first !in failedUrls }
         if (nonFailed.isEmpty()) return null
+
+        fun isPlayableNonGDrive(server: String) = !server.equals("GDrive (download only)", ignoreCase = true)
+        fun isDiffHost(url: String) = extractHostOrNull(url)?.let { it !in failedHosts } ?: true
+
+        if (!preferredQualityBadge.isNullOrBlank()) {
+            val sameQuality = nonFailed.filter {
+                urlQualities[it.first]?.equals(preferredQualityBadge, ignoreCase = true) == true
+            }
+            val sameQualityHealthy = sameQuality.firstOrNull { (url, server) ->
+                isPlayableNonGDrive(server) &&
+                    !server.equals("CF Mirror", ignoreCase = true) &&
+                    isDiffHost(url)
+            } ?: sameQuality.firstOrNull { (url, server) ->
+                isPlayableNonGDrive(server) && isDiffHost(url)
+            } ?: sameQuality.firstOrNull { (_, server) ->
+                isPlayableNonGDrive(server)
+            }
+            if (sameQualityHealthy != null) return sameQualityHealthy.first
+        }
+
         val differentHostPlayable = nonFailed.firstOrNull { (url, server) ->
-            !server.equals("GDrive (download only)", ignoreCase = true) &&
-                (extractHostOrNull(url)?.let { it !in failedHosts } ?: true)
+            isPlayableNonGDrive(server) && isDiffHost(url)
         }
         return differentHostPlayable?.first
-            ?: nonFailed.firstOrNull { !it.second.equals("GDrive (download only)", ignoreCase = true) }?.first
+            ?: nonFailed.firstOrNull { isPlayableNonGDrive(it.second) }?.first
             ?: nonFailed.first().first
     }
 

@@ -20,8 +20,8 @@ object NetworkClient {
     private const val CONNECT_TIMEOUT_SECONDS = 20L
     private const val READ_TIMEOUT_SECONDS = 25L
     private const val WRITE_TIMEOUT_SECONDS = 20L
-    private const val MEDIA_CONNECT_TIMEOUT_SECONDS = 60L
-    private const val MEDIA_READ_TIMEOUT_SECONDS = 60L
+    private const val MEDIA_CONNECT_TIMEOUT_SECONDS = 15L
+    private const val MEDIA_READ_TIMEOUT_SECONDS = 20L
 
     val connectionPool = ConnectionPool(15, 5, TimeUnit.MINUTES)
 

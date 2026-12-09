@@ -10,8 +10,8 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.gestures.detectHorizontalDragGestures
-import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
@@ -65,6 +65,7 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -729,6 +730,9 @@ private fun SleekPlayerSeekbar(
 ) {
     var widthPx by remember { mutableIntStateOf(1) }
     var activeFraction by remember { mutableFloatStateOf(progressFraction) }
+    val currentOnDragStart by rememberUpdatedState(onDragStart)
+    val currentOnDragUpdate by rememberUpdatedState(onDragUpdate)
+    val currentOnDragEnd by rememberUpdatedState(onDragEnd)
 
     LaunchedEffect(progressFraction, isDragging) {
         if (!isDragging) {
@@ -738,35 +742,34 @@ private fun SleekPlayerSeekbar(
 
     Box(
         modifier = modifier
-            .height(28.dp)
+            .height(34.dp)
             .onSizeChanged { widthPx = it.width.coerceAtLeast(1) }
             .pointerInput(Unit) {
-                detectTapGestures { offset ->
-                    val frac = (offset.x / widthPx.toFloat()).coerceIn(0f, 1f)
-                    activeFraction = frac
-                    onDragEnd(frac)
-                }
-            }
-            .pointerInput(Unit) {
-                detectHorizontalDragGestures(
-                    onDragStart = { offset ->
-                        val frac = (offset.x / widthPx.toFloat()).coerceIn(0f, 1f)
-                        activeFraction = frac
-                        onDragStart(frac)
-                    },
-                    onHorizontalDrag = { change, _ ->
-                        change.consume()
-                        val frac = (change.position.x / widthPx.toFloat()).coerceIn(0f, 1f)
-                        activeFraction = frac
-                        onDragUpdate(frac)
-                    },
-                    onDragEnd = {
-                        onDragEnd(activeFraction)
-                    },
-                    onDragCancel = {
-                        onDragEnd(activeFraction)
+                awaitEachGesture {
+                    val down = awaitFirstDown(requireUnconsumed = false)
+                    down.consume()
+                    val totalW = size.width.coerceAtLeast(1).toFloat()
+                    var latestFrac = (down.position.x / totalW).coerceIn(0f, 1f)
+                    activeFraction = latestFrac
+                    currentOnDragStart(latestFrac)
+
+                    var pointerDown = true
+                    while (pointerDown) {
+                        val event = awaitPointerEvent()
+                        val change = event.changes.firstOrNull { it.id == down.id } ?: break
+                        if (!change.pressed) {
+                            change.consume()
+                            pointerDown = false
+                        } else {
+                            change.consume()
+                            val liveW = size.width.coerceAtLeast(1).toFloat()
+                            latestFrac = (change.position.x / liveW).coerceIn(0f, 1f)
+                            activeFraction = latestFrac
+                            currentOnDragUpdate(latestFrac)
+                        }
                     }
-                )
+                    currentOnDragEnd(latestFrac)
+                }
             },
         contentAlignment = Alignment.Center
     ) {

@@ -158,5 +158,23 @@ class StreamErrorRecoveryPolicyTest {
             failedUrls = setOf("https://bad-cdn.example.com/a.mp4")
         )
         assertEquals("https://pixeldrain.com/api/file/123", nextUrl)
+
+        val sameQualityUrl = StreamErrorRecoveryPolicy.selectNextFailoverCandidateUrl(
+            availableUrls = listOf(
+                "https://bad-cdn.example.com/1080p-a.mkv" to "CF Storage",
+                "https://slow-mirror.example.com/1080p-b.mkv" to "CF Mirror",
+                "https://good-720p.example.com/720p.mkv" to "CF Storage",
+                "https://good-1080p.example.com/1080p-c.mkv" to "Pixeldrain"
+            ),
+            failedUrls = setOf("https://bad-cdn.example.com/1080p-a.mkv"),
+            urlQualities = mapOf(
+                "https://bad-cdn.example.com/1080p-a.mkv" to "1080p",
+                "https://slow-mirror.example.com/1080p-b.mkv" to "1080p",
+                "https://good-720p.example.com/720p.mkv" to "720p",
+                "https://good-1080p.example.com/1080p-c.mkv" to "1080p"
+            ),
+            preferredQualityBadge = "1080p"
+        )
+        assertEquals("https://good-1080p.example.com/1080p-c.mkv", sameQualityUrl)
     }
 }

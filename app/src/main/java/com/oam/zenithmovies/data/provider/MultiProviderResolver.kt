@@ -117,7 +117,8 @@ object MultiProviderResolver {
             val sortedCached = sortStreams(cached, preferredServer, preferredAudio)
             Log.i(TAG, "Instant StreamCacheManager hit for tmdbId=$tmdbId (${sortedCached.size} streams). Starting playback immediately!")
             onStreamsUpdated(sortedCached)
-            val fastFirst = sortedCached.firstOrNull { it.serverName != "GDrive (download only)" }
+            val fastFirst = sortedCached.firstOrNull { !ProviderCloudSupport.isLowReliabilityOrNoRangeStream(it.serverName, it.url) }
+                ?: sortedCached.firstOrNull { !it.serverName.equals("GDrive (download only)", ignoreCase = true) }
                 ?: sortedCached.firstOrNull()
             if (fastFirst != null) {
                 onFirstStream(fastFirst)
@@ -195,20 +196,20 @@ object MultiProviderResolver {
                     val isAudioMatch = (wantsHindi && (item.audioInfo.contains("Hindi", ignoreCase = true) || item.audioInfo.contains("Multi", ignoreCase = true) || item.audioInfo.contains("Dual", ignoreCase = true) || item.isMultiAudio)) ||
                         (!preferredAudio.isNullOrBlank() && item.audioInfo.contains(preferredAudio, ignoreCase = true))
 
-                    val isPlayableDirect = item.serverName != "GDrive (download only)"
+                    val isPlayableDirect = !ProviderCloudSupport.isLowReliabilityOrNoRangeStream(item.serverName, item.url)
 
                     if (isServerMatch) {
                         shouldEmitFirst = true
                         firstEmitted.set(true)
-                    } else if (item.serverName == "CF Storage" && firstEmitted.compareAndSet(false, true)) {
+                    } else if (isPlayableDirect && item.serverName == "CF Storage" && firstEmitted.compareAndSet(false, true)) {
                         shouldEmitFirst = true
-                    } else if (item.serverName == "CF Worker" && firstEmitted.compareAndSet(false, true)) {
+                    } else if (isPlayableDirect && item.serverName == "CF Worker" && firstEmitted.compareAndSet(false, true)) {
                         shouldEmitFirst = true
-                    } else if (item.serverName == "Gofile" && firstEmitted.compareAndSet(false, true)) {
+                    } else if (isPlayableDirect && item.serverName == "Gofile" && firstEmitted.compareAndSet(false, true)) {
                         shouldEmitFirst = true
-                    } else if (item.serverName == "Pixeldrain" && firstEmitted.compareAndSet(false, true)) {
+                    } else if (isPlayableDirect && item.serverName == "Pixeldrain" && firstEmitted.compareAndSet(false, true)) {
                         shouldEmitFirst = true
-                    } else if (item.serverName == "filepress" && firstEmitted.compareAndSet(false, true)) {
+                    } else if (isPlayableDirect && item.serverName == "filepress" && firstEmitted.compareAndSet(false, true)) {
                         shouldEmitFirst = true
                     } else if (isPlayableDirect && isAudioMatch && firstEmitted.compareAndSet(false, true)) {
                         shouldEmitFirst = true
@@ -403,20 +404,45 @@ object MultiProviderResolver {
             }.thenBy { item ->
                 if (preferredAudio != null && item.audioInfo.contains(preferredAudio, ignoreCase = true)) 0 else 1
             }.thenBy { item ->
-                if (item.providerId.equals("vidlink", ignoreCase = true) ||
-                    item.providerId.equals("vidfast", ignoreCase = true)
-                ) 9
-                else serverPriority[item.serverName] ?: 5
+                serverPriorityScore(item)
             }.thenByDescending { item ->
-                when {
-                    item.qualityBadge.contains("1080", true) || item.serverName.contains("1080", true) -> 4
-                    item.qualityBadge.contains("720", true) || item.serverName.contains("720", true) -> 3
-                    item.qualityBadge.contains("480", true) || item.serverName.contains("480", true) -> 2
-                    item.qualityBadge.contains("360", true) || item.serverName.contains("360", true) -> 1
-                    else -> 0
-                }
+                qualityTierScore(item)
+            }.thenByDescending { item ->
+                ProviderCloudSupport.streamReliabilityScore(item)
             }
         )
+    }
+
+    internal fun serverPriorityScore(item: StreamItem): Int {
+        if (item.providerId.equals("vidlink", ignoreCase = true) ||
+            item.providerId.equals("vidfast", ignoreCase = true)
+        ) {
+            return 9
+        }
+        return when {
+            item.serverName.equals("GDrive (download only)", ignoreCase = true) ||
+                item.serverName.equals("Instant Download", ignoreCase = true) ||
+                item.url.contains("googleusercontent.com", ignoreCase = true) -> 10
+            item.serverName.equals("CF Storage", ignoreCase = true) ->
+                if (ProviderCloudSupport.isThrottledFslR2Url(item.url)) 4 else 1
+            item.serverName.equals("CF Worker", ignoreCase = true) -> 2
+            item.serverName.equals("Pixeldrain", ignoreCase = true) ||
+                item.serverName.equals("Gofile", ignoreCase = true) -> 3
+            item.serverName.equals("CF Mirror", ignoreCase = true) -> 4
+            else -> VegaMoviesProvider.SERVER_PRIORITY_MAP[item.serverName] ?: 5
+        }
+    }
+
+    internal fun qualityTierScore(item: StreamItem): Int {
+        val label = "${item.qualityBadge} ${item.serverName}"
+        return when {
+            label.contains("4k", true) || label.contains("2160", true) -> 5
+            label.contains("1080", true) -> 4
+            label.contains("720", true) -> 3
+            label.contains("480", true) -> 2
+            label.contains("360", true) -> 1
+            else -> 0
+        }
     }
 
     /**
