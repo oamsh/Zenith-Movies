@@ -2,7 +2,11 @@ package com.oam.zenithmovies.data.provider
 
 import com.oam.zenithmovies.streaming.model.StreamItem
 import com.oam.zenithmovies.streaming.model.StreamMediaType
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
+import java.util.concurrent.atomic.AtomicInteger
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Protocol
@@ -1034,5 +1038,303 @@ class HdHub4uAndMoviesModTest {
         assertEquals(150, ProviderCloudSupport.streamReliabilityScore(fastDlGoogle))
         assertEquals(150, ProviderCloudSupport.streamReliabilityScore(instantDownload))
         assertEquals(10, MultiProviderResolver.serverPriorityScore(instantDownload))
+    }
+
+    @Test
+    fun cfWorkerRanksBelowReliableMirrorsAndFailsProbeOnSecondChunk403() = runBlocking {
+        val cfWorker = ProviderCloudSupport.buildDirectStream(
+            url = "https://purple-fire-deb1.maxifi91007948.workers.dev/abc::def/123/movie.mkv",
+            serverName = "CF Worker",
+            title = "Apocalypse Z 4K",
+            qualityBadge = "4K",
+            providerId = "hdhub4u",
+            providerName = "HDHub4u"
+        )
+        val pixeldrain = ProviderCloudSupport.buildDirectStream(
+            url = "https://pixeldrain.dev/api/file/abc123?download",
+            serverName = "Pixeldrain",
+            title = "Apocalypse Z 4K",
+            qualityBadge = "4K",
+            providerId = "hdhub4u",
+            providerName = "HDHub4u"
+        )
+        val cfStorage = ProviderCloudSupport.buildDirectStream(
+            url = "https://t3.r2.cloudflarestorage.com/hub/movie.mkv",
+            serverName = "CF Storage",
+            title = "Apocalypse Z 4K",
+            qualityBadge = "4K",
+            providerId = "hdhub4u",
+            providerName = "HDHub4u"
+        )
+
+        assertTrue(ProviderCloudSupport.isLowReliabilityOrNoRangeStream(cfWorker.serverName, cfWorker.url))
+        assertTrue(ProviderCloudSupport.streamReliabilityScore(pixeldrain) > ProviderCloudSupport.streamReliabilityScore(cfWorker))
+        assertTrue(MultiProviderResolver.serverPriorityScore(pixeldrain) < MultiProviderResolver.serverPriorityScore(cfWorker))
+
+        val sorted = MultiProviderResolver.sortStreams(listOf(cfWorker, pixeldrain, cfStorage))
+        assertEquals("CF Storage", sorted[0].serverName)
+        assertEquals("Pixeldrain", sorted[1].serverName)
+        assertEquals("CF Worker", sorted[2].serverName)
+
+        // Probe 1 (bytes=0-65535) returns 206, Probe 2 (bytes=65536-131071) returns 403 JSON quota exceeded
+        val fakeArbiterClient = OkHttpClient.Builder()
+            .addInterceptor { chain ->
+                val req = chain.request()
+                val range = req.header("Range").orEmpty()
+                if (range == "bytes=0-65535") {
+                    Response.Builder()
+                        .request(req)
+                        .protocol(Protocol.HTTP_1_1)
+                        .code(206)
+                        .message("Partial Content")
+                        .addHeader("Content-Type", "video/x-matroska")
+                        .addHeader("Content-Range", "bytes 0-65535/1000000")
+                        .body(ByteArray(1024).toResponseBody("video/x-matroska".toMediaType()))
+                        .build()
+                } else {
+                    Response.Builder()
+                        .request(req)
+                        .protocol(Protocol.HTTP_1_1)
+                        .code(403)
+                        .message("Forbidden")
+                        .addHeader("Content-Type", "text/html;charset=UTF-8")
+                        .body("""{"error":{"code":403,"reason":"downloadQuotaExceeded"}}""".toResponseBody("text/html".toMediaType()))
+                        .build()
+                }
+            }
+            .build()
+
+        val probe = com.oam.zenithmovies.streaming.engine.StreamFastArbiter.probeStream(cfWorker, fakeArbiterClient)
+        assertFalse(probe.isHealthy)
+        assertTrue(probe.failureReason.orEmpty().contains("403"))
+    }
+
+    @Test
+    fun multiProviderResolverCoalescesConcurrentCallsForSameTitle() = runBlocking {
+        val extractorCalls = AtomicInteger(0)
+        MultiProviderResolver.metadataResolverOverrideForTest = { tmdbId, title, isTv, season, episode ->
+            MultiProviderResolver.ResolvedMediaMeta(
+                tmdbId = tmdbId,
+                imdbId = "tt4154796",
+                title = title,
+                year = "2019",
+                releaseDate = "2019-04-24",
+                isTv = isTv,
+                season = season,
+                episode = episode
+            )
+        }
+        MultiProviderResolver.primaryExtractorOverrideForTest = { _, _, _, _, _, _, onStreamFound ->
+            extractorCalls.incrementAndGet()
+            val first = ProviderCloudSupport.buildDirectStream(
+                url = "https://pixeldrain.dev/api/file/coalesce1",
+                serverName = "Pixeldrain",
+                title = "Avengers Endgame",
+                qualityBadge = "1080p",
+                providerId = "vegamovies",
+                providerName = "VegaMovies"
+            )
+            delay(120)
+            onStreamFound(first)
+            delay(250)
+            listOf(first)
+        }
+
+        val caller1First = mutableListOf<String>()
+        val caller2First = mutableListOf<String>()
+        val caller2Updated = mutableListOf<Int>()
+
+        val job1 = async {
+            MultiProviderResolver.resolveAllStreams(
+                tmdbId = 29953401,
+                initialTitle = "Avengers: Endgame",
+                isTv = false,
+                season = 1,
+                episode = 1,
+                onFirstStream = { caller1First.add(it.serverName) },
+                onStreamsUpdated = {}
+            )
+        }
+        delay(180) // Join after first stream emitted, before primary extractor finishes
+        val job2 = async {
+            MultiProviderResolver.resolveAllStreams(
+                tmdbId = 29953401,
+                initialTitle = "Avengers: Endgame",
+                isTv = false,
+                season = 1,
+                episode = 1,
+                onFirstStream = { caller2First.add(it.serverName) },
+                onStreamsUpdated = { caller2Updated.add(it.size) }
+            )
+        }
+
+        val (res1, res2) = listOf(job1, job2).awaitAll()
+        assertEquals(1, extractorCalls.get())
+        assertEquals(listOf("Pixeldrain"), caller1First)
+        assertEquals(listOf("Pixeldrain"), caller2First)
+        assertTrue(caller2Updated.any { it >= 1 })
+        assertEquals(1, res1.size)
+        assertEquals(1, res2.size)
+    }
+
+    @Test
+    fun multiProviderResolverHedgesSecondaryWhenPrimaryIsSlow() = runBlocking {
+        MultiProviderResolver.metadataResolverOverrideForTest = { tmdbId, title, isTv, season, episode ->
+            MultiProviderResolver.ResolvedMediaMeta(
+                tmdbId = tmdbId,
+                imdbId = "tt9990001",
+                title = title,
+                year = "2026",
+                releaseDate = "2026-01-01",
+                isTv = isTv,
+                season = season,
+                episode = episode
+            )
+        }
+        val firstAtMs = AtomicInteger(0)
+        val startMs = System.currentTimeMillis()
+        MultiProviderResolver.primaryExtractorOverrideForTest = { _, _, _, _, _, _, _ ->
+            delay(3_600)
+            emptyList()
+        }
+        MultiProviderResolver.hdHubExtractorOverrideForTest = { _, _, _, _, _, _, onStreamFound ->
+            val hedged = ProviderCloudSupport.buildDirectStream(
+                url = "https://hdhub-hedge.mock/stream.mkv",
+                serverName = "CF Storage",
+                title = "Slow Primary Movie",
+                qualityBadge = "1080p",
+                providerId = "hdhub4u",
+                providerName = "HDHub4u"
+            )
+            onStreamFound(hedged)
+            listOf(hedged)
+        }
+        MultiProviderResolver.moviesModExtractorOverrideForTest = { _, _, _, _, _, _, _ -> emptyList() }
+
+        var firstServer: String? = null
+        val results = MultiProviderResolver.resolveAllStreams(
+            tmdbId = 9990001,
+            initialTitle = "Slow Primary Movie",
+            isTv = false,
+            season = 1,
+            episode = 1,
+            onFirstStream = {
+                firstServer = it.serverName
+                firstAtMs.set((System.currentTimeMillis() - startMs).toInt())
+            },
+            onStreamsUpdated = {}
+        )
+        assertEquals("CF Storage", firstServer)
+        assertTrue("Expected hedged stream before primary 3600ms timeout, took ${firstAtMs.get()}ms", firstAtMs.get() < 3_400)
+        assertEquals(1, results.size)
+    }
+
+    @Test
+    fun vegadriveExtractorEmitsFastProviderBeforeSlowProviderFinishes() = runBlocking {
+        val incrementalTimes = mutableListOf<Pair<String, Long>>()
+        val startMs = System.currentTimeMillis()
+        val client = OkHttpClient.Builder()
+            .followRedirects(false)
+            .followSslRedirects(false)
+            .addInterceptor { chain ->
+                val req = chain.request()
+                val url = req.url.toString()
+                when {
+                    url == "https://one.vegadrive.mock/s/abc123" -> {
+                        Response.Builder()
+                            .request(req)
+                            .protocol(Protocol.HTTP_1_1)
+                            .code(200)
+                            .message("OK")
+                            .body("<html></html>".toResponseBody("text/html".toMediaType()))
+                            .build()
+                    }
+                    url == "https://one.vegadrive.mock/d/abc123/pixeldrain" -> {
+                        Response.Builder()
+                            .request(req)
+                            .protocol(Protocol.HTTP_1_1)
+                            .code(302)
+                            .message("Found")
+                            .addHeader("Location", "https://pixeldrain.dev/u/fast999")
+                            .body(ByteArray(0).toResponseBody(null))
+                            .build()
+                    }
+                    url.contains("/d/abc123/transferit") -> {
+                        Thread.sleep(900)
+                        Response.Builder()
+                            .request(req)
+                            .protocol(Protocol.HTTP_1_1)
+                            .code(404)
+                            .message("Not Found")
+                            .body(ByteArray(0).toResponseBody(null))
+                            .build()
+                    }
+                    else -> {
+                        Response.Builder()
+                            .request(req)
+                            .protocol(Protocol.HTTP_1_1)
+                            .code(404)
+                            .message("Not Found")
+                            .body(ByteArray(0).toResponseBody(null))
+                            .build()
+                    }
+                }
+            }
+            .build()
+
+        val all = VegadriveExtractor.extract(
+            vegadriveUrl = "https://one.vegadrive.mock/s/abc123",
+            candidate = VegaMoviesProvider.VegaReleaseCandidate("Test (2026) 1080p", "https://one.vegadrive.mock/s/abc123", "1080p", "Hindi", ""),
+            audioBadge = "Hindi",
+            detectedLangs = listOf("hi"),
+            isMulti = false,
+            userAgent = "TestUA",
+            clientOverride = client,
+            onStreamFound = { stream ->
+                synchronized(incrementalTimes) {
+                    incrementalTimes.add(stream.serverName to (System.currentTimeMillis() - startMs))
+                }
+            }
+        )
+        assertEquals(1, all.size)
+        assertEquals(1, incrementalTimes.size)
+        assertEquals("Pixeldrain", incrementalTimes.first().first)
+        assertTrue(
+            "Expected Pixeldrain callback before slow sibling 900ms sleep finished (got ${incrementalTimes.first().second}ms)",
+            incrementalTimes.first().second < 750L
+        )
+    }
+
+    @Test
+    fun providerCloudSupportRegistrySingleFlightsAndCachesAllProviders() {
+        ProviderCloudSupport.resetForTest()
+        val fetchCount = AtomicInteger(0)
+        val registryJson = """
+            {
+              "Vega": {"url": "https://vegamoviez.cv/"},
+              "drive": {"url": "https://new6.moviesdrive.cyou"},
+              "hdhub": {"url": "https://new18.hdhub4u.cl"},
+              "Moviesmod": {"url": "https://moviesmod.free"}
+            }
+        """.trimIndent()
+        val fakeClient = OkHttpClient.Builder()
+            .addInterceptor { chain ->
+                fetchCount.incrementAndGet()
+                Response.Builder()
+                    .request(chain.request())
+                    .protocol(Protocol.HTTP_1_1)
+                    .code(200)
+                    .message("OK")
+                    .body(registryJson.toResponseBody("application/json".toMediaType()))
+                    .build()
+            }
+            .build()
+
+        ProviderCloudSupport.ensureDynamicRegistryLoaded(force = false, client = fakeClient)
+        assertEquals("https://vegamoviez.cv", ProviderCloudSupport.getDynamicUrl("Vega", "https://fallback", fakeClient))
+        assertEquals("https://new6.moviesdrive.cyou", ProviderCloudSupport.getDynamicUrl("drive", "https://fallback", fakeClient))
+        assertEquals("https://new18.hdhub4u.cl", ProviderCloudSupport.getDynamicUrl("hdhub", "https://fallback", fakeClient))
+        assertEquals("https://moviesmod.free", ProviderCloudSupport.getDynamicUrl("Moviesmod", "https://fallback", fakeClient))
+        assertEquals(1, fetchCount.get())
     }
 }

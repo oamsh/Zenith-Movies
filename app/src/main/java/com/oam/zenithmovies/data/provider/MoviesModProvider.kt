@@ -3,6 +3,9 @@ package com.oam.zenithmovies.data.provider
 import android.util.Log
 import com.oam.zenithmovies.streaming.model.StreamItem
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.supervisorScope
 import kotlinx.coroutines.withContext
 import okhttp3.FormBody
 import okhttp3.OkHttpClient
@@ -76,40 +79,54 @@ object MoviesModProvider {
 
         val collected = mutableListOf<StreamItem>()
         val seenUrls = mutableSetOf<String>()
+        val lock = Any()
 
         for (hit in hits.take(2)) {
             val postHtml = fetchHtml(hit.url, referer = "$baseUrl/") ?: continue
             if (ProviderCloudSupport.isCloudflareChallenge(postHtml)) continue
 
-            val qualityLinks = extractPostDownloadLinks(postHtml, hit.url, isTv, season)
-            for (qLink in qualityLinks.take(3)) {
-                val episodeTargetLinks = extractArchiveTargetLinks(
-                    archiveUrl = qLink.url,
-                    referer = hit.url,
-                    isTv = isTv,
-                    episode = episode
-                )
-                val candidates = episodeTargetLinks.ifEmpty { listOf(qLink.url) }
-                for (target in candidates.take(3)) {
-                    val resolved = resolveHopAndExtract(
-                        initialUrl = target,
-                        referer = qLink.url,
-                        postTitle = hit.title,
-                        qualityBadge = qLink.qualityBadge,
-                        isTv = isTv,
-                        episode = episode
-                    )
-                    for (stream in resolved) {
-                        if (seenUrls.add(stream.url)) {
-                            collected.add(stream)
-                            onStreamFound(stream)
+            val qualityLinks = extractPostDownloadLinks(postHtml, hit.url, isTv, season).take(3)
+            if (qualityLinks.isNotEmpty()) {
+                supervisorScope {
+                    qualityLinks.map { qLink ->
+                        async {
+                            val episodeTargetLinks = extractArchiveTargetLinks(
+                                archiveUrl = qLink.url,
+                                referer = hit.url,
+                                isTv = isTv,
+                                episode = episode
+                            )
+                            val candidates = episodeTargetLinks.ifEmpty { listOf(qLink.url) }.take(3)
+                            candidates.map { target ->
+                                async {
+                                    val resolved = resolveHopAndExtract(
+                                        initialUrl = target,
+                                        referer = qLink.url,
+                                        postTitle = hit.title,
+                                        qualityBadge = qLink.qualityBadge,
+                                        isTv = isTv,
+                                        episode = episode
+                                    )
+                                    for (stream in resolved) {
+                                        val added = synchronized(lock) {
+                                            if (collected.size < 6 && seenUrls.add(stream.url)) {
+                                                collected.add(stream)
+                                                true
+                                            } else {
+                                                false
+                                            }
+                                        }
+                                        if (added) {
+                                            onStreamFound(stream)
+                                        }
+                                    }
+                                }
+                            }.awaitAll()
                         }
-                    }
-                    if (collected.size >= 6) break
+                    }.awaitAll()
                 }
-                if (collected.isNotEmpty()) break
             }
-            if (collected.isNotEmpty()) break
+            if (synchronized(lock) { collected.isNotEmpty() }) break
         }
 
         Log.i(TAG, "MoviesMod extracted ${collected.size} streams for '$title'")
@@ -691,23 +708,11 @@ object MoviesModProvider {
     }
 
     private fun fetchHtml(url: String, referer: String): String? {
-        return try {
-            val req = Request.Builder()
-                .url(url)
-                .header("User-Agent", ProviderCloudSupport.DESKTOP_USER_AGENT)
-                .header("Referer", referer)
-                .header("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8")
-                .build()
-            activeClient().newCall(req).execute().use { resp ->
-                if (!resp.isSuccessful) {
-                    Log.w(TAG, "MoviesMod HTTP ${resp.code} for $url")
-                    return null
-                }
-                resp.body?.string()
-            }
-        } catch (e: Exception) {
-            Log.w(TAG, "MoviesMod request error for $url: ${e.message}")
-            null
-        }
+        return ProviderCloudSupport.fetchHtmlWithWafFallback(
+            url = url,
+            referer = referer,
+            client = activeClient(),
+            allowWafPrompt = (httpClientOverrideForTest == null)
+        )
     }
 }

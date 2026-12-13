@@ -126,8 +126,15 @@ object AntiCensorshipDns : Dns {
 
     fun setDnsProvider(provider: DnsProvider) {
         activeProvider = provider
-        dnsCache.clear()
+        clearCache()
         Log.i(TAG, "DNS provider switched to: ${provider.displayName}")
+    }
+
+    /**
+     * Clears cached DNS entries (e.g., when VPN or active network interface changes).
+     */
+    fun clearCache() {
+        dnsCache.clear()
     }
 
     fun initFromPreferences(context: android.content.Context) {
@@ -146,10 +153,20 @@ object AntiCensorshipDns : Dns {
     override fun lookup(hostname: String): List<InetAddress> {
         val lowerHost = hostname.lowercase().trim()
         val now = System.currentTimeMillis()
+        val startNs = System.nanoTime()
+
+        fun elapsedMs(): Long = TimeUnit.NANOSECONDS.toMillis((System.nanoTime() - startNs).coerceAtLeast(0L))
 
         // 1. Check TTL-valid in-memory resolved cache
         dnsCache[lowerHost]?.let { entry ->
             if (now < entry.expiresAtMs && entry.addresses.isNotEmpty()) {
+                runCatching {
+                    com.oam.zenithmovies.streaming.diagnostics.StreamingDiagnostics.recordDnsResolution(
+                        lowerHost,
+                        "cache",
+                        0L
+                    )
+                }
                 return entry.addresses
             }
             dnsCache.remove(lowerHost, entry)
@@ -166,6 +183,13 @@ object AntiCensorshipDns : Dns {
             if (systemResult.isNotEmpty()) {
                 val ordered = orderWithNat64(systemResult)
                 putCache(lowerHost, ordered, DEFAULT_FALLBACK_TTL_MS, now)
+                runCatching {
+                    com.oam.zenithmovies.streaming.diagnostics.StreamingDiagnostics.recordDnsResolution(
+                        lowerHost,
+                        "system",
+                        elapsedMs()
+                    )
+                }
                 return ordered
             }
         }
@@ -177,6 +201,13 @@ object AntiCensorshipDns : Dns {
         if (dohOutcome is DohQueryResult.Resolved) {
             val ordered = orderWithNat64(dohOutcome.addresses)
             putCache(lowerHost, ordered, dohOutcome.ttlMs, now)
+            runCatching {
+                com.oam.zenithmovies.streaming.diagnostics.StreamingDiagnostics.recordDnsResolution(
+                    lowerHost,
+                    "doh:${activeProvider.id}",
+                    elapsedMs()
+                )
+            }
             return ordered
         }
 
@@ -186,6 +217,13 @@ object AntiCensorshipDns : Dns {
             if (systemFallback.isNotEmpty()) {
                 val ordered = orderWithNat64(systemFallback)
                 putCache(lowerHost, ordered, DEFAULT_FALLBACK_TTL_MS, now)
+                runCatching {
+                    com.oam.zenithmovies.streaming.diagnostics.StreamingDiagnostics.recordDnsResolution(
+                        lowerHost,
+                        "system_fallback",
+                        elapsedMs()
+                    )
+                }
                 return ordered
             }
         }
@@ -200,6 +238,13 @@ object AntiCensorshipDns : Dns {
                 val ordered = orderWithNat64(addresses)
                 runCatching { Log.w(TAG, "DNS resolution bypassed using hardcoded Anycast IPs for $hostname") }
                 putCache(lowerHost, ordered, DEFAULT_FALLBACK_TTL_MS, now)
+                runCatching {
+                    com.oam.zenithmovies.streaming.diagnostics.StreamingDiagnostics.recordDnsResolution(
+                        lowerHost,
+                        "hardcoded_fallback",
+                        elapsedMs()
+                    )
+                }
                 return ordered
             }
         }

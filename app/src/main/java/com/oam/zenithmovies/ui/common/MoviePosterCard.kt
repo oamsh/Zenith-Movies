@@ -36,6 +36,7 @@ import coil.compose.AsyncImage
 import com.oam.zenithmovies.data.api.HomeMediaItem
 import com.oam.zenithmovies.data.api.MovieDto
 import com.oam.zenithmovies.data.api.TvDto
+import com.oam.zenithmovies.data.provider.vega.VegaPost
 
 /**
  * Shared internal poster card renderer to keep Movie, TV, and mixed Home cards visually consistent
@@ -217,6 +218,27 @@ fun HomeMediaPosterCard(
         subtitle = subtitle,
         posterUrl = item.fullPosterUrl,
         voteAverage = item.voteAverage,
+        isTop10 = isTop10,
+        cardWidth = cardWidth,
+        onClick = onClick
+    )
+}
+
+/**
+ * Poster card for Vega single-provider catalog items.
+ */
+@Composable
+fun VegaPostCard(
+    post: VegaPost,
+    isTop10: Boolean = false,
+    cardWidth: Dp = 124.dp,
+    onClick: () -> Unit
+) {
+    PosterCardContent(
+        title = post.title,
+        subtitle = post.tag?.takeIf { it.isNotBlank() } ?: "Watch",
+        posterUrl = post.imageUrl.takeIf { it.isNotBlank() },
+        voteAverage = 0.0,
         isTop10 = isTop10,
         cardWidth = cardWidth,
         onClick = onClick

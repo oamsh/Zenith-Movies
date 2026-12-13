@@ -1,15 +1,19 @@
 package com.oam.zenithmovies.core.network
 
 import java.io.IOException
+import java.net.ConnectException
+import java.net.NoRouteToHostException
+import java.net.SocketTimeoutException
 import java.net.URI
+import java.net.UnknownHostException
 import java.text.SimpleDateFormat
 import java.util.Locale
 import java.util.TimeZone
 
 /**
- * Tracks upstream rate limits (`HTTP 429`) per host and access denials (`HTTP 403`) per URL
- * so failing/rate-limited streams enter a cooldown instead of hammering the server with retries
- * (aligned with Vega App's `RemoteSourceFailures.kt`).
+ * Tracks upstream rate limits (`HTTP 429`) per host, access denials (`HTTP 403`) per URL,
+ * and network-scoped TCP/DNS unreachable hosts (`STATUS_UNREACHABLE`) so dead endpoints fail
+ * fast instead of stalling subsequent playbacks or failovers.
  */
 internal object RemoteSourceFailures {
 
@@ -21,10 +25,13 @@ internal object RemoteSourceFailures {
 
     private data class Failure(val status: Int, val untilMs: Long)
 
+    internal const val STATUS_UNREACHABLE = 0
+
     private const val MAX_ENTRIES = 128
     private const val DEFAULT_429_MS = 30_000L
     private const val MIN_429_MS = 1_000L
     private const val COOLDOWN_403_MS = 15_000L
+    private const val COOLDOWN_UNREACHABLE_MS = 5 * 60_000L
 
     private val failures = LinkedHashMap<String, Failure>()
 
@@ -70,8 +77,37 @@ internal object RemoteSourceFailures {
             COOLDOWN_403_MS
         }
         val until = nowMs + minOf(delay, Long.MAX_VALUE - nowMs)
+        putFailure(key, status, until)
+    }
+
+    @Synchronized
+    fun recordHostUnreachable(
+        url: String,
+        nowMs: Long = System.currentTimeMillis(),
+        cooldownMs: Long = COOLDOWN_UNREACHABLE_MS
+    ) {
+        val host = extractHost(url)
+        if (host.isBlank() || cooldownMs <= 0L) return
+        val until = nowMs + minOf(cooldownMs, Long.MAX_VALUE - nowMs)
+        putFailure("unreachable:$host", STATUS_UNREACHABLE, until)
+    }
+
+    @Synchronized
+    fun isHostUnreachable(url: String, nowMs: Long = System.currentTimeMillis()): Boolean {
+        val host = extractHost(url)
+        if (host.isBlank()) return false
+        val key = "unreachable:$host"
+        val failure = failures[key] ?: return false
+        if (failure.untilMs <= nowMs) {
+            failures.remove(key)
+            return false
+        }
+        return true
+    }
+
+    private fun putFailure(key: String, status: Int, untilMs: Long) {
         val previous = failures[key]
-        failures[key] = Failure(status, maxOf(until, previous?.untilMs ?: 0L))
+        failures[key] = Failure(status, maxOf(untilMs, previous?.untilMs ?: 0L))
         while (failures.size > MAX_ENTRIES) {
             val iterator = failures.entries.iterator()
             if (iterator.hasNext()) {
@@ -86,19 +122,39 @@ internal object RemoteSourceFailures {
     @Synchronized
     @Throws(Denied::class)
     fun check(url: String, nowMs: Long = System.currentTimeMillis()) {
-        for (key in listOf("host:${extractHost(url)}", "url:$url")) {
+        val host = extractHost(url)
+        for (key in listOf("unreachable:$host", "host:$host", "url:$url")) {
             val failure = failures[key] ?: continue
             if (failure.untilMs <= nowMs) {
                 failures.remove(key)
                 continue
             }
             val seconds = (failure.untilMs - nowMs + 999L) / 1000L
-            val message = if (failure.status == 429) {
-                "Video server rate limited requests (HTTP 429). Wait $seconds seconds before retrying."
-            } else {
-                "Video server denied access (HTTP 403). Try another server or refresh the link."
+            val message = when (failure.status) {
+                STATUS_UNREACHABLE ->
+                    "Video server host is unreachable on the current network (retry in ${seconds}s)."
+                429 ->
+                    "Video server rate limited requests (HTTP 429). Wait $seconds seconds before retrying."
+                else ->
+                    "Video server denied access (HTTP 403). Try another server or refresh the link."
             }
             throw Denied(failure.status, seconds, message)
+        }
+    }
+
+    fun isConnectFailure(throwable: Throwable?): Boolean {
+        return generateSequence(throwable) { it.cause }.any { err ->
+            when (err) {
+                is ConnectException,
+                is NoRouteToHostException,
+                is UnknownHostException -> true
+                is SocketTimeoutException -> {
+                    val msg = err.message.orEmpty()
+                    msg.contains("connect", ignoreCase = true) ||
+                        msg.contains("timed out", ignoreCase = true)
+                }
+                else -> false
+            }
         }
     }
 
@@ -119,6 +175,18 @@ internal object RemoteSourceFailures {
         val host = extractHost(url)
         if (host.isNotBlank()) {
             failures.remove("host:$host")
+            failures.remove("unreachable:$host")
+        }
+    }
+
+    @Synchronized
+    fun clearUnreachableHosts() {
+        val iterator = failures.entries.iterator()
+        while (iterator.hasNext()) {
+            val entry = iterator.next()
+            if (entry.key.startsWith("unreachable:")) {
+                iterator.remove()
+            }
         }
     }
 

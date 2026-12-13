@@ -66,11 +66,12 @@ object VegaMoviesProvider {
 
     internal val SERVER_PRIORITY_MAP = mapOf(
         "CF Storage" to 1,
-        "CF Worker" to 2,
-        "Gofile" to 3,
-        "Pixeldrain" to 4,
-        "Buzzheavier" to 5,
-        "Transfer.it" to 6,
+        "Pixeldrain" to 2,
+        "CF Mirror" to 3,
+        "Gofile" to 4,
+        "Buzzheavier" to 4,
+        "Transfer.it" to 5,
+        "CF Worker" to 6,
         "filepress" to 7,
         "ResumeCloud" to 7,
         "ResumeBot" to 7,
@@ -103,28 +104,25 @@ object VegaMoviesProvider {
             return@withContext
         }
         try {
-            val req = Request.Builder()
-                .url(URLS_ENDPOINT)
-                .header("User-Agent", USER_AGENT)
-                .build()
-            fastClient.newCall(req).execute().use { resp ->
-                if (resp.isSuccessful) {
-                    val jsonStr = resp.body?.string()
-                    if (!jsonStr.isNullOrBlank()) {
-                        val parsed = parseDynamicUrlsJson(jsonStr)
-                        parsed.vegaUrl?.let {
-                            cachedDynamicBaseUrl = it
-                            Log.i(TAG, "Discovered dynamic Vega base URL: $it")
-                        }
-                        parsed.driveUrl?.let {
-                            cachedDynamicDriveBaseUrl = it
-                            Log.i(TAG, "Discovered dynamic Drive base URL: $it")
-                        }
-                        if (parsed.vegaUrl != null || parsed.driveUrl != null) {
-                            cacheExpiryTime = now + URL_CACHE_TTL_MS
-                        }
-                    }
+            ProviderCloudSupport.ensureDynamicRegistryLoaded(force = false)
+            val vegaUrl = ProviderCloudSupport.getDynamicUrl("Vega", "")
+                .takeIf { it.startsWith("http") }
+            val driveUrl = ProviderCloudSupport.getDynamicUrl("drive", "")
+                .takeIf { it.startsWith("http") }
+            vegaUrl?.let {
+                if (cachedDynamicBaseUrl != it) {
+                    Log.i(TAG, "Discovered dynamic Vega base URL: $it")
                 }
+                cachedDynamicBaseUrl = it
+            }
+            driveUrl?.let {
+                if (cachedDynamicDriveBaseUrl != it) {
+                    Log.i(TAG, "Discovered dynamic Drive base URL: $it")
+                }
+                cachedDynamicDriveBaseUrl = it
+            }
+            if (vegaUrl != null || driveUrl != null) {
+                cacheExpiryTime = System.currentTimeMillis() + URL_CACHE_TTL_MS
             }
         } catch (e: Exception) {
             Log.w(TAG, "Dynamic Vega/Drive URL fetch notice: ${e.message}")
@@ -202,16 +200,20 @@ object VegaMoviesProvider {
     }
 
     internal fun resolveCookieForHost(url: String, explicitCookie: String? = null): String? {
-        if (!explicitCookie.isNullOrBlank()) return explicitCookie
-        val host = extractHost(url)
-        if (host.isNotBlank()) {
-            hostWafCookies[host]?.let { return it }
+        if (!explicitCookie.isNullOrBlank()) {
+            return com.oam.zenithmovies.core.network.CookieSyncManager.mergeCookieHeaders(url, explicitCookie)
+                ?: explicitCookie
         }
-        return if (url.contains("hubcloud", true) || url.contains("vcloud", true)) {
+        val host = extractHost(url)
+        val inMemoryOrDefault = if (host.isNotBlank() && hostWafCookies[host] != null) {
+            hostWafCookies[host]
+        } else if (url.contains("hubcloud", true) || url.contains("vcloud", true)) {
             DEFAULT_HUBCLOUD_COOKIE
         } else {
             null
         }
+        return com.oam.zenithmovies.core.network.CookieSyncManager.mergeCookieHeaders(url, inMemoryOrDefault)
+            ?: inMemoryOrDefault
     }
 
     private fun executeIsolatedCall(request: Request): okhttp3.Response {
@@ -224,8 +226,8 @@ object VegaMoviesProvider {
     private val fastClient by lazy {
         NetworkClient.buildBaseClient()
             .cookieJar(okhttp3.CookieJar.NO_COOKIES)
-            .connectTimeout(8, TimeUnit.SECONDS)
-            .readTimeout(10, TimeUnit.SECONDS)
+            .connectTimeout(5, TimeUnit.SECONDS)
+            .readTimeout(8, TimeUnit.SECONDS)
             .followRedirects(true)
             .build()
     }
@@ -381,8 +383,9 @@ object VegaMoviesProvider {
     }
 
     /**
-     * Resolves a prioritized list of [candidates] (fast-tracking candidate #1, then concurrently
-     * resolving up to 5 secondary candidates) into deduplicated streams.
+     * Resolves a prioritized list of [candidates] concurrently (launching top candidates immediately
+     * and streaming each verified server via [onStreamFound] as soon as it resolves without waiting
+     * for slower mirrors on the same release).
      */
     private suspend fun resolveCandidateBatch(
         candidates: List<VegaReleaseCandidate>,
@@ -392,44 +395,34 @@ object VegaMoviesProvider {
         results: MutableList<StreamItem>,
         onStreamFound: (StreamItem) -> Unit
     ) {
-        val topCandidate = candidates.firstOrNull()
-        if (topCandidate != null) {
-            try {
-                val fastStreams = resolveReleaseToStreams(
-                    candidate = topCandidate,
-                    isTv = isTv,
-                    targetEpisode = episode
-                )
-                for (stream in fastStreams) {
-                    if (seenUrls.add(stream.url)) {
-                        results.add(stream)
-                        onStreamFound(stream)
-                        Log.i(TAG, "Fast-track VegaMovies stream ready: [${stream.audioInfo}] ${stream.qualityBadge} -> ${stream.serverName}")
-                    }
+        val lock = results
+        val emitUnique: (StreamItem) -> Unit = { stream ->
+            val added = synchronized(lock) {
+                if (seenUrls.add(stream.url)) {
+                    results.add(stream)
+                    true
+                } else {
+                    false
                 }
-            } catch (e: Exception) {
-                Log.w(TAG, "Notice fast-tracking top Vega candidate: ${e.message}")
+            }
+            if (added) {
+                onStreamFound(stream)
+                Log.i(TAG, "Fast-track VegaMovies stream ready: [${stream.audioInfo}] ${stream.qualityBadge} -> ${stream.serverName}")
             }
         }
 
-        val remainingCandidates = candidates.drop(1).take(5)
-        if (remainingCandidates.isNotEmpty()) {
+        val targetBatch = candidates.take(6)
+        if (targetBatch.isNotEmpty()) {
             supervisorScope {
-                remainingCandidates.map { candidate ->
+                targetBatch.map { candidate ->
                     async {
                         try {
-                            val resolvedDirectStreams = resolveReleaseToStreams(
+                            resolveReleaseToStreams(
                                 candidate = candidate,
                                 isTv = isTv,
-                                targetEpisode = episode
+                                targetEpisode = episode,
+                                onStreamFound = emitUnique
                             )
-                            for (stream in resolvedDirectStreams) {
-                                if (seenUrls.add(stream.url)) {
-                                    results.add(stream)
-                                    onStreamFound(stream)
-                                    Log.i(TAG, "VegaMovies background stream resolved: [${stream.audioInfo}] ${stream.qualityBadge} -> ${stream.serverName}")
-                                }
-                            }
                         } catch (e: Exception) {
                             Log.w(TAG, "Notice resolving Vega candidate '${candidate.fullTitle}': ${e.message}")
                         }
@@ -835,10 +828,20 @@ object VegaMoviesProvider {
     suspend fun resolveReleaseToStreams(
         candidate: VegaReleaseCandidate,
         isTv: Boolean,
-        targetEpisode: Int
+        targetEpisode: Int,
+        onStreamFound: (StreamItem) -> Unit = {}
     ): List<StreamItem> {
-        val streams = mutableListOf<StreamItem>()
+        val streams = java.util.Collections.synchronizedList(mutableListOf<StreamItem>())
+        val localSeenUrls = java.util.Collections.synchronizedSet(mutableSetOf<String>())
         val audioMeta = resolveCandidateAudioMeta(candidate)
+        val emitStream: (StreamItem) -> Unit = { item ->
+            if (item.serverName in SERVER_PRIORITY_MAP && localSeenUrls.add(item.url)) {
+                streams.add(item)
+                onStreamFound(item)
+            } else if (item.serverName !in SERVER_PRIORITY_MAP && localSeenUrls.add(item.url)) {
+                streams.add(item)
+            }
+        }
         var targetUrl = candidate.downloadUrl.trim()
         var pairedVegadriveUrl = ""
 
@@ -850,19 +853,6 @@ object VegaMoviesProvider {
                 if (vd.isNotBlank()) pairedVegadriveUrl = vd
                 if (hc.isNotBlank()) targetUrl = hc else targetUrl = vd
             }
-        }
-
-        if (pairedVegadriveUrl.isNotBlank()) {
-            streams.addAll(
-                VegadriveExtractor.extract(
-                    vegadriveUrl = pairedVegadriveUrl,
-                    candidate = candidate,
-                    audioBadge = audioMeta.badge,
-                    detectedLangs = audioMeta.languages,
-                    isMulti = audioMeta.isMulti,
-                    userAgent = USER_AGENT
-                )
-            )
         }
 
         // Resolve search-recover.php if present
@@ -884,167 +874,185 @@ object VegaMoviesProvider {
             targetUrl.contains("filebee", true) ||
             targetUrl.contains("filepress", true)
 
-        // If it's a redirect / intermediate archive page (nexdrive, mdrive, etc.)
-        if (!isDirectKnownHost && targetUrl.startsWith("http")) {
-            val pageHtml = fetchHtml(targetUrl)
-            if (pageHtml != null) {
-                val sectionHtml = if (isTv && targetEpisode > 0) {
-                    extractEpisodeSection(pageHtml, targetEpisode)
-                } else {
-                    pageHtml
+        supervisorScope {
+            if (pairedVegadriveUrl.isNotBlank()) {
+                async {
+                    VegadriveExtractor.extract(
+                        vegadriveUrl = pairedVegadriveUrl,
+                        candidate = candidate,
+                        audioBadge = audioMeta.badge,
+                        detectedLangs = audioMeta.languages,
+                        isMulti = audioMeta.isMulti,
+                        userAgent = USER_AGENT,
+                        onStreamFound = emitStream
+                    ).forEach(emitStream)
                 }
-                val doc = Jsoup.parse(sectionHtml)
+            }
 
-                // 1. Check for FastDL / G-Direct (Instant Google CDN stream)
-                val fastdlHref = doc.select("a[href*='fastdl'], a:contains(G-Direct), a:contains(Instant)")
-                    .firstOrNull()?.attr("href")
-                if (!fastdlHref.isNullOrBlank()) {
-                    val cdnUrl = resolveFastdlLink(fastdlHref, referer = targetUrl)
-                    if (!cdnUrl.isNullOrBlank()) {
-                        streams.add(buildDirectStream(cdnUrl, "FastDl", candidate, audioMeta))
+            // If it's a redirect / intermediate archive page (nexdrive, mdrive, etc.)
+            if (!isDirectKnownHost && targetUrl.startsWith("http")) {
+                val pageHtml = fetchHtml(targetUrl)
+                if (pageHtml != null) {
+                    val sectionHtml = if (isTv && targetEpisode > 0) {
+                        extractEpisodeSection(pageHtml, targetEpisode)
+                    } else {
+                        pageHtml
                     }
-                }
+                    val doc = Jsoup.parse(sectionHtml)
 
-                // 2. Check for VegaDrive
-                val vegadriveHref = doc.select("a:contains(Vega Drive), a[href*='vegadrive']")
-                    .firstOrNull()?.attr("href")
-                if (!vegadriveHref.isNullOrBlank()) {
-                    streams.addAll(
-                        VegadriveExtractor.extract(
-                            vegadriveUrl = vegadriveHref,
-                            candidate = candidate,
-                            audioBadge = audioMeta.badge,
-                            detectedLangs = audioMeta.languages,
-                            isMulti = audioMeta.isMulti,
-                            userAgent = USER_AGENT
-                        )
-                    )
-                }
+                    val fastdlHref = doc.select("a[href*='fastdl'], a:contains(G-Direct), a:contains(Instant)")
+                        .firstOrNull()?.attr("href")
+                    val vegadriveHref = doc.select("a:contains(Vega Drive), a[href*='vegadrive']")
+                        .firstOrNull()?.attr("href")
+                    val filepressHref = doc.select("a[href*='filebee'], a[href*='filepress'], a:contains(Filepress)")
+                        .firstOrNull()?.attr("href")
+                    val gdflixHref = doc.select("a[href*='gdflix'], a:contains(GDFlix), a:contains(GDFliX)")
+                        .firstOrNull()?.attr("href")
 
-                // 3. Check for Filepress / Filebee (Instant AWS S3 Direct MKV stream)
-                val filepressHref = doc.select("a[href*='filebee'], a[href*='filepress'], a:contains(Filepress)")
-                    .firstOrNull()?.attr("href")
-                if (!filepressHref.isNullOrBlank()) {
-                    val awsStream = resolveFilepressLink(filepressHref)
-                    if (!awsStream.isNullOrBlank()) {
-                        streams.add(buildDirectStream(awsStream, "filepress", candidate, audioMeta))
-                    }
-                }
-
-                // 4. Check for GDFlix (MoviesDrive fallback)
-                val gdflixHref = doc.select("a[href*='gdflix'], a:contains(GDFlix), a:contains(GDFliX)")
-                    .firstOrNull()?.attr("href")
-                if (!gdflixHref.isNullOrBlank()) {
-                    streams.addAll(
-                        GdflixExtractor.extract(
-                            link = gdflixHref,
-                            candidate = candidate,
-                            audioBadge = audioMeta.badge,
-                            detectedLangs = audioMeta.languages,
-                            isMulti = audioMeta.isMulti,
-                            htmlFetcher = { url, ref -> fetchHtml(url, referer = ref) }
-                        )
-                    )
-                }
-
-                // 5. Check for V-Cloud / HubCloud anchors (or HTML meta refresh)
-                val vcloudAnchors = doc.select("a[href*='vcloud'], a[href*='hubcloud'], a:contains(V-Cloud), a:contains(HubCloud)")
-                    .map { it.attr("href").trim() }
-                    .filter { it.startsWith("http") }
-                    .distinct()
-                val regexFallback = Regex("""<a\s+href="([^"]*cloud\.[^"]*)"""", RegexOption.IGNORE_CASE)
-                    .find(sectionHtml)?.groupValues?.getOrNull(1)
-                    ?: Regex("""<meta\s+http-equiv="refresh"\s+content="[^"]*?;\s*url=([^"]+)"\s*/?>""", RegexOption.IGNORE_CASE)
+                    val vcloudAnchors = doc.select("a[href*='vcloud'], a[href*='hubcloud'], a:contains(V-Cloud), a:contains(HubCloud)")
+                        .map { it.attr("href").trim() }
+                        .filter { it.startsWith("http") }
+                        .distinct()
+                    val regexFallback = Regex("""<a\s+href="([^"]*cloud\.[^"]*)"""", RegexOption.IGNORE_CASE)
                         .find(sectionHtml)?.groupValues?.getOrNull(1)
-                val cloudTargets = (vcloudAnchors + listOfNotNull(regexFallback?.takeIf { it.startsWith("http") })).distinct()
-                if (cloudTargets.isNotEmpty()) {
-                    targetUrl = cloudTargets.first()
-                    for (backupCloudUrl in cloudTargets.drop(1).take(1)) {
-                        if (backupCloudUrl != targetUrl && streams.isEmpty()) {
-                            // Resolved after primary cloud target below if primary yields nothing
-                            streams.addAll(
-                                extractFromHubcloud(
-                                    hubcloudUrl = targetUrl,
-                                    candidate = candidate,
-                                    isTv = false,
-                                    targetEpisode = targetEpisode
-                                )
-                            )
-                            if (streams.isNotEmpty()) {
-                                break
+                        ?: Regex("""<meta\s+http-equiv="refresh"\s+content="[^"]*?;\s*url=([^"]+)"\s*/?>""", RegexOption.IGNORE_CASE)
+                            .find(sectionHtml)?.groupValues?.getOrNull(1)
+                    val cloudTargets = (vcloudAnchors + listOfNotNull(regexFallback?.takeIf { it.startsWith("http") })).distinct()
+                    val archivePageUrl = targetUrl
+                    targetUrl = ""
+
+                    val jobs = mutableListOf<kotlinx.coroutines.Deferred<Unit>>()
+                    if (!fastdlHref.isNullOrBlank()) {
+                        jobs += async {
+                            val cdnUrl = resolveFastdlLink(fastdlHref, referer = archivePageUrl)
+                            if (!cdnUrl.isNullOrBlank()) {
+                                emitStream(buildDirectStream(cdnUrl, "FastDl", candidate, audioMeta))
                             }
-                            targetUrl = backupCloudUrl
                         }
                     }
+                    if (!vegadriveHref.isNullOrBlank()) {
+                        jobs += async {
+                            VegadriveExtractor.extract(
+                                vegadriveUrl = vegadriveHref,
+                                candidate = candidate,
+                                audioBadge = audioMeta.badge,
+                                detectedLangs = audioMeta.languages,
+                                isMulti = audioMeta.isMulti,
+                                userAgent = USER_AGENT,
+                                onStreamFound = emitStream
+                            ).forEach(emitStream)
+                        }
+                    }
+                    if (!filepressHref.isNullOrBlank()) {
+                        jobs += async {
+                            val awsStream = resolveFilepressLink(filepressHref)
+                            if (!awsStream.isNullOrBlank()) {
+                                emitStream(buildDirectStream(awsStream, "filepress", candidate, audioMeta))
+                            }
+                        }
+                    }
+                    if (!gdflixHref.isNullOrBlank()) {
+                        jobs += async {
+                            GdflixExtractor.extract(
+                                link = gdflixHref,
+                                candidate = candidate,
+                                audioBadge = audioMeta.badge,
+                                detectedLangs = audioMeta.languages,
+                                isMulti = audioMeta.isMulti,
+                                htmlFetcher = { url, ref -> fetchHtml(url, referer = ref) }
+                            ).forEach(emitStream)
+                        }
+                    }
+                    for (cloudUrl in cloudTargets.take(2)) {
+                        jobs += async {
+                            extractFromHubcloud(
+                                hubcloudUrl = cloudUrl,
+                                candidate = candidate,
+                                isTv = false,
+                                targetEpisode = targetEpisode,
+                                onStreamFound = emitStream
+                            ).forEach(emitStream)
+                        }
+                    }
+                    jobs.awaitAll()
                 }
             }
-        }
 
-        // Direct FastDL handling
-        if (targetUrl.contains("fastdl", true) && streams.none { it.serverName.equals("FastDl", true) }) {
-            val cdnUrl = resolveFastdlLink(targetUrl)
-            if (!cdnUrl.isNullOrBlank()) {
-                streams.add(buildDirectStream(cdnUrl, "FastDl", candidate, audioMeta))
+            // Direct FastDL handling
+            if (targetUrl.contains("fastdl", true) && streams.none { it.serverName.equals("FastDl", true) }) {
+                async {
+                    val cdnUrl = resolveFastdlLink(targetUrl)
+                    if (!cdnUrl.isNullOrBlank()) {
+                        emitStream(buildDirectStream(cdnUrl, "FastDl", candidate, audioMeta))
+                    }
+                }
             }
-        }
 
-        // Direct Filepress handling
-        if ((targetUrl.contains("filebee", true) || targetUrl.contains("filepress", true)) &&
-            streams.none { it.serverName.equals("filepress", true) }
-        ) {
-            val awsStream = resolveFilepressLink(targetUrl)
-            if (!awsStream.isNullOrBlank()) {
-                streams.add(buildDirectStream(awsStream, "filepress", candidate, audioMeta))
+            // Direct Filepress handling
+            if ((targetUrl.contains("filebee", true) || targetUrl.contains("filepress", true)) &&
+                streams.none { it.serverName.equals("filepress", true) }
+            ) {
+                async {
+                    val awsStream = resolveFilepressLink(targetUrl)
+                    if (!awsStream.isNullOrBlank()) {
+                        emitStream(buildDirectStream(awsStream, "filepress", candidate, audioMeta))
+                    }
+                }
             }
-        }
 
-        // Direct VegaDrive handling
-        if ((targetUrl.contains("vegadrive", true) || targetUrl.contains("one.vegadrive", true)) &&
-            targetUrl != pairedVegadriveUrl
-        ) {
-            streams.addAll(
-                VegadriveExtractor.extract(
-                    vegadriveUrl = targetUrl,
-                    candidate = candidate,
-                    audioBadge = audioMeta.badge,
-                    detectedLangs = audioMeta.languages,
-                    isMulti = audioMeta.isMulti,
-                    userAgent = USER_AGENT
-                )
-            )
-        }
-
-        // Direct GDFlix handling
-        if (targetUrl.contains("gdflix", true)) {
-            streams.addAll(
-                GdflixExtractor.extract(
-                    link = targetUrl,
-                    candidate = candidate,
-                    audioBadge = audioMeta.badge,
-                    detectedLangs = audioMeta.languages,
-                    isMulti = audioMeta.isMulti,
-                    htmlFetcher = { url, ref -> fetchHtml(url, referer = ref) }
-                )
-            )
-        }
-
-        // Direct Gofile handling
-        if (targetUrl.contains("gofile.io", true)) {
-            GofileExtractor.extractByUrl(targetUrl)?.let { gf ->
-                streams.add(buildDirectStream(gf.link, "Gofile", candidate, audioMeta, gf.headers, MimeTypes.VIDEO_MP4))
+            // Direct VegaDrive handling
+            if ((targetUrl.contains("vegadrive", true) || targetUrl.contains("one.vegadrive", true)) &&
+                targetUrl != pairedVegadriveUrl
+            ) {
+                async {
+                    VegadriveExtractor.extract(
+                        vegadriveUrl = targetUrl,
+                        candidate = candidate,
+                        audioBadge = audioMeta.badge,
+                        detectedLangs = audioMeta.languages,
+                        isMulti = audioMeta.isMulti,
+                        userAgent = USER_AGENT,
+                        onStreamFound = emitStream
+                    ).forEach(emitStream)
+                }
             }
-        }
 
-        // Resolve HubCloud / V-Cloud streams
-        if (targetUrl.contains("vcloud", true) || targetUrl.contains("hubcloud", true)) {
-            val needsEpisodeSearch = isTv && candidate.downloadUrl == targetUrl
-            val hubcloudStreams = extractFromHubcloud(
-                hubcloudUrl = targetUrl,
-                candidate = candidate,
-                isTv = needsEpisodeSearch,
-                targetEpisode = targetEpisode
-            )
-            streams.addAll(hubcloudStreams)
+            // Direct GDFlix handling
+            if (targetUrl.contains("gdflix", true)) {
+                async {
+                    GdflixExtractor.extract(
+                        link = targetUrl,
+                        candidate = candidate,
+                        audioBadge = audioMeta.badge,
+                        detectedLangs = audioMeta.languages,
+                        isMulti = audioMeta.isMulti,
+                        htmlFetcher = { url, ref -> fetchHtml(url, referer = ref) }
+                    ).forEach(emitStream)
+                }
+            }
+
+            // Direct Gofile handling
+            if (targetUrl.contains("gofile.io", true)) {
+                async {
+                    GofileExtractor.extractByUrl(targetUrl)?.let { gf ->
+                        emitStream(buildDirectStream(gf.link, "Gofile", candidate, audioMeta, gf.headers, MimeTypes.VIDEO_MP4))
+                    }
+                }
+            }
+
+            // Resolve HubCloud / V-Cloud streams
+            if (targetUrl.contains("vcloud", true) || targetUrl.contains("hubcloud", true)) {
+                val needsEpisodeSearch = isTv && candidate.downloadUrl == targetUrl
+                async {
+                    extractFromHubcloud(
+                        hubcloudUrl = targetUrl,
+                        candidate = candidate,
+                        isTv = needsEpisodeSearch,
+                        targetEpisode = targetEpisode,
+                        onStreamFound = emitStream
+                    ).forEach(emitStream)
+                }
+            }
         }
 
         return filterAndSortStreams(streams)
@@ -1377,9 +1385,19 @@ object VegaMoviesProvider {
         hubcloudUrl: String,
         candidate: VegaReleaseCandidate,
         isTv: Boolean,
-        targetEpisode: Int
+        targetEpisode: Int,
+        onStreamFound: (StreamItem) -> Unit = {}
     ): List<StreamItem> {
-        val streams = mutableListOf<StreamItem>()
+        val streams = java.util.Collections.synchronizedList(mutableListOf<StreamItem>())
+        val localSeen = java.util.Collections.synchronizedSet(mutableSetOf<String>())
+        val emitHubStream: (StreamItem) -> Unit = { item ->
+            if (item.serverName in SERVER_PRIORITY_MAP && localSeen.add(item.url)) {
+                streams.add(item)
+                onStreamFound(item)
+            } else if (item.serverName !in SERVER_PRIORITY_MAP && localSeen.add(item.url)) {
+                streams.add(item)
+            }
+        }
         val audioMeta = resolveCandidateAudioMeta(candidate)
         val baseUrl = extractOrigin(hubcloudUrl)
         val vLinkHtml = fetchHtml(hubcloudUrl, cookie = resolveCookieForHost(hubcloudUrl)) ?: return emptyList()
@@ -1416,17 +1434,7 @@ object VegaMoviesProvider {
             }
 
             if (!targetEpLink.isNullOrBlank() && targetEpLink != hubcloudUrl) {
-                return extractFromHubcloud(targetEpLink, candidate, false, targetEpisode)
-            }
-        }
-
-        // Check initial page for direct gofile.io links
-        Jsoup.parse(vLinkHtml).select("a[href*='gofile.io']").forEach { el ->
-            val gfHref = el.attr("href").trim()
-            if (gfHref.startsWith("http") && streams.none { it.serverName == "Gofile" }) {
-                GofileExtractor.extractByUrl(gfHref)?.let { gf ->
-                    streams.add(buildDirectStream(gf.link, "Gofile", candidate, audioMeta, gf.headers, MimeTypes.VIDEO_MP4))
-                }
+                return extractFromHubcloud(targetEpLink, candidate, false, targetEpisode, onStreamFound)
             }
         }
 
@@ -1441,12 +1449,6 @@ object VegaMoviesProvider {
             vcloudLink = "$baseUrl$vcloudLink"
         }
 
-        if (vcloudLink.contains("gofile.io", ignoreCase = true) && streams.none { it.serverName == "Gofile" }) {
-            GofileExtractor.extractByUrl(vcloudLink)?.let { gf ->
-                streams.add(buildDirectStream(gf.link, "Gofile", candidate, audioMeta, gf.headers, MimeTypes.VIDEO_MP4))
-            }
-        }
-
         val vcloudHtml = if (vcloudLink.isNotBlank() &&
             !vcloudLink.contains("gofile.io", ignoreCase = true) &&
             vcloudLink != hubcloudUrl &&
@@ -1458,6 +1460,10 @@ object VegaMoviesProvider {
         }
 
         val doc = Jsoup.parse(vcloudHtml)
+        val initialGofileLinks = Jsoup.parse(vLinkHtml).select("a[href*='gofile.io']")
+            .map { it.attr("href").trim() }
+            .filter { it.startsWith("http") }
+            .distinct()
         val btnLinks = doc.select(
             ".btn-success, .btn-danger, .btn-secondary, a[href*='gofile.io'], a[href*='pixeld'], a[href*='.dev'], a[href*='fastdl'], a[href*='fsl.'], a[href*='pixel'], a[href*='hubcdn'], a[href*='cloudflarestorage'], a:has(i.fa-download), a:contains(Download), a:contains(10Gbps)"
         )
@@ -1465,78 +1471,93 @@ object VegaMoviesProvider {
             .filter { it.isNotBlank() && it.startsWith("http") }
             .distinct()
 
-        for (rawLink in btnLinks) {
-            if (rawLink.contains("gofile.io", ignoreCase = true)) {
-                if (streams.none { it.serverName == "Gofile" }) {
-                    GofileExtractor.extractByUrl(rawLink)?.let { gf ->
-                        streams.add(buildDirectStream(gf.link, "Gofile", candidate, audioMeta, gf.headers, MimeTypes.VIDEO_MP4))
-                    }
-                }
-                continue
-            }
+        val allRawLinks = (
+            btnLinks +
+                initialGofileLinks +
+                listOfNotNull(vcloudLink.takeIf { it.contains("gofile.io", ignoreCase = true) && it.startsWith("http") })
+            ).distinct()
 
-            var directUrl = rawLink
-            var serverType = "CF Worker"
-
-            if (directUrl.contains("hubcloud", ignoreCase = true) || directUrl.contains("/?id=")) {
-                val resolved = resolveHubcloudRedirectLink(directUrl, baseUrl) ?: continue
-                directUrl = resolved
-                serverType = "GDrive (download only)"
-            } else {
-                when {
-                    directUrl.contains("cloudflarestorage", ignoreCase = true) -> {
-                        serverType = "CF Storage"
+        supervisorScope {
+            allRawLinks.map { rawLink ->
+                async {
+                    if (com.oam.zenithmovies.core.network.RemoteSourceFailures.isHostUnreachable(rawLink)) {
+                        return@async
                     }
-                    directUrl.contains("pixeld", ignoreCase = true) -> {
-                        if (!directUrl.contains("/api/", ignoreCase = true)) {
-                            val redirectedPxl = extractPixelDrainOverride(vLinkHtml, vcloudHtml)
-                            if (redirectedPxl.isNotBlank()) directUrl = redirectedPxl
-                            val token = directUrl.substringAfterLast('/').substringBefore('?')
-                            val pxOrigin = extractOrigin(directUrl).takeIf { it.startsWith("http") } ?: "https://pixeldrain.com"
-                            directUrl = "$pxOrigin/api/file/$token?download"
+                    if (rawLink.contains("gofile.io", ignoreCase = true)) {
+                        if (streams.none { it.serverName == "Gofile" }) {
+                            GofileExtractor.extractByUrl(rawLink)?.let { gf ->
+                                emitHubStream(
+                                    buildDirectStream(gf.link, "Gofile", candidate, audioMeta, gf.headers, MimeTypes.VIDEO_MP4)
+                                )
+                            }
                         }
-                        serverType = "Pixeldrain"
+                        return@async
                     }
-                    directUrl.contains("aws.") || directUrl.contains("flapdoodle") ||
-                        directUrl.contains("filepress") || directUrl.contains("filebee") -> {
-                        serverType = "filepress"
-                    }
-                    directUrl.contains("fastdl", ignoreCase = true) || directUrl.contains("fsl.", ignoreCase = true) -> {
-                        serverType = "FastDl"
-                    }
-                    directUrl.contains("hubcdn", ignoreCase = true) && !directUrl.contains("/?id=") -> {
-                        serverType = "HubCdn"
-                    }
-                    directUrl.contains("googleusercontent.com", ignoreCase = true) ||
-                        directUrl.contains("gdrive", ignoreCase = true) -> {
-                        serverType = "GDrive (download only)"
-                    }
-                    (directUrl.contains(".dev", ignoreCase = true) && !directUrl.contains("/?id=")) ||
-                        directUrl.contains(".mkv", ignoreCase = true) ||
-                        directUrl.contains("?token=", ignoreCase = true) -> {
-                        serverType = "CF Worker"
-                    }
-                    else -> continue
-                }
-            }
 
-            if (directUrl.startsWith("http") && !directUrl.contains("hubcloud", ignoreCase = true) &&
-                !directUrl.contains(".zip", ignoreCase = true) && !directUrl.contains(".rar", ignoreCase = true) &&
-                !directUrl.contains(".tar", ignoreCase = true)
-            ) {
-                streams.add(
-                    buildDirectStream(
-                        url = directUrl,
-                        serverName = serverType,
-                        candidate = candidate,
-                        audioMeta = audioMeta,
-                        headers = mapOf(
-                            "User-Agent" to USER_AGENT,
-                            "Referer" to baseUrl
+                    var directUrl = rawLink
+                    var serverType = "CF Worker"
+
+                    if (directUrl.contains("hubcloud", ignoreCase = true) || directUrl.contains("/?id=")) {
+                        val resolved = resolveHubcloudRedirectLink(directUrl, baseUrl) ?: return@async
+                        directUrl = resolved
+                        serverType = "GDrive (download only)"
+                    } else {
+                        when {
+                            directUrl.contains("cloudflarestorage", ignoreCase = true) -> {
+                                serverType = "CF Storage"
+                            }
+                            directUrl.contains("pixeld", ignoreCase = true) -> {
+                                if (!directUrl.contains("/api/", ignoreCase = true)) {
+                                    val redirectedPxl = extractPixelDrainOverride(vLinkHtml, vcloudHtml)
+                                    if (redirectedPxl.isNotBlank()) directUrl = redirectedPxl
+                                    val token = directUrl.substringAfterLast('/').substringBefore('?')
+                                    val pxOrigin = extractOrigin(directUrl).takeIf { it.startsWith("http") } ?: "https://pixeldrain.com"
+                                    directUrl = "$pxOrigin/api/file/$token?download"
+                                }
+                                serverType = "Pixeldrain"
+                            }
+                            directUrl.contains("aws.") || directUrl.contains("flapdoodle") ||
+                                directUrl.contains("filepress") || directUrl.contains("filebee") -> {
+                                serverType = "filepress"
+                            }
+                            directUrl.contains("fastdl", ignoreCase = true) || directUrl.contains("fsl.", ignoreCase = true) -> {
+                                serverType = "FastDl"
+                            }
+                            directUrl.contains("hubcdn", ignoreCase = true) && !directUrl.contains("/?id=") -> {
+                                serverType = "HubCdn"
+                            }
+                            directUrl.contains("googleusercontent.com", ignoreCase = true) ||
+                                directUrl.contains("gdrive", ignoreCase = true) -> {
+                                serverType = "GDrive (download only)"
+                            }
+                            (directUrl.contains(".dev", ignoreCase = true) && !directUrl.contains("/?id=")) ||
+                                directUrl.contains(".mkv", ignoreCase = true) ||
+                                directUrl.contains("?token=", ignoreCase = true) -> {
+                                serverType = "CF Worker"
+                            }
+                            else -> return@async
+                        }
+                    }
+
+                    if (directUrl.startsWith("http") && !directUrl.contains("hubcloud", ignoreCase = true) &&
+                        !directUrl.contains(".zip", ignoreCase = true) && !directUrl.contains(".rar", ignoreCase = true) &&
+                        !directUrl.contains(".tar", ignoreCase = true)
+                    ) {
+                        emitHubStream(
+                            buildDirectStream(
+                                url = directUrl,
+                                serverName = serverType,
+                                candidate = candidate,
+                                audioMeta = audioMeta,
+                                headers = mapOf(
+                                    "User-Agent" to USER_AGENT,
+                                    "Referer" to baseUrl
+                                )
+                            )
                         )
-                    )
-                )
-            }
+                    }
+                }
+            }.awaitAll()
         }
 
         return filterAndSortStreams(streams)
@@ -1630,8 +1651,11 @@ object VegaMoviesProvider {
                     title = "Cloudflare Security Check",
                     description = "Please solve the challenge below to continue stream extraction."
                 )
-                if (result.cookies.isNotBlank() && host.isNotBlank()) {
-                    hostWafCookies[host] = result.cookies
+                if (result.cookies.isNotBlank()) {
+                    if (host.isNotBlank()) {
+                        hostWafCookies[host] = result.cookies
+                    }
+                    com.oam.zenithmovies.core.network.CookieSyncManager.storeWafCookies(url, result.cookies)
                 }
                 if (result.html.isNotBlank() && !result.html.contains("Just a moment...")) {
                     result.html

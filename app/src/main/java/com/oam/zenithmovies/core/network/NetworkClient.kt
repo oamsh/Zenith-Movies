@@ -1,5 +1,7 @@
 package com.oam.zenithmovies.core.network
 
+import com.oam.zenithmovies.streaming.diagnostics.MediaTelemetryContext
+import com.oam.zenithmovies.streaming.diagnostics.StreamingDiagnosticsEventListenerFactory
 import okhttp3.ConnectionPool
 import okhttp3.Interceptor
 import okhttp3.OkHttpClient
@@ -20,7 +22,7 @@ object NetworkClient {
     private const val CONNECT_TIMEOUT_SECONDS = 20L
     private const val READ_TIMEOUT_SECONDS = 25L
     private const val WRITE_TIMEOUT_SECONDS = 20L
-    private const val MEDIA_CONNECT_TIMEOUT_SECONDS = 15L
+    internal const val MEDIA_CONNECT_TIMEOUT_SECONDS = 6L
     private const val MEDIA_READ_TIMEOUT_SECONDS = 20L
 
     val connectionPool = ConnectionPool(15, 5, TimeUnit.MINUTES)
@@ -59,13 +61,27 @@ object NetworkClient {
     }
 
     /**
-     * Builds a tailored OkHttpClient with additional request headers (e.g., Referer, Origin)
-     * for ExoPlayer's OkHttpDataSource.Factory.
+     * Evicts all idle sockets in the shared connection pool (called on VPN/network transitions
+     * so subsequent requests do not reuse pre-VPN or stale routes).
      */
-    fun createMediaOkHttpClient(headers: Map<String, String>): OkHttpClient {
+    fun evictConnections() {
+        runCatching { connectionPool.evictAll() }
+    }
+
+    /**
+     * Builds a tailored OkHttpClient with additional request headers (e.g., Referer, Origin)
+     * and optional diagnostic telemetry for ExoPlayer's OkHttpDataSource.Factory.
+     */
+    fun createMediaOkHttpClient(
+        headers: Map<String, String>,
+        telemetryContext: MediaTelemetryContext? = null
+    ): OkHttpClient {
         val builder = buildBaseClient()
             .connectTimeout(MEDIA_CONNECT_TIMEOUT_SECONDS, TimeUnit.SECONDS)
             .readTimeout(MEDIA_READ_TIMEOUT_SECONDS, TimeUnit.SECONDS)
+        if (telemetryContext != null) {
+            builder.eventListenerFactory(StreamingDiagnosticsEventListenerFactory(telemetryContext))
+        }
         if (headers.isNotEmpty()) {
             val headerInterceptor = Interceptor { chain ->
                 val request = chain.request()

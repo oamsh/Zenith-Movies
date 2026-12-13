@@ -56,6 +56,7 @@ import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.compose.ui.platform.LocalContext
 import com.oam.zenithmovies.core.haptics.ZenithHaptics
+import com.oam.zenithmovies.core.network.CookieSyncManager
 import com.oam.zenithmovies.core.network.UserAgent
 import com.oam.zenithmovies.core.network.WafResolver
 import kotlinx.coroutines.delay
@@ -82,11 +83,13 @@ fun WafSolverDialog() {
 
     fun checkAndResolve() {
         if (hasResolved) return
+        CookieSyncManager.flush()
         val cookies = CookieManager.getInstance().getCookie(activeChallenge.url) ?: ""
         val targetCookie = activeChallenge.waitForCookie
 
         if (cookies.contains(targetCookie)) {
             hasResolved = true
+            CookieSyncManager.storeWafCookies(activeChallenge.url, cookies)
             ZenithHaptics.success(context)
             webViewInstance?.evaluateJavascript("(function(){return document.documentElement.outerHTML;})();") { html ->
                 val cleanHtml = html?.removeSurrounding("\"")
@@ -214,6 +217,7 @@ fun WafSolverDialog() {
                     AndroidView(
                         factory = { ctx ->
                             WebView(ctx).apply {
+                                CookieSyncManager.attachToWebView(this)
                                 layoutParams = ViewGroup.LayoutParams(
                                     ViewGroup.LayoutParams.MATCH_PARENT,
                                     ViewGroup.LayoutParams.MATCH_PARENT

@@ -92,7 +92,8 @@ class OtaUpdateManager private constructor(
         force: Boolean = false,
         silent: Boolean = false,
         installedVersionCode: Int = BuildConfig.VERSION_CODE,
-        installedVersionName: String = BuildConfig.VERSION_NAME
+        installedVersionName: String = BuildConfig.VERSION_NAME,
+        allowCachedFallbackOnError: Boolean = true
     ): ManifestValidationResult? = withContext(Dispatchers.IO) {
         if (!force && !autoCheckEnabled.value) return@withContext null
 
@@ -129,13 +130,15 @@ class OtaUpdateManager private constructor(
                 is ManifestFetchOutcome.Success -> fetchResult.body
                 is ManifestFetchOutcome.Failure -> {
                     // Offline fallback: evaluate cached manifest for mandatory enforcement or surface exact diagnostic error
-                    val cached = getCachedManifest()
-                    if (cached != null && cached.versionCode > installedVersionCode) {
-                        val isMandatory = cached.mandatory || installedVersionCode < cached.minimumSupportedVersion
-                        if (!silent || isMandatory) {
-                            emitCachedOrReadyState(cached, isMandatory, installedVersionCode)
+                    if (allowCachedFallbackOnError) {
+                        val cached = getCachedManifest()
+                        if (cached != null && cached.versionCode > installedVersionCode) {
+                            val isMandatory = cached.mandatory || installedVersionCode < cached.minimumSupportedVersion
+                            if (!silent || isMandatory) {
+                                emitCachedOrReadyState(cached, isMandatory, installedVersionCode)
+                            }
+                            return@withLock ManifestValidationResult.UpdateAvailable(cached, isMandatory)
                         }
-                        return@withLock ManifestValidationResult.UpdateAvailable(cached, isMandatory)
                     }
                     if (!silent) {
                         _uiState.value = OtaUiState.Error(

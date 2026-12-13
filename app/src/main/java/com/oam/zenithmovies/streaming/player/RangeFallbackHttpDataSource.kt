@@ -69,6 +69,42 @@ internal object RangeFallbackPolicy {
             httpMethod == DataSpec.HTTP_METHOD_GET &&
             (specLength == C.LENGTH_UNSET.toLong() || specLength > CHUNK_SIZE_BYTES)
     }
+
+    /**
+     * Cloudflare Worker Drive proxies (`*.workers.dev`) rotate backend Google Drive tokens
+     * per request; a single `1 MB` chunk may hit a quota-exceeded token (`403`) while
+     * the immediate next request hits a healthy token (`206`).
+     */
+    fun maxBounded403Retries(url: String): Int {
+        val host = runCatching { java.net.URI(url).host?.lowercase() }.getOrNull().orEmpty()
+        return if (host == "workers.dev" || host.endsWith(".workers.dev")) 2 else 0
+    }
+
+    /**
+     * Executes a bounded chunk open with up to [maxBounded403Retries] retries on HTTP 403
+     * so transient backend Google Drive token rotations on `*.workers.dev` recover cleanly.
+     */
+    internal inline fun openBoundedWithRetries(
+        targetUrl: String,
+        openAttempt: () -> Unit,
+        closeAttempt: () -> Unit
+    ) {
+        val maxRetries = maxBounded403Retries(targetUrl)
+        var attempt = 0
+        while (true) {
+            try {
+                openAttempt()
+                return
+            } catch (error: HttpDataSource.InvalidResponseCodeException) {
+                closeAttempt()
+                if (error.responseCode == 403 && attempt < maxRetries) {
+                    attempt++
+                    continue
+                }
+                throw error
+            }
+        }
+    }
 }
 
 /**
@@ -159,18 +195,31 @@ class RangeFallbackHttpDataSource private constructor(
                 original.addSuppressed(probeFailure)
                 throw original
             }
+        } catch (error: IOException) {
+            if (RemoteSourceFailures.isConnectFailure(error)) {
+                RemoteSourceFailures.recordHostUnreachable(urlKey)
+            }
+            throw error
         }
     }
 
     @Throws(HttpDataSource.HttpDataSourceException::class)
     private fun openChunk(length: Long, learn: Boolean) {
         val activeSpec = spec ?: throw IllegalStateException("DataSpec missing")
-        upstreamOpen = true
+        val targetUrl = activeSpec.uri.toString()
+        val chunkSpec = activeSpec.buildUpon().setPosition(position).setLength(length).build()
         try {
-            upstream.open(activeSpec.buildUpon().setPosition(position).setLength(length).build())
+            RangeFallbackPolicy.openBoundedWithRetries(
+                targetUrl = targetUrl,
+                openAttempt = {
+                    upstreamOpen = true
+                    upstream.open(chunkSpec)
+                },
+                closeAttempt = { closeUpstream() }
+            )
         } catch (error: HttpDataSource.InvalidResponseCodeException) {
             RemoteSourceFailures.record(
-                activeSpec.uri.toString(),
+                targetUrl,
                 error.responseCode,
                 retryAfterHeader(error.headerFields)
             )
@@ -276,6 +325,9 @@ class RangeFallbackHttpDataSource private constructor(
 
     companion object {
         private val BOUNDED_URLS = ConcurrentHashMap<String, Long>()
+
+        internal fun requiresBoundedRanges(uri: Uri): Boolean =
+            BOUNDED_URLS.containsKey(uri.toString())
 
         private fun retryAfterHeader(headers: Map<String, List<String>>): String? {
             return headers.entries

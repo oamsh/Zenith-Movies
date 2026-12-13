@@ -98,9 +98,11 @@ import com.kyant.backdrop.backdrops.layerBackdrop
 import com.kyant.backdrop.backdrops.rememberLayerBackdrop
 import com.oam.zenithmovies.data.api.HeroBannerItem
 import com.oam.zenithmovies.data.api.HomeMediaItem
+import com.oam.zenithmovies.data.provider.vega.VegaPost
 import com.oam.zenithmovies.data.remoteconfig.RemoteConfigManager
 import com.oam.zenithmovies.data.remoteconfig.RemotePromoBanner
 import com.oam.zenithmovies.data.remoteconfig.RemoteUiConfig
+import com.oam.zenithmovies.data.repository.CatalogProviderManager
 import com.oam.zenithmovies.data.repository.WatchProgressItem
 import com.oam.zenithmovies.data.repository.WatchProgressRepository
 import com.oam.zenithmovies.ui.common.HomeMediaPosterCard
@@ -109,6 +111,7 @@ import com.oam.zenithmovies.ui.common.LiquidGlassCircleBadge
 import com.oam.zenithmovies.ui.common.LiquidGlassDarkCanvas
 import com.oam.zenithmovies.ui.common.LiquidGlassIconButton
 import com.oam.zenithmovies.ui.common.LiquidGlassPillButton
+import com.oam.zenithmovies.ui.common.VegaPostCard
 import com.oam.zenithmovies.ui.common.liquidGlassSurface
 import com.oam.zenithmovies.ui.screens.player.PlayerActivity
 import kotlinx.coroutines.delay
@@ -120,12 +123,26 @@ fun HomeScreen(
     viewModel: HomeViewModel = viewModel(),
     onOpenCategory: (title: String, items: List<HomeMediaItem>) -> Unit = { _, _ -> },
     onMovieClick: (movieId: Int) -> Unit = {},
-    onTvClick: (tvId: Int) -> Unit = {}
+    onTvClick: (tvId: Int) -> Unit = {},
+    onOpenVegaCategory: (providerId: String, title: String, filter: String, initialPosts: List<VegaPost>) -> Unit = { _, _, _, _ -> },
+    onVegaPostClick: (VegaPost) -> Unit = {}
 ) {
+    val activeProviderId by viewModel.activeProviderIdFlow.collectAsState()
+    val isSingleProviderMode = activeProviderId != CatalogProviderManager.ALL_DEFAULT
+    val activeProviderName = remember(activeProviderId) {
+        CatalogProviderManager.getProviderInfo(activeProviderId)?.displayName ?: activeProviderId
+    }
+
     val featuredItems by viewModel.featuredItems.collectAsState()
     val trendingNow by viewModel.trendingNow.collectAsState()
     val popularItems by viewModel.popularItems.collectAsState()
     val genreItems by viewModel.genreItems.collectAsState()
+
+    val providerRows by viewModel.providerRows.collectAsState()
+    val providerHeroPosts by viewModel.providerHeroPosts.collectAsState()
+    val providerError by viewModel.providerError.collectAsState()
+    val providerSearchResults by viewModel.providerSearchResults.collectAsState()
+
     val isLoading by viewModel.isLoading.collectAsState()
     val isRefreshing by viewModel.isRefreshing.collectAsState()
 
@@ -226,7 +243,12 @@ fun HomeScreen(
         if (item.isTv) onTvClick(item.id) else onMovieClick(item.id)
     }
 
-    if (isLoading && featuredItems.isEmpty()) {
+    val initialSkeletonLoading = if (isSingleProviderMode) {
+        isLoading && providerRows.isEmpty()
+    } else {
+        isLoading && featuredItems.isEmpty()
+    }
+    if (initialSkeletonLoading) {
         HomeScreenSkeleton()
         return
     }
@@ -254,6 +276,101 @@ fun HomeScreen(
                     .background(Color.Black),
                 contentPadding = PaddingValues(bottom = floatingBottomBarClearance())
             ) {
+                if (isSingleProviderMode) {
+                    if (providerHeroPosts.isNotEmpty()) {
+                        item(key = "vega_hero_$activeProviderId") {
+                            VegaProviderHeroSection(
+                                posts = providerHeroPosts,
+                                providerName = activeProviderName,
+                                accentColor = accentColor,
+                                showPlayButton = remoteConfig.features.showHeroPlayButton,
+                                playLabel = heroPlayLabel,
+                                onPlayClick = onVegaPostClick
+                            )
+                        }
+                    } else {
+                        item(key = "vega_hero_spacer_$activeProviderId") {
+                            Spacer(
+                                modifier = Modifier
+                                    .statusBarsPadding()
+                                    .height(if (remoteConfig.features.showSearchBar) 74.dp else 16.dp)
+                            )
+                        }
+                    }
+
+                    item(key = "vega_provider_badge_$activeProviderId") {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 16.dp, vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Surface(
+                                shape = RoundedCornerShape(999.dp),
+                                color = accentColor.copy(alpha = 0.16f),
+                                border = androidx.compose.foundation.BorderStroke(1.dp, accentColor.copy(alpha = 0.45f))
+                            ) {
+                                Text(
+                                    text = "Provider Mode · $activeProviderName only",
+                                    color = Color.White,
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 5.dp)
+                                )
+                            }
+                        }
+                    }
+
+                    if (!providerError.isNullOrBlank() && providerRows.all { it.posts.isEmpty() }) {
+                        item(key = "vega_provider_error_$activeProviderId") {
+                            Column(
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 24.dp, vertical = 48.dp)
+                            ) {
+                                Text(
+                                    text = providerError ?: "Unable to load $activeProviderName",
+                                    color = Color(0xFFB8B8C6),
+                                    fontSize = 13.sp,
+                                    textAlign = TextAlign.Center
+                                )
+                                Spacer(modifier = Modifier.height(14.dp))
+                                Button(
+                                    onClick = { viewModel.loadHomeFeed(forceRefresh = true) },
+                                    colors = ButtonDefaults.buttonColors(containerColor = accentColor)
+                                ) {
+                                    Icon(
+                                        imageVector = TablerIcons.Refresh,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                    Text("Retry", color = Color.White, fontWeight = FontWeight.SemiBold)
+                                }
+                            }
+                        }
+                    } else {
+                        items(
+                            items = providerRows,
+                            key = { row -> "${activeProviderId}_${row.filter}_${row.title}" }
+                        ) { row ->
+                            if (row.isLoading && row.posts.isEmpty()) {
+                                VegaCategoryLoadingRow(title = row.title)
+                            } else if (row.posts.isNotEmpty()) {
+                                VegaCategoryRow(
+                                    title = row.title,
+                                    posts = row.posts,
+                                    accentColor = accentColor,
+                                    onSeeAllClick = {
+                                        onOpenVegaCategory(activeProviderId, row.title, row.filter, row.posts)
+                                    },
+                                    onPostClick = onVegaPostClick
+                                )
+                            }
+                        }
+                    }
+                } else {
                 val promoEnabled = remoteConfig.promoBanner.enabled &&
                     remoteConfig.isSectionVisible("promo_banner") &&
                     (remoteConfig.promoBanner.title.isNotBlank() || remoteConfig.promoBanner.message.isNotBlank())
@@ -392,6 +509,7 @@ fun HomeScreen(
                         }
                     }
                 }
+                }
             }
         }
 
@@ -441,7 +559,11 @@ fun HomeScreen(
                     Box(modifier = Modifier.weight(1f)) {
                         if (searchQuery.isEmpty()) {
                             Text(
-                                text = remoteConfig.label("search_hint", "Search movies, TV series, genres, artist..."),
+                                text = if (isSingleProviderMode) {
+                                    "Search in $activeProviderName..."
+                                } else {
+                                    remoteConfig.label("search_hint", "Search movies, TV series, genres, artist...")
+                                },
                                 color = Color.White.copy(alpha = 0.5f),
                                 fontSize = 13.sp,
                                 maxLines = 1,
@@ -513,6 +635,42 @@ fun HomeScreen(
                         )
                         .clip(RoundedCornerShape(20.dp))
                 ) {
+                    if (isSingleProviderMode) {
+                        if (providerSearchResults.isEmpty() && !isSearching) {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(24.dp),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Text(
+                                    text = "No titles found in $activeProviderName for \"$searchQuery\"",
+                                    color = Color(0xFFA0A0B0),
+                                    fontSize = 13.sp,
+                                    textAlign = TextAlign.Center
+                                )
+                            }
+                        } else {
+                            LazyColumn(
+                                contentPadding = PaddingValues(vertical = 8.dp),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                items(providerSearchResults, key = { it.link }) { post ->
+                                    SearchResultRow(
+                                        title = post.title,
+                                        subtitle = post.tag?.takeIf { it.isNotBlank() } ?: activeProviderName,
+                                        posterUrl = post.imageUrl.takeIf { it.isNotBlank() },
+                                        rating = 0.0,
+                                        badgeText = activeProviderName.take(10).uppercase(),
+                                        onClick = {
+                                            viewModel.clearSearch()
+                                            onVegaPostClick(post)
+                                        }
+                                    )
+                                }
+                            }
+                        }
+                    } else {
                     val combinedResults = movieSearchResults.map { it to true } + tvSearchResults.map { it to false }
 
                     if (combinedResults.isEmpty() && !isSearching) {
@@ -561,6 +719,7 @@ fun HomeScreen(
                                 )
                             }
                         }
+                    }
                     }
                 }
             }
@@ -1416,6 +1575,279 @@ private fun ResumeOrStartOverDialog(
                         }
                     }
                 }
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+private fun VegaProviderHeroSection(
+    posts: List<VegaPost>,
+    providerName: String,
+    accentColor: Color = Color(0xFFE50914),
+    showPlayButton: Boolean = true,
+    playLabel: String = "Play",
+    onPlayClick: (VegaPost) -> Unit
+) {
+    if (posts.isEmpty()) return
+    val context = LocalContext.current
+    val pagerState = rememberPagerState(pageCount = { posts.size })
+
+    LaunchedEffect(pagerState.pageCount) {
+        if (pagerState.pageCount > 1) {
+            while (true) {
+                delay(5000)
+                val nextPage = (pagerState.currentPage + 1) % pagerState.pageCount
+                pagerState.animateScrollToPage(nextPage)
+            }
+        }
+    }
+
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .height(500.dp)
+    ) {
+        HorizontalPager(
+            state = pagerState,
+            key = { page -> posts.getOrNull(page)?.link ?: page },
+            modifier = Modifier.fillMaxSize()
+        ) { page ->
+            val post = posts[page]
+            val heroPageBackdrop = rememberLayerBackdrop()
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .clickable { onPlayClick(post) }
+            ) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .layerBackdrop(heroPageBackdrop)
+                ) {
+                    AsyncImage(
+                        model = post.imageUrl.takeIf { it.isNotBlank() },
+                        contentDescription = post.title,
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier.fillMaxSize()
+                    )
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(130.dp)
+                            .background(
+                                Brush.verticalGradient(
+                                    colors = listOf(
+                                        Color.Black.copy(alpha = 0.9f),
+                                        Color.Black.copy(alpha = 0.5f),
+                                        Color.Transparent
+                                    )
+                                )
+                            )
+                    )
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .background(
+                                Brush.verticalGradient(
+                                    colors = listOf(
+                                        Color.Transparent,
+                                        Color.Transparent,
+                                        Color.Black.copy(alpha = 0.45f),
+                                        Color.Black.copy(alpha = 0.88f),
+                                        Color.Black
+                                    )
+                                )
+                            )
+                    )
+                }
+
+                Column(
+                    modifier = Modifier
+                        .align(Alignment.BottomStart)
+                        .fillMaxWidth()
+                        .padding(horizontal = 20.dp, vertical = 20.dp)
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Surface(
+                            color = accentColor,
+                            shape = RoundedCornerShape(2.dp),
+                            modifier = Modifier.size(width = 10.dp, height = 14.dp)
+                        ) {}
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text(
+                            text = providerName.uppercase(),
+                            color = Color(0xFFD0D0DA),
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Bold,
+                            letterSpacing = 1.6.sp
+                        )
+                    }
+
+                    Spacer(modifier = Modifier.height(6.dp))
+
+                    Text(
+                        text = post.title,
+                        color = Color.White,
+                        fontSize = 26.sp,
+                        fontWeight = FontWeight.ExtraBold,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                        lineHeight = 30.sp
+                    )
+
+                    if (!post.tag.isNullOrBlank()) {
+                        Spacer(modifier = Modifier.height(6.dp))
+                        Text(
+                            text = post.tag,
+                            color = Color(0xFFCCCCCC),
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Medium
+                        )
+                    }
+
+                    Spacer(modifier = Modifier.height(14.dp))
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = if (showPlayButton) Arrangement.SpaceBetween else Arrangement.End
+                    ) {
+                        if (showPlayButton) {
+                            LiquidGlassPillButton(
+                                backdrop = heroPageBackdrop,
+                                onClick = {
+                                    ZenithHaptics.click(context)
+                                    onPlayClick(post)
+                                },
+                                isPrimaryGlass = true,
+                                shape = RoundedCornerShape(24.dp),
+                                contentPadding = PaddingValues(horizontal = 24.dp, vertical = 11.dp)
+                            ) {
+                                Icon(
+                                    imageVector = TablerIcons.PlayerPlay,
+                                    contentDescription = null,
+                                    tint = Color.White,
+                                    modifier = Modifier.size(19.dp)
+                                )
+                                Spacer(modifier = Modifier.width(7.dp))
+                                Text(
+                                    text = playLabel,
+                                    color = Color.White,
+                                    fontSize = 15.sp,
+                                    fontWeight = FontWeight.Bold
+                                )
+                            }
+                        }
+
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(5.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            for (i in posts.indices) {
+                                val isSelected = i == pagerState.currentPage
+                                Box(
+                                    modifier = Modifier
+                                        .size(if (isSelected) 6.dp else 5.dp)
+                                        .clip(CircleShape)
+                                        .background(if (isSelected) accentColor else Color.White.copy(alpha = 0.3f))
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun VegaCategoryRow(
+    title: String,
+    posts: List<VegaPost>,
+    accentColor: Color = Color(0xFFE50914),
+    onSeeAllClick: () -> Unit,
+    onPostClick: (VegaPost) -> Unit
+) {
+    val context = LocalContext.current
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(vertical = 10.dp)
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clickable {
+                    ZenithHaptics.tick(context, isNav = true)
+                    onSeeAllClick()
+                }
+                .padding(horizontal = 16.dp, vertical = 4.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(
+                text = title,
+                color = Color.White,
+                fontSize = 18.sp,
+                fontWeight = FontWeight.Bold,
+                letterSpacing = 0.2.sp
+            )
+            Spacer(modifier = Modifier.width(4.dp))
+            Icon(
+                imageVector = TablerIcons.ChevronRight,
+                contentDescription = "See All",
+                tint = accentColor,
+                modifier = Modifier.size(18.dp)
+            )
+        }
+
+        Spacer(modifier = Modifier.height(6.dp))
+
+        LazyRow(
+            contentPadding = PaddingValues(horizontal = 16.dp),
+            horizontalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            items(
+                items = posts,
+                key = { it.link }
+            ) { post ->
+                VegaPostCard(
+                    post = post,
+                    cardWidth = 114.dp,
+                    onClick = { onPostClick(post) }
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun VegaCategoryLoadingRow(title: String) {
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(vertical = 10.dp)
+    ) {
+        Text(
+            text = title,
+            color = Color.White,
+            fontSize = 18.sp,
+            fontWeight = FontWeight.Bold,
+            modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp)
+        )
+        Spacer(modifier = Modifier.height(6.dp))
+        LazyRow(
+            contentPadding = PaddingValues(horizontal = 16.dp),
+            horizontalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            items(5) {
+                Box(
+                    modifier = Modifier
+                        .size(width = 114.dp, height = 171.dp)
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(Color(0xFF171720))
+                )
             }
         }
     }

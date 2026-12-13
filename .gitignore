@@ -6,6 +6,7 @@
 /.idea/modules.xml
 /.idea/workspace.xml
 .idea/
+.vs/
 /.idea/navEditor.xml
 /.idea/assetWizardSettings.xml
 .DS_Store

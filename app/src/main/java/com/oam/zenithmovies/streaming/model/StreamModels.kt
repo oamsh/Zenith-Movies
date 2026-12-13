@@ -90,7 +90,7 @@ data class StreamItem(
 sealed class PlaybackState {
     object Idle : PlaybackState()
 
-    data class Resolving(val message: String = "Connecting to fastest Vega cloud server...") : PlaybackState()
+    data class Resolving(val message: String = "Connecting to fastest cloud server...") : PlaybackState()
 
     data class PlayingNative(
         val stream: StreamItem

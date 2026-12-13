@@ -3,6 +3,7 @@ package com.oam.zenithmovies.streaming.engine
 import android.util.Log
 import androidx.media3.common.MimeTypes
 import com.oam.zenithmovies.core.network.NetworkClient
+import com.oam.zenithmovies.core.network.RemoteSourceFailures
 import com.oam.zenithmovies.core.network.UserAgent
 import com.oam.zenithmovies.streaming.model.StreamItem
 import com.oam.zenithmovies.streaming.model.StreamMediaType
@@ -52,6 +53,41 @@ object StreamFastArbiter {
     private val healthCache = ConcurrentHashMap<String, Pair<ProbeResult, Long>>()
     private const val CACHE_TTL_MS = 3 * 60 * 1000L
 
+    fun clearCache() {
+        healthCache.clear()
+    }
+
+    private fun buildProbeRequest(stream: StreamItem, rangeHeader: String?): Request {
+        val reqBuilder = Request.Builder()
+            .url(stream.url)
+            .header("User-Agent", stream.headers["User-Agent"] ?: UserAgent.MODERN_MOBILE_CHROME)
+            .apply {
+                if (rangeHeader != null) {
+                    header("Range", rangeHeader)
+                }
+                stream.cookie?.takeIf { it.isNotBlank() }?.let { header("Cookie", it) }
+            }
+
+        stream.headers.forEach { (k, v) ->
+            if (!k.equals("User-Agent", ignoreCase = true) && !k.equals("Range", ignoreCase = true)) {
+                reqBuilder.header(k, v)
+            }
+        }
+
+        val targetHost = runCatching { java.net.URI(stream.url).host?.lowercase() }.getOrNull().orEmpty()
+        val streamReferer = stream.headers.entries.firstOrNull { it.key.equals("Referer", ignoreCase = true) }?.value.orEmpty()
+        val isMovieBoxInfra = stream.providerId == "moviebox_web" ||
+            targetHost.contains("hakunaymatata") ||
+            targetHost.contains("moviebox") ||
+            streamReferer.contains("moviebox")
+
+        if (isMovieBoxInfra) {
+            reqBuilder.header("Referer", "https://officialmoviebox.com/")
+            reqBuilder.header("Origin", "https://officialmoviebox.com")
+        }
+        return reqBuilder.build()
+    }
+
     /**
      * Probes an individual stream candidate via lightweight HTTP Range GET.
      */
@@ -60,6 +96,9 @@ object StreamFastArbiter {
         client: OkHttpClient = probeClient
     ): ProbeResult = withContext(Dispatchers.IO) {
         val now = System.currentTimeMillis()
+        if (RemoteSourceFailures.isHostUnreachable(stream.url, now)) {
+            return@withContext ProbeResult(stream, false, 0L, null, "Host in unreachable cooldown")
+        }
         val cached = healthCache[stream.url]
         if (cached != null && (now - cached.second) < CACHE_TTL_MS) {
             return@withContext cached.first
@@ -67,35 +106,11 @@ object StreamFastArbiter {
 
         val startTime = System.currentTimeMillis()
         try {
-            val reqBuilder = Request.Builder()
-                .url(stream.url)
-                .header("User-Agent", stream.headers["User-Agent"] ?: UserAgent.MODERN_MOBILE_CHROME)
-                .apply {
-                    if (stream.mediaType == StreamMediaType.PROGRESSIVE) {
-                        header("Range", "bytes=0-65535")
-                    }
-                    stream.cookie?.takeIf { it.isNotBlank() }?.let { header("Cookie", it) }
-                }
-
-            stream.headers.forEach { (k, v) ->
-                if (!k.equals("User-Agent", ignoreCase = true) && !k.equals("Range", ignoreCase = true)) {
-                    reqBuilder.header(k, v)
-                }
-            }
-
+            val initialRange = if (stream.mediaType == StreamMediaType.PROGRESSIVE) "bytes=0-65535" else null
             val targetHost = runCatching { java.net.URI(stream.url).host?.lowercase() }.getOrNull().orEmpty()
-            val streamReferer = stream.headers.entries.firstOrNull { it.key.equals("Referer", ignoreCase = true) }?.value.orEmpty()
-            val isMovieBoxInfra = stream.providerId == "moviebox_web" ||
-                targetHost.contains("hakunaymatata") ||
-                targetHost.contains("moviebox") ||
-                streamReferer.contains("moviebox")
+            val isWorkersDev = targetHost == "workers.dev" || targetHost.endsWith(".workers.dev")
 
-            if (isMovieBoxInfra) {
-                reqBuilder.header("Referer", "https://officialmoviebox.com/")
-                reqBuilder.header("Origin", "https://officialmoviebox.com")
-            }
-
-            client.newCall(reqBuilder.build()).execute().use { response ->
+            client.newCall(buildProbeRequest(stream, initialRange)).execute().use { response ->
                 val headerElapsed = (System.currentTimeMillis() - startTime).coerceAtLeast(1L)
                 val code = response.code
                 val contentType = response.header("Content-Type")?.lowercase().orEmpty()
@@ -136,6 +151,26 @@ object StreamFastArbiter {
                 val transferElapsed = (System.currentTimeMillis() - sampleStart).coerceAtLeast(1L)
                 val throughputBps = if (sampledBytes > 0L) (sampledBytes * 1000L) / transferElapsed else 0L
 
+                // Verify a second byte range on workers.dev Drive proxies so a single lucky token
+                // does not mask quota-exhausted tokens returning HTTP 403 on subsequent chunks.
+                if (isWorkersDev && stream.mediaType == StreamMediaType.PROGRESSIVE) {
+                    val secondCode = client.newCall(buildProbeRequest(stream, "bytes=65536-131071")).execute().use { secondResp ->
+                        val cType = secondResp.header("Content-Type")?.lowercase().orEmpty()
+                        if (cType.contains("text/html") && secondResp.code !in 200..299) {
+                            secondResp.code
+                        } else if (cType.contains("text/html") || cType.contains("application/json")) {
+                            403
+                        } else {
+                            secondResp.code
+                        }
+                    }
+                    if (secondCode !in 200..299 && secondCode != 302 && secondCode != 301) {
+                        val res = ProbeResult(stream, false, totalElapsed, contentType, "HTTP $secondCode (CF Worker quota)")
+                        healthCache[stream.url] = res to now
+                        return@withContext res
+                    }
+                }
+
                 // Auto-detect HLS stream misclassified as Progressive
                 var updatedStream = stream
                 val isHls = contentType.contains("application/vnd.apple.mpegurl") ||
@@ -164,6 +199,9 @@ object StreamFastArbiter {
             }
         } catch (e: Exception) {
             val elapsed = System.currentTimeMillis() - startTime
+            if (RemoteSourceFailures.isConnectFailure(e)) {
+                RemoteSourceFailures.recordHostUnreachable(stream.url, now)
+            }
             val res = ProbeResult(stream, false, elapsed, null, e.message ?: "Connection error")
             healthCache[stream.url] = res to now
             return@withContext res
@@ -195,8 +233,10 @@ object StreamFastArbiter {
         failedUrls: Set<String> = emptySet(),
         client: OkHttpClient = probeClient
     ): StreamItem? = withContext(Dispatchers.IO) {
-        val eligible = candidates.filter { it.url !in failedUrls }
-        if (eligible.isEmpty()) return@withContext null
+        val eligibleAll = candidates.filter { it.url !in failedUrls }
+        if (eligibleAll.isEmpty()) return@withContext null
+        val reachable = eligibleAll.filterNot { RemoteSourceFailures.isHostUnreachable(it.url) }
+        val eligible = if (reachable.isNotEmpty()) reachable else eligibleAll
 
         val wantsHindi = preferredAudio?.contains("Hindi", ignoreCase = true) == true
 
@@ -227,14 +267,14 @@ object StreamFastArbiter {
                     if (r.stream.providerId == "moviebox_web") score += 900
                     if (wantsHindi && (r.stream.audioInfo.contains("Hindi", ignoreCase = true) || r.stream.isMultiAudio)) score += 500
                     if (r.stream.serverName.equals("CF Storage", ignoreCase = true) || r.stream.serverName.contains("CF Storage", ignoreCase = true)) score += 500
-                    if (r.stream.serverName.equals("CF Worker", ignoreCase = true) || r.stream.serverName.contains("CF Worker", ignoreCase = true)) score += 450
-                    if (r.stream.serverName.equals("Gofile", ignoreCase = true)) score += 420
-                    if (r.stream.serverName.equals("Pixeldrain", ignoreCase = true) || r.stream.serverName.equals("Buzzheavier", ignoreCase = true)) score += 410
-                    if (r.stream.serverName.equals("CF Mirror", ignoreCase = true)) score += 320
+                    if (r.stream.serverName.equals("Pixeldrain", ignoreCase = true) || r.stream.serverName.equals("Buzzheavier", ignoreCase = true)) score += 430
+                    if (r.stream.serverName.equals("CF Mirror", ignoreCase = true)) score += 360
+                    if (r.stream.serverName.equals("Gofile", ignoreCase = true)) score += 310
                     if (r.stream.serverName.equals("filepress", ignoreCase = true) || r.stream.serverName.contains("filepress", ignoreCase = true)) score += 380
                     if (r.stream.serverName.equals("Transfer.it", ignoreCase = true)) score += 350
                     if (r.stream.serverName.equals("ResumeCloud", ignoreCase = true) || r.stream.serverName.equals("ResumeBot", ignoreCase = true) || r.stream.serverName.equals("HubCdn", ignoreCase = true)) score += 320
                     if (r.stream.serverName.contains("FastDL", ignoreCase = true) || r.stream.serverName.equals("Instant Download", ignoreCase = true)) score += 300
+                    if (r.stream.serverName.equals("CF Worker", ignoreCase = true) || r.stream.serverName.contains("CF Worker", ignoreCase = true)) score += 200
                     if (r.stream.serverName.contains("GDrive", ignoreCase = true) || r.stream.url.contains("googleusercontent.com", ignoreCase = true)) score -= 200
 
                     if (r.supportsByteRange) {

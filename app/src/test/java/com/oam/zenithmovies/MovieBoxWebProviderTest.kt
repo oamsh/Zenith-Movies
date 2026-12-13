@@ -142,7 +142,9 @@ class MovieBoxWebProviderTest {
                   "format": "HLS",
                   "resolutions": "720",
                   "url": "https://cdn.example.invalid/mirzapur/s1e1_720p.m3u8",
-                  "vipLocked": false
+                  "vipLocked": false,
+                  "signHeaderKey": "X-MB-Token",
+                  "signCookie": "mb-tok-123"
                 }
               ]
             }
@@ -166,6 +168,9 @@ class MovieBoxWebProviderTest {
                     }
 
                     path == "/wefeed-h5api-bff/play/crypto/session" -> {
+                        assertEquals("token=", req.header("Cookie"))
+                        assertEquals("en", req.header("X-Request-Lang"))
+                        assertEquals("https://officialmoviebox.com", req.header("Origin"))
                         val buf = Buffer()
                         req.body?.writeTo(buf)
                         val bodyJson = JsonParser.parseString(buf.readUtf8()).asJsonObject
@@ -213,6 +218,27 @@ class MovieBoxWebProviderTest {
                     }
 
                     path == "/wefeed-h5api-bff/subject/play/v2" -> {
+                        val fpHeader = req.header("X-Play-Fingerprint").orEmpty()
+                        if (fpHeader.isBlank()) {
+                            return@addInterceptor Response.Builder()
+                                .request(req)
+                                .protocol(Protocol.HTTP_1_1)
+                                .code(406)
+                                .message("Not Acceptable")
+                                .body("""{"code":406,"message":"missing fingerprint"}""".toResponseBody("application/json".toMediaType()))
+                                .build()
+                        }
+                        val fpJson = JsonParser.parseString(
+                            String(b64Dec.decode(fpHeader), StandardCharsets.UTF_8)
+                        ).asJsonObject
+                        assertEquals(1, fpJson.get("v").asInt)
+                        assertEquals("ssr-movieboxId", fpJson.get("pId").asString)
+                        assertEquals(req.header("Referer"), fpJson.get("url").asString)
+                        assertTrue(req.header("Referer").orEmpty().contains("type=%2Fmovie%2Fdetail"))
+                        assertEquals("en", req.header("X-Request-Lang"))
+                        assertEquals("https://officialmoviebox.com", req.header("Origin"))
+                        assertEquals("token=", req.header("Cookie"))
+
                         val reqId = req.header("X-Play-Request-Id").orEmpty()
                         val sig = req.header("X-Play-Signature").orEmpty()
                         val ts = req.header("X-Play-Timestamp").orEmpty()
@@ -329,6 +355,7 @@ class MovieBoxWebProviderTest {
         assertEquals("MovieBox Web", first.providerName)
         assertEquals(1, first.subtitles.size)
         assertEquals("English", first.subtitles.first().label)
+        assertEquals("mb-tok-123", streams[1].headers["X-MB-Token"])
     }
 
     @Test

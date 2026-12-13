@@ -17,7 +17,8 @@ import android.view.LayoutInflater
 import android.view.WindowManager
 import android.net.Uri
 import android.provider.OpenableColumns
-import android.widget.Toast
+import com.oam.zenithmovies.ui.common.LiquidGlassToastHost
+import com.oam.zenithmovies.ui.common.ZenithToastManager
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -89,6 +90,8 @@ import com.oam.zenithmovies.data.api.TvEpisodeDto
 import com.oam.zenithmovies.data.api.TvSeasonSummaryDto
 import com.oam.zenithmovies.data.provider.MultiProviderResolver
 import com.oam.zenithmovies.data.provider.VegaMoviesProvider
+import com.oam.zenithmovies.data.provider.vega.VegaProviderRepository
+import com.oam.zenithmovies.data.repository.CatalogProviderManager
 import com.oam.zenithmovies.data.repository.MovieRepository
 import com.oam.zenithmovies.data.repository.PlaybackServerPreferenceManager
 import com.oam.zenithmovies.data.repository.SubtitleRepository
@@ -180,7 +183,10 @@ class PlayerActivity : ComponentActivity() {
         }
 
         val tmdbId = intent.getIntExtra(EXTRA_TMDB_ID, -1)
-        if (tmdbId == -1) {
+        val lockedProviderId = intent.getStringExtra(EXTRA_LOCKED_PROVIDER_ID)?.takeIf { it.isNotBlank() }
+        val vegaStreamLink = intent.getStringExtra(EXTRA_VEGA_STREAM_LINK)?.takeIf { it.isNotBlank() }
+        val vegaStreamType = intent.getStringExtra(EXTRA_VEGA_STREAM_TYPE)?.takeIf { it.isNotBlank() } ?: "movie"
+        if (tmdbId == -1 && (lockedProviderId == null || vegaStreamLink == null)) {
             finish()
             return
         }
@@ -203,11 +209,22 @@ class PlayerActivity : ComponentActivity() {
         if (startPositionMs > 0L) {
             playerEngine.initialResumePositionMs = startPositionMs
         }
-        playerEngine.player?.addListener(object : androidx.media3.common.Player.Listener {
+        val pipPlayerListener = object : androidx.media3.common.Player.Listener {
             override fun onIsPlayingChanged(isPlaying: Boolean) {
                 updatePipParams()
             }
-        })
+        }
+        playerEngine.player?.addListener(pipPlayerListener)
+        playerEngine.onActivePlayerChanged = { newPlayer, oldPlayer ->
+            oldPlayer?.removeListener(pipPlayerListener)
+            newPlayer?.addListener(pipPlayerListener)
+            playerViewRef?.let { pv ->
+                if (pv.player !== newPlayer) {
+                    pv.player = newPlayer
+                }
+            }
+            updatePipParams()
+        }
         nativePlayerEngine = playerEngine
 
         val engine = HybridStreamingEngine(
@@ -280,6 +297,7 @@ class PlayerActivity : ComponentActivity() {
                 var seasonEpisodesMap by remember { mutableStateOf<Map<Int, List<TvEpisodeDto>>>(emptyMap()) }
                 var isEpisodesLoading by remember { mutableStateOf(false) }
                 var seriesBackdropUrl by remember { mutableStateOf(intent.getStringExtra(EXTRA_BACKDROP_URL)) }
+                var artworkPosterUrl by remember { mutableStateOf(intent.getStringExtra(EXTRA_POSTER_URL)) }
 
                 val loadSeasonEpisodes: (Int) -> Unit = { seasonNum ->
                     if (isTv && !seasonEpisodesMap.containsKey(seasonNum)) {
@@ -298,8 +316,8 @@ class PlayerActivity : ComponentActivity() {
                     }
                 }
 
-                LaunchedEffect(tmdbId, isTv) {
-                    if (isTv) {
+                LaunchedEffect(tmdbId, isTv, lockedProviderId) {
+                    if (tmdbId > 0 && lockedProviderId == null && isTv) {
                         movieRepo.getTvDetails(tmdbId).onSuccess { tv ->
                             tvSeasons = tv.seasons.orEmpty()
                                 .filter { it.seasonNumber > 0 }
@@ -307,13 +325,25 @@ class PlayerActivity : ComponentActivity() {
                             if (seriesBackdropUrl.isNullOrBlank()) {
                                 seriesBackdropUrl = tv.fullBackdropUrl ?: tv.fullPosterUrl
                             }
+                            if (artworkPosterUrl.isNullOrBlank()) {
+                                artworkPosterUrl = tv.fullPosterUrl ?: tv.fullBackdropUrl
+                            }
                         }
                         loadSeasonEpisodes(currentSeason)
+                    } else if (tmdbId > 0 && lockedProviderId == null && (artworkPosterUrl.isNullOrBlank() || seriesBackdropUrl.isNullOrBlank())) {
+                        movieRepo.getMovieDetails(tmdbId).onSuccess { movie ->
+                            if (seriesBackdropUrl.isNullOrBlank()) {
+                                seriesBackdropUrl = movie.fullBackdropUrl ?: movie.fullPosterUrl
+                            }
+                            if (artworkPosterUrl.isNullOrBlank()) {
+                                artworkPosterUrl = movie.fullPosterUrl ?: movie.fullBackdropUrl
+                            }
+                        }
                     }
                 }
 
-                LaunchedEffect(currentSeason, isTv) {
-                    if (isTv) {
+                LaunchedEffect(currentSeason, isTv, tmdbId, lockedProviderId) {
+                    if (tmdbId > 0 && lockedProviderId == null && isTv) {
                         loadSeasonEpisodes(currentSeason)
                     }
                 }
@@ -358,8 +388,12 @@ class PlayerActivity : ComponentActivity() {
                 }
 
                 // Instant In-Memory Cache Check for 10ms Start
-                val preCachedStreams = remember(tmdbId, isTv, currentSeason, currentEpisode) {
-                    com.oam.zenithmovies.data.provider.StreamCacheManager.get(tmdbId, isTv, currentSeason, currentEpisode).orEmpty()
+                val preCachedStreams = remember(tmdbId, isTv, currentSeason, currentEpisode, lockedProviderId) {
+                    if (tmdbId > 0 && lockedProviderId == null) {
+                        com.oam.zenithmovies.data.provider.StreamCacheManager.get(tmdbId, isTv, currentSeason, currentEpisode).orEmpty()
+                    } else {
+                        emptyList()
+                    }
                 }
 
                 // All resolved multi-provider streams
@@ -380,57 +414,72 @@ class PlayerActivity : ComponentActivity() {
                     val targetSeason = currentSeason
                     val targetEpisode = currentEpisode
                     pendingRefreshUrl = targetStream.url
+                    playerEngine.setExternalRefreshInProgress(true)
 
-                    Toast.makeText(
+                    ZenithToastManager.show(
                         this@PlayerActivity,
-                        "Refreshing ${targetStream.serverName} link...",
-                        Toast.LENGTH_SHORT
-                    ).show()
+                        "Refreshing ${targetStream.serverName} link..."
+                    )
 
                     lifecycleScope.launch(Dispatchers.IO) {
-                        RemoteSourceFailures.clearUrl(targetStream.url)
-                        val freshStreams = try {
+                        var freshStreams: List<StreamItem> = emptyList()
+                        try {
+                            RemoteSourceFailures.clearUrl(targetStream.url)
                             com.oam.zenithmovies.data.provider.StreamCacheManager.invalidate(
                                 tmdbId = tmdbId,
                                 isTv = isTv,
                                 season = targetSeason,
                                 episode = targetEpisode
                             )
-                            kotlinx.coroutines.withTimeoutOrNull(18_000L) {
-                                MultiProviderResolver.resolveAllStreams(
-                                    tmdbId = tmdbId,
-                                    initialTitle = seriesCleanName,
-                                    isTv = isTv,
-                                    season = targetSeason,
-                                    episode = targetEpisode,
-                                    imdbId = extraImdbId,
-                                    releaseYear = extraReleaseYear,
-                                    preferredServer = com.oam.zenithmovies.data.repository.ServerPreference(
-                                        mediaKey = com.oam.zenithmovies.data.provider.StreamCacheManager.makeKey(
-                                            tmdbId,
-                                            isTv,
-                                            targetSeason,
-                                            targetEpisode
+                            freshStreams = if (lockedProviderId != null && vegaStreamLink != null) {
+                                kotlinx.coroutines.withTimeoutOrNull(25_000L) {
+                                    VegaProviderRepository.getStreams(
+                                        providerId = lockedProviderId,
+                                        link = vegaStreamLink,
+                                        type = vegaStreamType,
+                                        fallbackTitle = seriesCleanName
+                                    ).filter { it.url.startsWith("http", ignoreCase = true) }
+                                }.orEmpty()
+                            } else {
+                                kotlinx.coroutines.withTimeoutOrNull(18_000L) {
+                                    MultiProviderResolver.resolveAllStreams(
+                                        tmdbId = tmdbId,
+                                        initialTitle = seriesCleanName,
+                                        isTv = isTv,
+                                        season = targetSeason,
+                                        episode = targetEpisode,
+                                        imdbId = extraImdbId,
+                                        releaseYear = extraReleaseYear,
+                                        preferredServer = com.oam.zenithmovies.data.repository.ServerPreference(
+                                            mediaKey = com.oam.zenithmovies.data.provider.StreamCacheManager.makeKey(
+                                                tmdbId,
+                                                isTv,
+                                                targetSeason,
+                                                targetEpisode
+                                            ),
+                                            serverName = targetStream.serverName,
+                                            providerId = targetStream.providerId,
+                                            qualityBadge = targetStream.qualityBadge
                                         ),
-                                        serverName = targetStream.serverName,
-                                        providerId = targetStream.providerId,
-                                        qualityBadge = targetStream.qualityBadge
-                                    ),
-                                    preferredAudio = targetStream.audioInfo.ifBlank { initialStreamAudio },
-                                    onFirstStream = {},
-                                    onStreamsUpdated = {}
-                                )
-                            }.orEmpty()
+                                        preferredAudio = targetStream.audioInfo.ifBlank { initialStreamAudio },
+                                        onFirstStream = {},
+                                        onStreamsUpdated = {}
+                                    )
+                                }.orEmpty()
+                            }
                         } catch (e: Exception) {
+                            if (e is kotlinx.coroutines.CancellationException) throw e
                             Log.w("PlayerActivity", "Link refresh failed for ${targetStream.serverName}: ${e.message}")
-                            emptyList()
+                        } finally {
+                            withContext(Dispatchers.Main + kotlinx.coroutines.NonCancellable) {
+                                if (pendingRefreshUrl == targetStream.url) {
+                                    pendingRefreshUrl = null
+                                }
+                                playerEngine.setExternalRefreshInProgress(false)
+                            }
                         }
 
                         runOnUiThread {
-                            if (pendingRefreshUrl == targetStream.url) {
-                                pendingRefreshUrl = null
-                            }
-
                             val sameEpisode = (currentSeason == targetSeason && currentEpisode == targetEpisode)
                             val activeStream = (engine.playbackState.value as? PlaybackState.PlayingNative)?.stream
                             val sameActiveStream = activeStream?.url == targetStream.url
@@ -439,29 +488,69 @@ class PlayerActivity : ComponentActivity() {
                             }
 
                             freshStreams.forEach { RemoteSourceFailures.clearUrl(it.url) }
-                            val cleanFresh = freshStreams.filter { it.url !in failedStreamUrls }
-                            if (cleanFresh.isNotEmpty()) {
-                                val remainingExisting = multiProviderStreams.filter { it.url !in failedStreamUrls }
-                                multiProviderStreams = (cleanFresh + remainingExisting).distinctBy { it.url }
+                            val mergedPool = (freshStreams + multiProviderStreams).distinctBy { it.url }
+                            val cleanPool = mergedPool.filter { it.url !in failedStreamUrls }
+                            if (cleanPool.isNotEmpty()) {
+                                multiProviderStreams = cleanPool
                             }
 
-                            val refreshedMatch = MultiProviderResolver.findRefreshedMatch(targetStream, freshStreams)
-                            val replacement = refreshedMatch
-                                ?: cleanFresh.firstOrNull { !it.serverName.equals("GDrive (download only)", ignoreCase = true) }
-                                ?: cleanFresh.firstOrNull()
+                            val refreshedMatch = MultiProviderResolver.findRefreshedMatch(
+                                targetStream,
+                                freshStreams.filter { it.url !in failedStreamUrls }
+                            )
+                            val alternateCandidate = if (refreshedMatch == null) {
+                                val altUrl = com.oam.zenithmovies.streaming.player.StreamErrorRecoveryPolicy
+                                    .selectAlternateUrlForFailedRefresh(
+                                        failedUrl = targetStream.url,
+                                        candidateUrls = mergedPool.map { it.url to it.serverName },
+                                        failedUrls = failedStreamUrls,
+                                        urlQualities = mergedPool.associate { it.url to it.qualityBadge },
+                                        preferredQualityBadge = targetStream.qualityBadge
+                                    )
+                                mergedPool.firstOrNull { it.url == altUrl }
+                            } else {
+                                null
+                            }
+
+                            val replacement = when {
+                                refreshedMatch != null -> refreshedMatch
+                                alternateCandidate != null -> alternateCandidate
+                                !fallbackToNextOnMiss -> targetStream
+                                else -> null
+                            }
 
                             if (replacement != null) {
+                                if (replacement.url != targetStream.url) {
+                                    failedStreamUrls.add(targetStream.url)
+                                }
+                                RemoteSourceFailures.clearUrl(replacement.url)
                                 Log.i(
                                     "PlayerActivity",
-                                    "Resuming with refreshed stream [${replacement.serverName}] at ${preservePositionMs}ms"
+                                    "Resuming with refreshed/alternate stream [${replacement.serverName}] at ${preservePositionMs}ms"
                                 )
                                 if (preservePositionMs > 0L) {
                                     playerEngine.initialResumePositionMs = preservePositionMs
                                     preservePositionOnSwitch = true
                                 }
                                 engine.handleCapturedStream(replacement)
+                                if (replacement.url == activeStream?.url) {
+                                    playerEngine.playStream(
+                                        stream = replacement,
+                                        preservePosition = preservePositionMs > 0L,
+                                        initialPositionMs = preservePositionMs,
+                                        forceReload = true
+                                    )
+                                }
                             } else if (fallbackToNextOnMiss) {
-                                playerEngine.onStreamPlaybackFailed?.invoke(targetStream)
+                                val handled = playerEngine.onStreamPlaybackFailed?.invoke(targetStream) == true
+                                if (!handled) {
+                                    if (!isInPictureInPictureMode) {
+                                        showServerDialog = true
+                                    }
+                                    playerEngine.showPlaybackError(
+                                        "Playback failed on ${targetStream.serverName}. Please select another server."
+                                    )
+                                }
                             } else {
                                 playerEngine.retry()
                             }
@@ -545,12 +634,12 @@ class PlayerActivity : ComponentActivity() {
                                     withContext(Dispatchers.Main) {
                                         dualSubtitleManager.setPrimaryTrack(parsedTrack)
                                         playerEngine.addCustomSubtitle(subItem, autoSelect = true)
-                                        Toast.makeText(this@PlayerActivity, "Added: $displayName", Toast.LENGTH_SHORT).show()
+                                        ZenithToastManager.show(this@PlayerActivity, "Added: $displayName")
                                     }
                                 }
                             } catch (e: Exception) {
                                 withContext(Dispatchers.Main) {
-                                    Toast.makeText(this@PlayerActivity, "Failed to load subtitle file", Toast.LENGTH_SHORT).show()
+                                    ZenithToastManager.show(this@PlayerActivity, "Failed to load subtitle file")
                                 }
                             }
                         }
@@ -576,13 +665,15 @@ class PlayerActivity : ComponentActivity() {
                 LaunchedEffect(currentSeason, currentEpisode) {
                     playerEngine.onPlaybackStarted = { stream ->
                         isTransitioningToNextEpisode = false
-                        serverPrefMgr.savePreferredServer(
-                            tmdbId = tmdbId,
-                            isTv = isTv,
-                            season = currentSeason,
-                            episode = currentEpisode,
-                            stream = stream
-                        )
+                        if (tmdbId > 0) {
+                            serverPrefMgr.savePreferredServer(
+                                tmdbId = tmdbId,
+                                isTv = isTv,
+                                season = currentSeason,
+                                episode = currentEpisode,
+                                stream = stream
+                            )
+                        }
                     }
                 }
 
@@ -633,7 +724,7 @@ class PlayerActivity : ComponentActivity() {
                         currentTitle = "$seriesCleanName (S${targetSeason}:E${targetEpisode})$suffix"
                         currentEpisodeTitle = resolvedEpName ?: "Episode $targetEpisode"
 
-                        engine.setResolving("Connecting to fastest Vega cloud server...")
+                        engine.setResolving("Connecting to fastest cloud server...")
                     }
                 }
 
@@ -677,9 +768,8 @@ class PlayerActivity : ComponentActivity() {
                         if (pendingRefreshUrl == failedStream.url) {
                             return@failover true
                         }
-                        if (!failedStreamUrls.add(failedStream.url)) {
-                            return@failover false
-                        }
+                        playerEngine.setExternalRefreshInProgress(false)
+                        failedStreamUrls.add(failedStream.url)
                         com.oam.zenithmovies.data.provider.StreamCacheManager.removeStream(
                             tmdbId = tmdbId,
                             isTv = isTv,
@@ -690,11 +780,15 @@ class PlayerActivity : ComponentActivity() {
                         lifecycleScope.launch(Dispatchers.IO) {
                             serverPrefMgr.recordServerFailure(failedStream.serverName, failedStream.providerId)
                         }
+                        val failoverEligible = availableStreams.filterNot {
+                            RemoteSourceFailures.isHostUnreachable(it.url)
+                        }
+                        val candidatePool = if (failoverEligible.isNotEmpty()) failoverEligible else availableStreams
                         val preferredUrl = com.oam.zenithmovies.streaming.player.StreamErrorRecoveryPolicy
                             .selectNextFailoverCandidateUrl(
-                                availableUrls = availableStreams.map { it.url to it.serverName },
+                                availableUrls = candidatePool.map { it.url to it.serverName },
                                 failedUrls = failedStreamUrls,
-                                urlQualities = availableStreams.associate { it.url to it.qualityBadge },
+                                urlQualities = candidatePool.associate { it.url to it.qualityBadge },
                                 preferredQualityBadge = failedStream.qualityBadge
                             )
                         val nextCandidate = availableStreams.firstOrNull { it.url == preferredUrl }
@@ -711,11 +805,10 @@ class PlayerActivity : ComponentActivity() {
 
                         if (nextCandidate != null && failedStreamUrls.size <= maxFailoverCount) {
                             RemoteSourceFailures.clearUrl(nextCandidate.url)
-                            Toast.makeText(
+                            ZenithToastManager.show(
                                 this@PlayerActivity,
-                                "Switching to mirror: ${nextCandidate.serverName}...",
-                                Toast.LENGTH_SHORT
-                            ).show()
+                                "Switching to mirror: ${nextCandidate.serverName}..."
+                            )
                             preservePositionOnSwitch = true
                             engine.handleCapturedStream(nextCandidate)
                             true
@@ -724,11 +817,10 @@ class PlayerActivity : ComponentActivity() {
                             val targetEpisode = currentEpisode
                             val targetKey = targetSeason to targetEpisode
                             val resumePos = playerEngine.currentPlaybackPositionMs()
-                            Toast.makeText(
+                            ZenithToastManager.show(
                                 this@PlayerActivity,
-                                if (canTryVidLink) "Switching to VidLink server..." else "Switching to VidFast server...",
-                                Toast.LENGTH_SHORT
-                            ).show()
+                                if (canTryVidLink) "Switching to VidLink server..." else "Switching to VidFast server..."
+                            )
                             lifecycleScope.launch(Dispatchers.IO) {
                                 var fallbackStreams: List<StreamItem> = emptyList()
                                 if (canTryVidLink && vidLinkTriedEpisodes.add(targetKey)) {
@@ -763,11 +855,11 @@ class PlayerActivity : ComponentActivity() {
                                         engine.handleCapturedStream(playableFallback)
                                     } else {
                                         if (!isInPictureInPictureMode) {
-                                            Toast.makeText(
+                                            ZenithToastManager.show(
                                                 this@PlayerActivity,
                                                 "Playback error on server. Please select a server manually.",
-                                                Toast.LENGTH_LONG
-                                            ).show()
+                                                isLong = true
+                                            )
                                             showServerDialog = true
                                         }
                                         engine.setError("No playable streams found for this title.")
@@ -777,20 +869,27 @@ class PlayerActivity : ComponentActivity() {
                             true
                         } else {
                             if (!isInPictureInPictureMode) {
-                                Toast.makeText(
+                                ZenithToastManager.show(
                                     this@PlayerActivity,
                                     "Playback error on server. Please select a server manually.",
-                                    Toast.LENGTH_LONG
-                                ).show()
+                                    isLong = true
+                                )
                                 showServerDialog = true
                             }
+                            playerEngine.showPlaybackError(
+                                "Playback error on ${failedStream.serverName}. Please select another server."
+                            )
                             false
                         }
                     }
 
                     playerEngine.onRefreshExpiredStream = refresh@{ expiredStream ->
                         if (!expiredStream.url.startsWith("http", ignoreCase = true) ||
-                            expiredStream.providerId.equals("local", ignoreCase = true)
+                            expiredStream.providerId.equals("local", ignoreCase = true) ||
+                            com.oam.zenithmovies.streaming.player.StreamErrorRecoveryPolicy.isStaticWorkerQuotaStream(
+                                expiredStream.serverName,
+                                expiredStream.url
+                            )
                         ) {
                             return@refresh false
                         }
@@ -815,19 +914,36 @@ class PlayerActivity : ComponentActivity() {
                     handleBackPress()
                 }
 
+                val playerRootBackdrop = rememberLayerBackdrop()
                 Box(
                     modifier = Modifier
                         .fillMaxSize()
                         .background(Color.Black)
                 ) {
-                    // 0. Play pre-cached stream immediately if available (< 50ms)
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .layerBackdrop(playerRootBackdrop)
+                    ) {
+                    // 0. Play pre-cached stream after rapid parallel health check (< 3s)
                     LaunchedEffect(preCachedStreams) {
                         if (preCachedStreams.isNotEmpty() && (initialStreamUrl.isNullOrBlank() || !initialStreamUrl.startsWith("http")) && engine.playbackState.value !is PlaybackState.PlayingNative) {
                             val preferred = serverPrefMgr.getPreferredServer(tmdbId, isTv, initialSeason, initialEpisode)
                             val userAudioPref = serverPrefMgr.getPreferredAudioLanguage().takeIf { it != "auto" } ?: initialStreamAudio
                             val sorted = MultiProviderResolver.sortStreams(preCachedStreams, preferred, userAudioPref)
-                            val target = sorted.firstOrNull { it.serverName != "GDrive (download only)" } ?: sorted.firstOrNull()
-                            if (target != null) {
+                            val playableSorted = sorted.filter { it.serverName != "GDrive (download only)" }
+                            val probed = kotlinx.coroutines.withContext(Dispatchers.IO) {
+                                com.oam.zenithmovies.streaming.engine.StreamFastArbiter.findFastestHealthyStream(
+                                    candidates = if (playableSorted.isNotEmpty()) playableSorted else sorted,
+                                    preferredAudio = userAudioPref,
+                                    failedUrls = failedStreamUrls
+                                )
+                            }
+                            val target = probed
+                                ?: playableSorted.firstOrNull { !RemoteSourceFailures.isHostUnreachable(it.url) }
+                                ?: playableSorted.firstOrNull()
+                                ?: sorted.firstOrNull()
+                            if (target != null && (initialStreamUrl.isNullOrBlank() || !initialStreamUrl.startsWith("http")) && engine.playbackState.value !is PlaybackState.PlayingNative) {
                                 Log.i("PlayerActivity", "Instant StreamCacheManager launch: [${target.serverName}] ${target.url}")
                                 isInitialReleaseResolving = false
                                 multiProviderStreams = sorted
@@ -845,6 +961,9 @@ class PlayerActivity : ComponentActivity() {
                                 lifecycleScope.launch(Dispatchers.IO) {
                                     try {
                                         val resolved = kotlinx.coroutines.withTimeoutOrNull(7000L) {
+                                            runOnUiThread {
+                                                engine.updateResolvingStatus("Unwrapping $initialStreamQuality release mirrors...")
+                                            }
                                             VegaMoviesProvider.resolveReleaseToStreams(
                                                 VegaMoviesProvider.VegaReleaseCandidate(
                                                     fullTitle = initialStreamTitle,
@@ -858,6 +977,11 @@ class PlayerActivity : ComponentActivity() {
                                             )
                                         }.orEmpty()
 
+                                        if (resolved.isNotEmpty()) {
+                                            runOnUiThread {
+                                                engine.updateResolvingStatus("Found ${resolved.size} mirror(s) — testing fastest server...")
+                                            }
+                                        }
                                         val userAudioPref = serverPrefMgr.getPreferredAudioLanguage().takeIf { it != "auto" } ?: initialStreamAudio
                                         val target = com.oam.zenithmovies.streaming.engine.StreamFastArbiter.findFastestHealthyStream(
                                             candidates = resolved,
@@ -889,7 +1013,7 @@ class PlayerActivity : ComponentActivity() {
                                                         if (fallback != null) {
                                                             engine.handleCapturedStream(fallback)
                                                         } else {
-                                                            engine.setResolving("Connecting to fastest Vega cloud server...")
+                                                            engine.setResolving("Connecting to fastest cloud server...")
                                                         }
                                                     }
                                                 }
@@ -911,7 +1035,7 @@ class PlayerActivity : ComponentActivity() {
                                                     if (fallback != null) {
                                                         engine.handleCapturedStream(fallback)
                                                     } else {
-                                                        engine.setResolving("Connecting to fastest Vega cloud server...")
+                                                        engine.setResolving("Connecting to fastest cloud server...")
                                                     }
                                                 }
                                             }
@@ -953,7 +1077,8 @@ class PlayerActivity : ComponentActivity() {
                     }
 
                     // 1. Fetch external subtitles in background
-                    LaunchedEffect(tmdbId, isTv, currentSeason, currentEpisode) {
+                    LaunchedEffect(tmdbId, isTv, currentSeason, currentEpisode, lockedProviderId) {
+                        if (tmdbId <= 0 || lockedProviderId != null) return@LaunchedEffect
                         try {
                             val subs = SubtitleRepository.fetchSubtitles(
                                 tmdbId = tmdbId,
@@ -970,10 +1095,64 @@ class PlayerActivity : ComponentActivity() {
                         }
                     }
 
-                    // 2. Launch Multi-Provider Direct Stream Resolution in parallel
-                    LaunchedEffect(tmdbId, isTv, currentSeason, currentEpisode) {
+                    // 2. Launch Stream Resolution (Strict single-provider if lockedProviderId is set, else MultiProvider)
+                    LaunchedEffect(tmdbId, isTv, currentSeason, currentEpisode, lockedProviderId, vegaStreamLink) {
                         lifecycleScope.launch(Dispatchers.IO) {
                             try {
+                                if (lockedProviderId != null && vegaStreamLink != null) {
+                                    val providerTitle = CatalogProviderManager.getProviderInfo(lockedProviderId)?.displayName
+                                        ?: lockedProviderId
+                                    runOnUiThread {
+                                        engine.updateResolvingStatus("Connecting to $providerTitle...")
+                                    }
+                                    val rawStreams = kotlinx.coroutines.withTimeoutOrNull(42_000L) {
+                                        VegaProviderRepository.getStreams(
+                                            providerId = lockedProviderId,
+                                            link = vegaStreamLink,
+                                            type = vegaStreamType,
+                                            fallbackTitle = seriesCleanName
+                                        )
+                                    }
+                                    val playable = rawStreams.orEmpty().filter {
+                                        it.url.startsWith("http://", ignoreCase = true) ||
+                                            it.url.startsWith("https://", ignoreCase = true)
+                                    }
+                                    if (playable.isNotEmpty()) {
+                                        val sorted = MultiProviderResolver.sortStreams(
+                                            playable,
+                                            preferredServer = null,
+                                            preferredAudio = serverPrefMgr.getPreferredAudioLanguage().takeIf { it != "auto" } ?: initialStreamAudio
+                                        )
+                                        val firstTarget = com.oam.zenithmovies.streaming.engine.StreamFastArbiter
+                                            .findFastestHealthyStream(
+                                                candidates = sorted,
+                                                preferredAudio = serverPrefMgr.getPreferredAudioLanguage().takeIf { it != "auto" } ?: initialStreamAudio,
+                                                failedUrls = failedStreamUrls
+                                            ) ?: sorted.first()
+                                        runOnUiThread {
+                                            multiProviderStreams = sorted
+                                            if (engine.playbackState.value !is PlaybackState.PlayingNative) {
+                                                engine.handleCapturedStream(firstTarget)
+                                            }
+                                        }
+                                    } else {
+                                        val hasMagnet = rawStreams.orEmpty().any {
+                                            it.url.startsWith("magnet:", ignoreCase = true)
+                                        }
+                                        runOnUiThread {
+                                            if (engine.playbackState.value !is PlaybackState.PlayingNative) {
+                                                val msg = when {
+                                                    hasMagnet -> "$providerTitle returned magnet/torrent links only (Debrid/HTTP URL needed for player)."
+                                                    rawStreams == null -> "$providerTitle timed out. Please try again."
+                                                    else -> "No playable streams found on $providerTitle."
+                                                }
+                                                engine.setError(msg)
+                                            }
+                                        }
+                                    }
+                                    return@launch
+                                }
+
                                 val preferred = serverPrefMgr.getPreferredServer(tmdbId, isTv, currentSeason, currentEpisode)
 
                                 val finalStreams = kotlinx.coroutines.withTimeoutOrNull(42_000L) {
@@ -988,6 +1167,11 @@ class PlayerActivity : ComponentActivity() {
                                         preferredServer = preferred,
                                         preferredAudio = serverPrefMgr.getPreferredAudioLanguage().takeIf { it != "auto" } ?: initialStreamAudio,
                                         includeBackgroundEmbeds = true,
+                                        onStatusUpdate = { status ->
+                                            runOnUiThread {
+                                                engine.updateResolvingStatus(status)
+                                            }
+                                        },
                                         onFirstStream = { firstStream ->
                                             runOnUiThread {
                                                 val currentState = engine.playbackState.value
@@ -1001,15 +1185,6 @@ class PlayerActivity : ComponentActivity() {
                                         onStreamsUpdated = { updatedList ->
                                             runOnUiThread {
                                                 multiProviderStreams = (initialResolvedStreams + multiProviderStreams + updatedList).distinctBy { it.url }
-                                                val currentState = engine.playbackState.value
-                                                if (!isInitialReleaseResolving &&
-                                                    currentState is PlaybackState.Resolving
-                                                ) {
-                                                    val candidate = multiProviderStreams.firstOrNull { it.url !in failedStreamUrls }
-                                                    if (candidate != null) {
-                                                        engine.handleCapturedStream(candidate)
-                                                    }
-                                                }
                                             }
                                         }
                                     )
@@ -1030,7 +1205,7 @@ class PlayerActivity : ComponentActivity() {
                                 Log.w("PlayerActivity", "MultiProvider resolution error: ${e.message}")
                                 runOnUiThread {
                                     if (engine.playbackState.value !is PlaybackState.PlayingNative) {
-                                        engine.setError("Failed to connect to Vega servers: ${e.message}")
+                                        engine.setError("Failed to connect to streaming servers: ${e.message}")
                                     }
                                 }
                             }
@@ -1063,7 +1238,7 @@ class PlayerActivity : ComponentActivity() {
                     // 3. Initialize resolving on initial start only if no initial release was pre-selected
                     LaunchedEffect(Unit) {
                         if (!hasInitialRelease) {
-                            engine.setResolving("Connecting to fastest Vega cloud server...")
+                            engine.setResolving("Connecting to fastest cloud server...")
                         }
                     }
 
@@ -1145,7 +1320,15 @@ class PlayerActivity : ComponentActivity() {
                                         AspectRatioFrameLayout.RESIZE_MODE_ZOOM -> "Zoom"
                                         else -> "Fit"
                                     }
-                                    Toast.makeText(this@PlayerActivity, "Screen: $label", Toast.LENGTH_SHORT).show()
+                                    ZenithToastManager.show(this@PlayerActivity, "Screen: $label")
+                                },
+                                onOpenExternalPlayer = {
+                                    playerEngine.player?.pause()
+                                    com.oam.zenithmovies.streaming.player.ExternalPlayerLauncher.openStreamInExternalPlayer(
+                                        context = this@PlayerActivity,
+                                        stream = nativeState.stream,
+                                        displayTitle = currentTitle
+                                    )
                                 },
                                 onRetry = {
                                     val currentActiveStream = nativeState.stream
@@ -1153,11 +1336,17 @@ class PlayerActivity : ComponentActivity() {
                                     failedStreamUrls.clear()
                                     refreshedStreamUrls.clear()
                                     RemoteSourceFailures.clearUrl(currentActiveStream.url)
+                                    val isStaticCfWorker = com.oam.zenithmovies.streaming.player.StreamErrorRecoveryPolicy
+                                        .isStaticWorkerQuotaStream(currentActiveStream.serverName, currentActiveStream.url)
                                     val isAuthOrDenied = errMsg.contains("403", ignoreCase = true) ||
                                         errMsg.contains("401", ignoreCase = true) ||
                                         errMsg.contains("429", ignoreCase = true) ||
                                         errMsg.contains("denied access", ignoreCase = true)
-                                    if (isAuthOrDenied &&
+                                    if (isStaticCfWorker && isAuthOrDenied) {
+                                        if (playerEngine.onStreamPlaybackFailed?.invoke(currentActiveStream) != true) {
+                                            playerEngine.retry()
+                                        }
+                                    } else if (isAuthOrDenied &&
                                         currentActiveStream.url.startsWith("http", ignoreCase = true) &&
                                         !currentActiveStream.providerId.equals("local", ignoreCase = true)
                                     ) {
@@ -1215,6 +1404,34 @@ class PlayerActivity : ComponentActivity() {
                         }
 
                         if (showServerDialog && !isInPip) {
+                            val performStreamSwitch: (StreamItem, List<StreamItem>) -> Unit = { target, fallbacks ->
+                                playerEngine.switchStreamSeamlessly(
+                                    targetStream = target,
+                                    fallbackStreams = fallbacks,
+                                    onSwitchCommitted = { committedStream ->
+                                        pendingRefreshUrl = null
+                                        playerEngine.setExternalRefreshInProgress(false)
+                                        failedStreamUrls.remove(committedStream.url)
+                                        RemoteSourceFailures.clearUrl(committedStream.url)
+                                        preservePositionOnSwitch = true
+                                        serverPrefMgr.savePreferredServer(
+                                            tmdbId = tmdbId,
+                                            isTv = isTv,
+                                            season = currentSeason,
+                                            episode = currentEpisode,
+                                            stream = committedStream
+                                        )
+                                        engine.handleCapturedStream(committedStream)
+                                    },
+                                    onAllCandidatesFailed = { failedTarget, reason ->
+                                        ZenithToastManager.show(
+                                            this@PlayerActivity,
+                                            "${failedTarget.qualityBadge} unavailable ($reason). Staying on ${nativeState.stream.qualityBadge}."
+                                        )
+                                    }
+                                )
+                            }
+
                             ServerSelectionDialog(
                                 streams = displayStreams,
                                 currentStream = nativeState.stream,
@@ -1222,23 +1439,35 @@ class PlayerActivity : ComponentActivity() {
                                 selectedQualityIndex = playerUiState.selectedQualityIndex,
                                 backdrop = playerModalBackdrop,
                                 onSelectStream = { selectedStream ->
-                                    failedStreamUrls.remove(selectedStream.url)
-                                    RemoteSourceFailures.clearUrl(selectedStream.url)
                                     if (selectedStream.url != nativeState.stream.url) {
-                                        preservePositionOnSwitch = true
-                                        serverPrefMgr.savePreferredServer(
-                                            tmdbId = tmdbId,
-                                            isTv = isTv,
-                                            season = currentSeason,
-                                            episode = currentEpisode,
-                                            stream = selectedStream
-                                        )
-                                        engine.handleCapturedStream(selectedStream)
+                                        performStreamSwitch(selectedStream, emptyList())
+                                    } else {
+                                        playerEngine.recoverIfNeeded(autoPlay = true)
+                                    }
+                                },
+                                onSelectQualityStream = { targetQualityStream ->
+                                    if (targetQualityStream.url == nativeState.stream.url) {
+                                        playerEngine.recoverIfNeeded(autoPlay = true)
+                                    } else {
+                                        val sameTier = displayStreams.filter {
+                                            it.url != targetQualityStream.url &&
+                                                it.url !in failedStreamUrls &&
+                                                it.qualityBadge.equals(targetQualityStream.qualityBadge, ignoreCase = true)
+                                        }
+                                        performStreamSwitch(targetQualityStream, sameTier)
                                     }
                                 },
                                 onSelectQuality = { playerEngine.selectVideoQuality(it) },
                                 onPickLocalVideo = {
                                     localVideoPickerLauncher.launch(arrayOf("video/*", "application/x-matroska", "application/octet-stream"))
+                                },
+                                onOpenExternalPlayer = {
+                                    playerEngine.player?.pause()
+                                    com.oam.zenithmovies.streaming.player.ExternalPlayerLauncher.openStreamInExternalPlayer(
+                                        context = this@PlayerActivity,
+                                        stream = nativeState.stream,
+                                        displayTitle = currentTitle
+                                    )
                                 },
                                 onDismiss = { showServerDialog = false }
                             )
@@ -1520,6 +1749,8 @@ class PlayerActivity : ComponentActivity() {
                         SniffingLoadingView(
                             title = currentTitle,
                             message = resolvingState.message,
+                            posterUrl = artworkPosterUrl ?: seriesBackdropUrl,
+                            backdropUrl = seriesBackdropUrl ?: artworkPosterUrl,
                             onCancel = { handleBackPress() }
                         )
                     }
@@ -1566,7 +1797,7 @@ class PlayerActivity : ComponentActivity() {
                                 )
                                 Spacer(modifier = Modifier.height(8.dp))
                                 Text(
-                                    text = errorState.message.ifBlank { "No verified streams could be resolved from Vega servers." },
+                                    text = errorState.message.ifBlank { "No verified streams could be resolved from streaming servers." },
                                     color = Color(0xFFAAAAAA),
                                     fontSize = 14.sp,
                                     textAlign = TextAlign.Center,
@@ -1604,6 +1835,11 @@ class PlayerActivity : ComponentActivity() {
                                                     preferredServer = serverPrefMgr.getPreferredServer(tmdbId, isTv, currentSeason, currentEpisode),
                                                     preferredAudio = serverPrefMgr.getPreferredAudioLanguage().takeIf { it != "auto" } ?: initialStreamAudio,
                                                     includeBackgroundEmbeds = true,
+                                                    onStatusUpdate = { status ->
+                                                        runOnUiThread {
+                                                            engine.updateResolvingStatus(status)
+                                                        }
+                                                    },
                                                     onFirstStream = { firstStream ->
                                                         runOnUiThread {
                                                             engine.handleCapturedStream(firstStream)
@@ -1640,6 +1876,13 @@ class PlayerActivity : ComponentActivity() {
                         }
                     }
                     com.oam.zenithmovies.ui.common.WafSolverDialog()
+                    }
+                    if (!isInPip) {
+                        LiquidGlassToastHost(
+                            backdrop = playerRootBackdrop,
+                            bottomPadding = 28.dp
+                        )
+                    }
                 }
             }
         }
@@ -1723,7 +1966,7 @@ class PlayerActivity : ComponentActivity() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             try {
                 if (!packageManager.hasSystemFeature(android.content.pm.PackageManager.FEATURE_PICTURE_IN_PICTURE)) {
-                    Toast.makeText(this, "Picture-in-Picture is not supported on this device", Toast.LENGTH_SHORT).show()
+                    ZenithToastManager.show(this, "Picture-in-Picture is not supported on this device")
                     return
                 }
                 if (isInPictureInPictureMode) return
@@ -2015,6 +2258,40 @@ class PlayerActivity : ComponentActivity() {
         const val EXTRA_STREAM_HEADERS = "extra_stream_headers"
         const val EXTRA_IS_UNRELEASED = "extra_is_unreleased"
         const val EXTRA_RELEASE_DATE_LABEL = "extra_release_date_label"
+        const val EXTRA_LOCKED_PROVIDER_ID = "extra_locked_provider_id"
+        const val EXTRA_VEGA_STREAM_LINK = "extra_vega_stream_link"
+        const val EXTRA_VEGA_STREAM_TYPE = "extra_vega_stream_type"
+
+        fun launchProviderOnly(
+            context: Context,
+            providerId: String,
+            streamLink: String,
+            streamType: String = "movie",
+            title: String,
+            cleanTitle: String? = null,
+            isTv: Boolean = false,
+            season: Int = 1,
+            episode: Int = 1,
+            episodeTitle: String? = null,
+            posterUrl: String? = null,
+            backdropUrl: String? = null
+        ) {
+            val intent = Intent(context, PlayerActivity::class.java).apply {
+                putExtra(EXTRA_TMDB_ID, -1)
+                putExtra(EXTRA_LOCKED_PROVIDER_ID, providerId)
+                putExtra(EXTRA_VEGA_STREAM_LINK, streamLink)
+                putExtra(EXTRA_VEGA_STREAM_TYPE, streamType)
+                putExtra(EXTRA_TITLE, title)
+                putExtra(EXTRA_IS_TV, isTv)
+                putExtra(EXTRA_SEASON, season)
+                putExtra(EXTRA_EPISODE, episode)
+                putExtra(EXTRA_POSTER_URL, posterUrl)
+                putExtra(EXTRA_BACKDROP_URL, backdropUrl)
+                putExtra(EXTRA_EPISODE_TITLE, episodeTitle)
+                if (!cleanTitle.isNullOrBlank()) putExtra(EXTRA_CLEAN_TITLE, cleanTitle)
+            }
+            context.startActivity(intent)
+        }
 
         fun launch(
             context: Context,
@@ -2100,6 +2377,7 @@ private fun NativePlayerScreen(
     onOpenSpeedDialog: () -> Unit = {},
     onNextEpisode: () -> Unit = {},
     onToggleAspectRatio: () -> Unit = {},
+    onOpenExternalPlayer: (() -> Unit)? = null,
     onRetry: () -> Unit = {}
 ) {
     val dualState by dualSubtitleManager.state.collectAsState()
@@ -2108,6 +2386,7 @@ private fun NativePlayerScreen(
 
     Box(modifier = Modifier.fillMaxSize()) {
         // ExoPlayer Surface View (TextureView backed) + Subtitles captured opaquely for Live Liquid Glass controls
+        val activePlayer by playerEngine.activePlayerState.collectAsState()
         Box(
             modifier = Modifier
                 .fillMaxSize()
@@ -2119,7 +2398,8 @@ private fun NativePlayerScreen(
                     val playerView = LayoutInflater.from(ctx).inflate(R.layout.custom_texture_player_view, null) as PlayerView
                     onPlayerViewReady(playerView)
                     playerView.apply {
-                        player = playerEngine.player
+                        setKeepContentOnPlayerReset(true)
+                        player = activePlayer ?: playerEngine.player
                         this.resizeMode = resizeMode
                         subtitleView?.apply {
                             setApplyEmbeddedStyles(false)
@@ -2140,7 +2420,10 @@ private fun NativePlayerScreen(
                 },
                 update = { playerView ->
                     onPlayerViewReady(playerView)
-                    playerView.player = playerEngine.player
+                    val targetPlayer = activePlayer ?: playerEngine.player
+                    if (playerView.player !== targetPlayer) {
+                        playerView.player = targetPlayer
+                    }
                     playerView.resizeMode = resizeMode
                     // If dual subtitle/auto-translate is off, let ExoPlayer render native subtitles;
                     // when auto-translate is active, DualSubtitleOverlay exclusively renders translated text
@@ -2152,6 +2435,36 @@ private fun NativePlayerScreen(
                 },
                 modifier = Modifier.fillMaxSize()
             )
+
+            // Subtle non-blocking background staging pill while seamless hot-swap buffers
+            val switchStatusLabel = uiState.pendingSwitchLabel
+            if (!isInPipMode && !switchStatusLabel.isNullOrBlank()) {
+                Surface(
+                    shape = RoundedCornerShape(16.dp),
+                    color = Color.Black.copy(alpha = 0.65f),
+                    modifier = Modifier
+                        .align(Alignment.TopCenter)
+                        .padding(top = 20.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        CircularProgressIndicator(
+                            color = Color.White,
+                            strokeWidth = 2.dp,
+                            modifier = Modifier.size(12.dp)
+                        )
+                        Text(
+                            text = switchStatusLabel,
+                            color = Color.White,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Medium
+                        )
+                    }
+                }
+            }
 
             // Dual Subtitle Jetpack Compose Overlay (supports Stacked or Split mode)
             DualSubtitleOverlay(
@@ -2190,6 +2503,7 @@ private fun NativePlayerScreen(
                 onNextEpisode = onNextEpisode,
                 onToggleAspectRatio = onToggleAspectRatio,
                 onEnterPip = onEnterPip,
+                onOpenExternalPlayer = onOpenExternalPlayer,
                 onRetry = onRetry
             )
         }

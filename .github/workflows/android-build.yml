@@ -230,6 +230,20 @@ jobs:
             ${{ runner.temp }}/dist/checksums.txt
           retention-days: 30
 
+      - name: Prepare release body
+        if: steps.meta.outputs.should_publish == 'true' && steps.meta.outputs.signing_ready == 'true'
+        shell: bash
+        run: |
+          {
+            echo "**Zenith Movies v${{ steps.meta.outputs.version_name }}** (Build \`${{ steps.meta.outputs.version_code }}\`)"
+            echo ""
+            echo "- **SHA-256 (\`ZenithMovies.apk\`)**: \`${{ steps.pkg.outputs.apk_sha256 }}\`"
+            if [[ -f RELEASE_NOTES.md ]]; then
+              echo ""
+              cat RELEASE_NOTES.md
+            fi
+          } > "${RUNNER_TEMP}/release-body.md"
+
       - name: Publish signed APK to GitHub Release
         if: steps.meta.outputs.should_publish == 'true' && steps.meta.outputs.signing_ready == 'true'
         uses: softprops/action-gh-release@v2
@@ -238,10 +252,7 @@ jobs:
           target_commitish: ${{ github.sha }}
           name: v${{ steps.meta.outputs.version_name }}
           generate_release_notes: true
-          body: |
-            **Zenith Movies v${{ steps.meta.outputs.version_name }}** (Build `${{ steps.meta.outputs.version_code }}`)
-
-            - **SHA-256 (`ZenithMovies.apk`)**: `${{ steps.pkg.outputs.apk_sha256 }}`
+          body_path: ${{ runner.temp }}/release-body.md
           files: |
             ${{ runner.temp }}/dist/ZenithMovies.apk
             ${{ runner.temp }}/dist/checksums.txt

@@ -25,6 +25,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.OpenInNew
 import androidx.compose.material.icons.filled.AccessTime
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.CheckCircle
@@ -78,20 +79,21 @@ fun ServerSelectionDialog(
     selectedQualityIndex: Int = -1,
     backdrop: LayerBackdrop? = null,
     onSelectStream: (StreamItem) -> Unit,
+    onSelectQualityStream: ((StreamItem) -> Unit)? = null,
     onSelectQuality: (Int) -> Unit = {},
     onPickLocalVideo: () -> Unit = {},
+    onOpenExternalPlayer: (() -> Unit)? = null,
     onDismiss: () -> Unit
 ) {
     val context = LocalContext.current
-    val maxDialogHeight = (LocalConfiguration.current.screenHeightDp.dp * 0.86f).coerceIn(250.dp, 390.dp)
+    val formattedLabels = remember(streams) {
+        com.oam.zenithmovies.streaming.player.ServerLabelFormatter.formatLabels(streams)
+    }
 
     LiquidGlassModalOverlay(
         backdrop = backdrop,
         onDismiss = onDismiss,
-        cardModifier = Modifier
-            .fillMaxWidth(0.92f)
-            .widthIn(max = 720.dp)
-            .heightIn(min = 250.dp, max = maxDialogHeight)
+        cardModifier = playerOptionDialogCardModifier()
     ) { innerBackdrop ->
         Box(modifier = Modifier.fillMaxSize()) {
             Row(
@@ -122,7 +124,9 @@ fun ServerSelectionDialog(
                             .fillMaxWidth(),
                         verticalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        items(streams) { stream ->
+                        items(streams.size) { index ->
+                            val stream = streams[index]
+                            val formatted = formattedLabels.getOrNull(index)
                             val isSelected = stream.url == currentStream.url
                             LiquidGlassCardItem(
                                 backdrop = innerBackdrop,
@@ -141,7 +145,7 @@ fun ServerSelectionDialog(
                                 Row(
                                     modifier = Modifier
                                         .fillMaxWidth()
-                                        .padding(horizontal = 12.dp, vertical = 12.dp),
+                                        .padding(horizontal = 12.dp, vertical = 10.dp),
                                     verticalAlignment = Alignment.CenterVertically
                                 ) {
                                     Icon(
@@ -151,14 +155,27 @@ fun ServerSelectionDialog(
                                         modifier = Modifier.size(20.dp)
                                     )
                                     Spacer(modifier = Modifier.width(12.dp))
-                                    Text(
-                                        text = stream.serverName,
-                                        color = Color.White,
-                                        fontSize = 14.sp,
-                                        fontWeight = if (isSelected) FontWeight.Bold else FontWeight.SemiBold,
-                                        modifier = Modifier.weight(1f)
-                                    )
-                                    val badge = stream.qualityBadge.trim()
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = formatted?.title ?: stream.serverName,
+                                            color = Color.White,
+                                            fontSize = 14.sp,
+                                            fontWeight = if (isSelected) FontWeight.Bold else FontWeight.SemiBold,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                        val detail = formatted?.detail.orEmpty()
+                                        if (detail.isNotBlank()) {
+                                            Text(
+                                                text = detail,
+                                                color = Color(0xFFA8A8BE),
+                                                fontSize = 11.sp,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                        }
+                                    }
+                                    val badge = formatted?.qualityBadge ?: stream.qualityBadge.trim()
                                     if (badge.isNotBlank() && !badge.equals("HD", ignoreCase = true)) {
                                         Surface(
                                             shape = RoundedCornerShape(6.dp),
@@ -167,7 +184,7 @@ fun ServerSelectionDialog(
                                             } else {
                                                 Color.White.copy(alpha = 0.14f)
                                             },
-                                            modifier = Modifier.padding(end = if (isSelected) 8.dp else 0.dp)
+                                            modifier = Modifier.padding(start = 6.dp, end = if (isSelected) 8.dp else 0.dp)
                                         ) {
                                             Text(
                                                 text = badge,
@@ -189,53 +206,92 @@ fun ServerSelectionDialog(
                                 }
                             }
                         }
+                    }
 
-                        item {
-                            Spacer(modifier = Modifier.height(4.dp))
-                            Box(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .height(1.dp)
-                                    .background(Color.White.copy(alpha = 0.12f))
-                            )
-                            Spacer(modifier = Modifier.height(4.dp))
+                    Spacer(modifier = Modifier.height(8.dp))
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(1.dp)
+                            .background(Color.White.copy(alpha = 0.12f))
+                    )
+                    Spacer(modifier = Modifier.height(8.dp))
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        if (onOpenExternalPlayer != null) {
                             LiquidGlassCardItem(
                                 backdrop = innerBackdrop,
-                                shape = RoundedCornerShape(12.dp),
+                                shape = RoundedCornerShape(10.dp),
                                 isSelected = false,
                                 onClick = {
+                                    ZenithHaptics.click(context, isPlayer = true)
                                     onDismiss()
-                                    onPickLocalVideo()
+                                    onOpenExternalPlayer()
                                 },
-                                modifier = Modifier.fillMaxWidth()
+                                modifier = Modifier.weight(1f)
                             ) {
                                 Row(
                                     modifier = Modifier
                                         .fillMaxWidth()
-                                        .padding(horizontal = 12.dp, vertical = 10.dp),
-                                    verticalAlignment = Alignment.CenterVertically
+                                        .padding(horizontal = 10.dp, vertical = 9.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.Center
                                 ) {
                                     Icon(
-                                        imageVector = Icons.Default.Folder,
+                                        imageVector = Icons.AutoMirrored.Filled.OpenInNew,
                                         contentDescription = null,
                                         tint = Color.White,
-                                        modifier = Modifier.size(20.dp)
+                                        modifier = Modifier.size(16.dp)
                                     )
-                                    Spacer(modifier = Modifier.width(12.dp))
-                                    Column {
-                                        Text(
-                                            text = "Local video",
-                                            color = Color.White,
-                                            fontSize = 13.sp,
-                                            fontWeight = FontWeight.SemiBold
-                                        )
-                                        Text(
-                                            text = "Choose a file from this device",
-                                            color = Color(0xFFA8A8BA),
-                                            fontSize = 11.sp
-                                        )
-                                    }
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                    Text(
+                                        text = "External Player",
+                                        color = Color.White,
+                                        fontSize = 12.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
                                 }
+                            }
+                        }
+
+                        LiquidGlassCardItem(
+                            backdrop = innerBackdrop,
+                            shape = RoundedCornerShape(10.dp),
+                            isSelected = false,
+                            onClick = {
+                                ZenithHaptics.click(context, isPlayer = true)
+                                onDismiss()
+                                onPickLocalVideo()
+                            },
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 10.dp, vertical = 9.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.Center
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.Folder,
+                                    contentDescription = null,
+                                    tint = Color.White,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text(
+                                    text = "Local Video",
+                                    color = Color.White,
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
                             }
                         }
                     }
@@ -352,7 +408,7 @@ fun ServerSelectionDialog(
                                     selectedBorderColor = Color.White.copy(alpha = 0.88f),
                                     onClick = {
                                         ZenithHaptics.tick(context, isNav = false)
-                                        onSelectStream(option)
+                                        (onSelectQualityStream ?: onSelectStream)(option)
                                         onDismiss()
                                     },
                                     modifier = Modifier.fillMaxWidth()
@@ -638,20 +694,16 @@ fun VideoQualityDialog(
     onDismiss: () -> Unit
 ) {
     val context = LocalContext.current
-    val maxDialogHeight = (LocalConfiguration.current.screenHeightDp.dp * 0.86f).coerceIn(240.dp, 400.dp)
 
     LiquidGlassModalOverlay(
         backdrop = backdrop,
         onDismiss = onDismiss,
-        cardModifier = Modifier
-            .fillMaxWidth(0.90f)
-            .widthIn(max = 460.dp)
-            .heightIn(max = maxDialogHeight)
+        cardModifier = playerOptionDialogCardModifier()
     ) { innerBackdrop ->
         Column(
             modifier = Modifier
-                .fillMaxWidth()
-                .padding(18.dp)
+                .fillMaxSize()
+                .padding(horizontal = 18.dp, vertical = 14.dp)
         ) {
             Box(modifier = Modifier.fillMaxWidth()) {
                 Row(
@@ -673,7 +725,7 @@ fun VideoQualityDialog(
                     )
                 }
 
-                LiquidGlassIconButton(
+            LiquidGlassIconButton(
                     icon = Icons.Default.Close,
                     contentDescription = "Close",
                     backdrop = innerBackdrop,
@@ -692,29 +744,36 @@ fun VideoQualityDialog(
             Spacer(modifier = Modifier.height(14.dp))
 
             if (qualities.isEmpty()) {
-                LiquidGlassCardItem(
-                    backdrop = innerBackdrop,
-                    shape = RoundedCornerShape(14.dp),
-                    modifier = Modifier.fillMaxWidth()
+                Box(
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxWidth(),
+                    contentAlignment = Alignment.Center
                 ) {
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(vertical = 20.dp),
-                        contentAlignment = Alignment.Center
+                    LiquidGlassCardItem(
+                        backdrop = innerBackdrop,
+                        shape = RoundedCornerShape(14.dp),
+                        modifier = Modifier.fillMaxWidth()
                     ) {
-                        Text(
-                            text = "Auto (Adaptive)",
-                            color = Color(0xFFB4B4C6),
-                            fontSize = 15.sp
-                        )
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(vertical = 20.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(
+                                text = "Auto (Adaptive)",
+                                color = Color(0xFFB4B4C6),
+                                fontSize = 15.sp
+                            )
+                        }
                     }
                 }
             } else {
                 LazyColumn(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .heightIn(max = 300.dp),
+                        .weight(1f),
                     verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     items(qualities) { quality ->
@@ -789,22 +848,18 @@ fun AudioTrackDialog(
     val context = LocalContext.current
     val configuration = LocalConfiguration.current
     val isLandscape = configuration.orientation == Configuration.ORIENTATION_LANDSCAPE
-    val maxDialogHeight = (configuration.screenHeightDp.dp * 0.88f).coerceAtLeast(250.dp)
     val trackListMaxHeight = if (isLandscape) 180.dp else 260.dp
 
     LiquidGlassModalOverlay(
         backdrop = backdrop,
         onDismiss = onDismiss,
-        cardModifier = Modifier
-            .fillMaxWidth(0.92f)
-            .widthIn(max = 480.dp)
-            .heightIn(max = maxDialogHeight)
+        cardModifier = playerOptionDialogCardModifier()
     ) { innerBackdrop ->
         Column(
             modifier = Modifier
-                .fillMaxWidth()
+                .fillMaxSize()
                 .verticalScroll(rememberScrollState())
-                .padding(18.dp)
+                .padding(horizontal = 18.dp, vertical = 14.dp)
         ) {
             // Header: "Audio" centered with glass close button
             Box(modifier = Modifier.fillMaxWidth()) {
@@ -817,7 +872,7 @@ fun AudioTrackDialog(
                     modifier = Modifier.align(Alignment.Center)
                 )
 
-                LiquidGlassIconButton(
+            LiquidGlassIconButton(
                     icon = Icons.Default.Close,
                     contentDescription = "Close",
                     backdrop = innerBackdrop,
@@ -873,7 +928,7 @@ fun AudioTrackDialog(
                         )
                     }
 
-                    LiquidGlassIconButton(
+            LiquidGlassIconButton(
                         icon = Icons.Default.Remove,
                         contentDescription = "Decrease delay",
                         backdrop = innerBackdrop,
@@ -897,7 +952,7 @@ fun AudioTrackDialog(
                         modifier = Modifier.widthIn(min = 52.dp)
                     )
 
-                    LiquidGlassIconButton(
+            LiquidGlassIconButton(
                         icon = Icons.Default.Add,
                         contentDescription = "Increase delay",
                         backdrop = innerBackdrop,
@@ -1251,55 +1306,45 @@ fun SubtitleTrackDialog(
     onDismiss: () -> Unit
 ) {
     val context = LocalContext.current
-    val configuration = LocalConfiguration.current
-    val isLandscape = configuration.orientation == Configuration.ORIENTATION_LANDSCAPE
-    val listMaxHeight = if (isLandscape) 200.dp else 360.dp
-    val maxDialogHeight = (configuration.screenHeightDp.dp * 0.88f).coerceAtLeast(250.dp)
 
     LiquidGlassModalOverlay(
         backdrop = backdrop,
         onDismiss = onDismiss,
-        cardModifier = Modifier
-            .fillMaxWidth(0.92f)
-            .widthIn(max = 500.dp)
-            .heightIn(max = maxDialogHeight)
+        cardModifier = playerOptionDialogCardModifier()
     ) { innerBackdrop ->
-        Box(modifier = Modifier.fillMaxWidth()) {
-            // Close button (X) top right
-            LiquidGlassIconButton(
-                icon = Icons.Default.Close,
-                contentDescription = "Close",
-                backdrop = innerBackdrop,
-                onClick = {
-                    ZenithHaptics.click(context, isPlayer = true)
-                    onDismiss()
-                },
-                size = 32.dp,
-                iconSize = 18.dp,
-                surfaceTint = Color(0xFF1C1E2B).copy(alpha = 0.56f),
-                fallbackTint = Color(0xFF1C1E2B).copy(alpha = 0.88f),
-                modifier = Modifier
-                    .align(Alignment.TopEnd)
-                    .padding(10.dp)
-            )
-
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .verticalScroll(rememberScrollState())
-                    .padding(start = 16.dp, end = 16.dp, top = 14.dp, bottom = 14.dp)
-            ) {
-                // Header: "Subtitle" centered, bold white
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(horizontal = 16.dp, vertical = 14.dp)
+        ) {
+            // Header: "Subtitle" centered with glass close button
+            Box(modifier = Modifier.fillMaxWidth()) {
                 Text(
                     text = "Subtitle",
                     color = Color.White,
                     fontSize = 18.sp,
                     fontWeight = FontWeight.Bold,
                     textAlign = TextAlign.Center,
-                    modifier = Modifier.fillMaxWidth()
+                    modifier = Modifier.align(Alignment.Center)
                 )
 
-                Spacer(modifier = Modifier.height(14.dp))
+            LiquidGlassIconButton(
+                    icon = Icons.Default.Close,
+                    contentDescription = "Close",
+                    backdrop = innerBackdrop,
+                    onClick = {
+                        ZenithHaptics.click(context, isPlayer = true)
+                        onDismiss()
+                    },
+                    size = 32.dp,
+                    iconSize = 18.dp,
+                    surfaceTint = Color(0xFF1C1E2B).copy(alpha = 0.56f),
+                    fallbackTint = Color(0xFF1C1E2B).copy(alpha = 0.88f),
+                    modifier = Modifier.align(Alignment.CenterEnd)
+                )
+            }
+
+            Spacer(modifier = Modifier.height(14.dp))
 
                 // Subtitle delay control (active when a subtitle track is selected)
                 val isTrackActive = selectedIndex != -1 && !isAutoTranslateActive
@@ -1347,7 +1392,7 @@ fun SubtitleTrackDialog(
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(6.dp)
                             ) {
-                                LiquidGlassIconButton(
+            LiquidGlassIconButton(
                                     icon = Icons.Default.Remove,
                                     contentDescription = "Decrease delay",
                                     backdrop = innerBackdrop,
@@ -1368,7 +1413,7 @@ fun SubtitleTrackDialog(
                                     textAlign = TextAlign.Center
                                 )
 
-                                LiquidGlassIconButton(
+            LiquidGlassIconButton(
                                     icon = Icons.Default.Add,
                                     contentDescription = "Increase delay",
                                     backdrop = innerBackdrop,
@@ -1399,7 +1444,7 @@ fun SubtitleTrackDialog(
                 LazyColumn(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .heightIn(max = listMaxHeight),
+                        .weight(1f),
                     verticalArrangement = Arrangement.spacedBy(2.dp)
                 ) {
                     // 1. "Disabled" row (subtitles-off icon, checkmark when selected)
@@ -1492,5 +1537,4 @@ fun SubtitleTrackDialog(
             }
         }
     }
-}
 

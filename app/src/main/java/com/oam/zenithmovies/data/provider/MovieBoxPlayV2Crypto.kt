@@ -137,11 +137,70 @@ internal object MovieBoxPlayV2Crypto {
         return b64UrlEncode(bytes)
     }
 
+    private const val FINGERPRINT_HEADER = "X-Play-Fingerprint"
+    private const val FINGERPRINT_PAGE_ID = "ssr-movieboxId"
+    private const val DEFAULT_FINGERPRINT_URL = "https://officialmoviebox.com/"
+
+    private val fingerprintGson by lazy {
+        com.google.gson.GsonBuilder().disableHtmlEscaping().create()
+    }
+
+    /**
+     * Builds the `X-Play-Fingerprint` header expected by MovieBox Play V2 endpoints.
+     * Reports only signals available on this runtime and marks unsupported browser signals `"u"`.
+     */
+    fun buildPlayFingerprint(pageUrl: String = DEFAULT_FINGERPRINT_URL): String {
+        val d = JsonObject()
+        val e = JsonObject()
+
+        fun record(key: String, getter: () -> Any?) {
+            try {
+                when (val value = getter()) {
+                    null -> e.addProperty(key, "u")
+                    is String -> if (value.isEmpty()) e.addProperty(key, "u") else d.addProperty(key, value)
+                    is Number -> d.addProperty(key, value)
+                    is Boolean -> d.addProperty(key, value)
+                    is com.google.gson.JsonElement -> d.add(key, value)
+                    else -> d.addProperty(key, value.toString())
+                }
+            } catch (_: Exception) {
+                e.addProperty(key, "e")
+            }
+        }
+
+        record("c") { null } // canvas hash: not collected
+        record("g") { null } // WebGL renderer: not collected
+        record("h") { Runtime.getRuntime().availableProcessors().takeIf { it > 0 } }
+        record("m") { null } // deviceMemory: not collected
+        record("s") { null } // screen dimensions: not collected
+        record("t") { java.util.TimeZone.getDefault().id.takeIf { it.isNotBlank() } }
+        record("l") {
+            java.util.Locale.getDefault().toLanguageTag()
+                .takeIf { it.isNotBlank() && it != "und" }
+                ?.let { tag -> com.google.gson.JsonArray().apply { add(tag) } }
+        }
+        record("a") { null } // UA client hints: not collected
+        record("p") { null } // navigator.platform: not collected
+        record("w") { null } // navigator.webdriver: not collected
+
+        val payload = JsonObject().apply {
+            addProperty("v", 1)
+            add("d", d)
+            if (e.size() > 0) {
+                add("e", e)
+            }
+            addProperty("url", pageUrl.ifBlank { DEFAULT_FINGERPRINT_URL })
+            addProperty("pId", FINGERPRINT_PAGE_ID)
+        }
+        return b64UrlEncode(fingerprintGson.toJson(payload).toByteArray(StandardCharsets.UTF_8))
+    }
+
     fun buildSignHeaders(
         session: DerivedSession,
         queryParams: Map<String, String>,
         requestId: String = generateRequestId(),
-        timestamp: String = session.currentTimestampSec().toString()
+        timestamp: String = session.currentTimestampSec().toString(),
+        pageUrl: String = DEFAULT_FINGERPRINT_URL
     ): Map<String, String> {
         val signInput = buildSignInput(
             queryParams = queryParams,
@@ -152,6 +211,7 @@ internal object MovieBoxPlayV2Crypto {
         )
         val sigBytes = hmacSha256(session.signKey, signInput)
         return mapOf(
+            FINGERPRINT_HEADER to buildPlayFingerprint(pageUrl),
             "X-Play-Key-Id" to session.kid,
             "X-Play-Request-Id" to requestId,
             "X-Play-Sign-Version" to SIGN_VERSION,

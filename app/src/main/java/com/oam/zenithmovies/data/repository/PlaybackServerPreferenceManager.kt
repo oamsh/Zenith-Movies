@@ -6,6 +6,9 @@ import android.util.Log
 import com.google.gson.Gson
 import com.google.gson.reflect.TypeToken
 import com.oam.zenithmovies.streaming.model.StreamItem
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 
 data class ServerPreference(
     val mediaKey: String,
@@ -45,6 +48,15 @@ class PlaybackServerPreferenceManager private constructor(context: Context) {
     private val serverPreferences = mutableMapOf<String, ServerPreference>()
     private val serverReliabilityMap = mutableMapOf<String, ServerReliability>()
 
+    private val _excludedQualitiesFlow = MutableStateFlow<Set<String>>(emptySet())
+    val excludedQualitiesFlow: StateFlow<Set<String>> = _excludedQualitiesFlow.asStateFlow()
+
+    private val _disabledProvidersFlow = MutableStateFlow<Set<String>>(emptySet())
+    val disabledProvidersFlow: StateFlow<Set<String>> = _disabledProvidersFlow.asStateFlow()
+
+    private val _providerOrderFlow = MutableStateFlow(StreamPreferencePolicy.DEFAULT_PROVIDER_ORDER)
+    val providerOrderFlow: StateFlow<List<String>> = _providerOrderFlow.asStateFlow()
+
     init {
         loadPreferences()
     }
@@ -65,6 +77,20 @@ class PlaybackServerPreferenceManager private constructor(context: Context) {
                 val map: Map<String, ServerReliability> = gson.fromJson(relJson, type) ?: emptyMap()
                 serverReliabilityMap.putAll(map)
             }
+
+            val excluded = prefs.getStringSet(KEY_EXCLUDED_QUALITIES, emptySet()).orEmpty()
+                .map { StreamPreferencePolicy.normalizeQualityTag(it) }
+                .toSet()
+            _excludedQualitiesFlow.value = excluded
+
+            val disabled = prefs.getStringSet(KEY_DISABLED_PROVIDERS, emptySet()).orEmpty()
+                .map { it.trim().lowercase() }
+                .toSet()
+            _disabledProvidersFlow.value = disabled
+
+            val orderRaw = prefs.getString(KEY_PROVIDER_ORDER, null).orEmpty()
+            val savedOrder = if (orderRaw.isNotBlank()) orderRaw.split(",") else emptyList()
+            _providerOrderFlow.value = StreamPreferencePolicy.sanitizeProviderOrder(savedOrder)
         } catch (e: Exception) {
             Log.e(TAG, "Error loading server preferences", e)
         }
@@ -225,12 +251,106 @@ class PlaybackServerPreferenceManager private constructor(context: Context) {
         Log.i(TAG, "Saved global preferred audio language: $clean")
     }
 
+    @Synchronized
+    fun isParallelStreamingEnabled(): Boolean {
+        return prefs.getBoolean(KEY_PARALLEL_STREAMING, true)
+    }
+
+    @Synchronized
+    fun setParallelStreamingEnabled(enabled: Boolean) {
+        prefs.edit().putBoolean(KEY_PARALLEL_STREAMING, enabled).apply()
+        com.oam.zenithmovies.streaming.player.ParallelDataSource.setEnabled(enabled)
+        Log.i(TAG, "Parallel progressive streaming set to: $enabled")
+    }
+
+    @Synchronized
+    fun getExcludedQualities(): Set<String> = _excludedQualitiesFlow.value
+
+    @Synchronized
+    fun setExcludedQualities(qualities: Set<String>) {
+        val normalized = qualities.map { StreamPreferencePolicy.normalizeQualityTag(it) }.toSet()
+        _excludedQualitiesFlow.value = normalized
+        prefs.edit().putStringSet(KEY_EXCLUDED_QUALITIES, normalized).apply()
+    }
+
+    @Synchronized
+    fun toggleExcludedQuality(quality: String): Set<String> {
+        val tag = StreamPreferencePolicy.normalizeQualityTag(quality)
+        val current = _excludedQualitiesFlow.value
+        val updated = if (tag in current) current - tag else current + tag
+        setExcludedQualities(updated)
+        return updated
+    }
+
+    @Synchronized
+    fun getDisabledProviders(): Set<String> = _disabledProvidersFlow.value
+
+    @Synchronized
+    fun isProviderEnabled(providerId: String): Boolean {
+        return providerId.trim().lowercase() !in _disabledProvidersFlow.value
+    }
+
+    @Synchronized
+    fun setProviderEnabled(providerId: String, enabled: Boolean): Boolean {
+        val normalizedId = providerId.trim().lowercase()
+        val currentDisabled = _disabledProvidersFlow.value
+        if (!enabled) {
+            val enabledRemaining = StreamPreferencePolicy.ALL_PROVIDERS.count {
+                it.id != normalizedId && it.id !in currentDisabled
+            }
+            if (enabledRemaining <= 0) {
+                return false
+            }
+        }
+        val updated = if (enabled) currentDisabled - normalizedId else currentDisabled + normalizedId
+        _disabledProvidersFlow.value = updated
+        prefs.edit().putStringSet(KEY_DISABLED_PROVIDERS, updated).apply()
+        return true
+    }
+
+    @Synchronized
+    fun getProviderOrder(): List<String> = _providerOrderFlow.value
+
+    @Synchronized
+    fun setProviderOrder(order: List<String>) {
+        val sanitized = StreamPreferencePolicy.sanitizeProviderOrder(order)
+        _providerOrderFlow.value = sanitized
+        prefs.edit().putString(KEY_PROVIDER_ORDER, sanitized.joinToString(",")).apply()
+    }
+
+    @Synchronized
+    fun moveProvider(fromIndex: Int, toIndex: Int) {
+        setProviderOrder(StreamPreferencePolicy.moveProvider(_providerOrderFlow.value, fromIndex, toIndex))
+    }
+
+    @Synchronized
+    fun resetProviderPreferences() {
+        _disabledProvidersFlow.value = emptySet()
+        _providerOrderFlow.value = StreamPreferencePolicy.DEFAULT_PROVIDER_ORDER
+        prefs.edit()
+            .remove(KEY_DISABLED_PROVIDERS)
+            .remove(KEY_PROVIDER_ORDER)
+            .apply()
+    }
+
+    @Synchronized
+    fun getEffectiveEnabledProviders(): List<String> {
+        return StreamPreferencePolicy.effectiveEnabledProviders(
+            providerOrder = _providerOrderFlow.value,
+            disabledProviders = _disabledProvidersFlow.value
+        )
+    }
+
     companion object {
         private const val TAG = "ServerPrefManager"
         private const val PREFS_NAME = "zenith_server_prefs"
         private const val KEY_SERVER_PREFS = "key_saved_server_preferences"
         private const val KEY_SERVER_RELIABILITY = "key_saved_server_reliability"
         private const val KEY_PREFERRED_AUDIO_LANG = "key_preferred_audio_language"
+        private const val KEY_PARALLEL_STREAMING = "key_parallel_streaming_enabled"
+        private const val KEY_EXCLUDED_QUALITIES = "key_excluded_qualities"
+        private const val KEY_DISABLED_PROVIDERS = "key_disabled_providers"
+        private const val KEY_PROVIDER_ORDER = "key_provider_order"
 
         @Volatile
         private var instance: PlaybackServerPreferenceManager? = null

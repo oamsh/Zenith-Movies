@@ -186,13 +186,13 @@ internal object VegadriveExtractor {
     private val PIXELDRAIN_ID_REGEX = Regex("""/(?:u|file)/([a-zA-Z0-9_-]+)""")
     private val GOFILE_ID_REGEX = Regex("""/d/([a-zA-Z0-9]+)""")
     private val TRANSFERIT_ID_REGEX = Regex("""/t/([a-zA-Z0-9_-]+)""")
-    private val TARGET_PROVIDERS = listOf("buzzheavier", "gofile", "pixeldrain", "transferit")
+    private val TARGET_PROVIDERS = listOf("pixeldrain", "buzzheavier", "transferit", "gofile")
 
     private val noRedirectClient: OkHttpClient by lazy {
         NetworkClient.buildBaseClient()
             .cookieJar(CookieJar.NO_COOKIES)
-            .connectTimeout(8, TimeUnit.SECONDS)
-            .readTimeout(12, TimeUnit.SECONDS)
+            .connectTimeout(5, TimeUnit.SECONDS)
+            .readTimeout(8, TimeUnit.SECONDS)
             .followRedirects(false)
             .followSslRedirects(false)
             .build()
@@ -205,7 +205,8 @@ internal object VegadriveExtractor {
         detectedLangs: List<String>,
         isMulti: Boolean,
         userAgent: String,
-        clientOverride: OkHttpClient? = null
+        clientOverride: OkHttpClient? = null,
+        onStreamFound: (StreamItem) -> Unit = {}
     ): List<StreamItem> = withContext(Dispatchers.IO) {
         val shareId = SHARE_ID_REGEX.find(vegadriveUrl)?.groupValues?.getOrNull(1)
             ?: return@withContext emptyList()
@@ -228,7 +229,7 @@ internal object VegadriveExtractor {
             supervisorScope {
                 TARGET_PROVIDERS.map { hostProvider ->
                     async {
-                        resolveSingleProvider(
+                        val resolved = resolveSingleProvider(
                             client = client,
                             vdBase = vdBase,
                             shareId = shareId,
@@ -240,6 +241,10 @@ internal object VegadriveExtractor {
                             isMulti = isMulti,
                             userAgent = userAgent
                         )
+                        if (resolved != null) {
+                            onStreamFound(resolved)
+                        }
+                        resolved
                     }
                 }.awaitAll().filterNotNull()
             }

@@ -6,10 +6,15 @@ import com.oam.zenithmovies.core.network.NetworkClient
 import com.oam.zenithmovies.data.api.TmdbApiService
 import com.oam.zenithmovies.data.remoteconfig.RemoteConfigManager
 import com.oam.zenithmovies.data.remoteconfig.RemoteFeatureFlags
+import com.oam.zenithmovies.data.repository.PlaybackServerPreferenceManager
 import com.oam.zenithmovies.data.repository.ServerPreference
+import com.oam.zenithmovies.data.repository.StreamPreferencePolicy
 import com.oam.zenithmovies.streaming.model.StreamItem
 import com.oam.zenithmovies.streaming.model.StreamMediaType
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
@@ -21,8 +26,10 @@ import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.supervisorScope
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import okhttp3.Request
 import org.json.JSONObject
+import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 
@@ -38,6 +45,34 @@ import java.util.concurrent.atomic.AtomicBoolean
 object MultiProviderResolver {
 
     private const val TAG = "MultiProviderResolver"
+    private const val HEDGE_DELAY_MS = 2_500L
+    private const val MOVIEBOX_HEDGE_DELAY_MS = 1_500L
+
+    private class ResolutionSubscriber(
+        val preferredServer: ServerPreference?,
+        val preferredAudio: String?,
+        val onStatusUpdate: (String) -> Unit,
+        val onFirstStream: (StreamItem) -> Unit,
+        val onStreamsUpdated: (List<StreamItem>) -> Unit
+    ) {
+        val firstDelivered = AtomicBoolean(false)
+    }
+
+    private class InFlightResolution(
+        val key: String
+    ) {
+        val subscribers = CopyOnWriteArrayList<ResolutionSubscriber>()
+        val lock = Any()
+        @Volatile
+        var latestStatus: String? = null
+        var firstEmittedItem: StreamItem? = null
+        var rawCollectedSnapshot: List<StreamItem> = emptyList()
+        val deferred = CompletableDeferred<List<StreamItem>>()
+        @Volatile
+        var job: Job? = null
+    }
+
+    private val inFlightResolutions = java.util.concurrent.ConcurrentHashMap<String, InFlightResolution>()
 
     data class ResolvedMediaMeta(
         val tmdbId: Int,
@@ -88,6 +123,26 @@ object MultiProviderResolver {
     internal var metadataResolverOverrideForTest:
         (suspend (tmdbId: Int, initialTitle: String, isTv: Boolean, season: Int, episode: Int) -> ResolvedMediaMeta)? = null
 
+    @Volatile
+    internal var excludedQualitiesOverrideForTest: Set<String>? = null
+
+    @Volatile
+    internal var enabledProviderOrderOverrideForTest: List<String>? = null
+
+    private fun activeExcludedQualities(): Set<String> {
+        excludedQualitiesOverrideForTest?.let { return it }
+        return runCatching {
+            PlaybackServerPreferenceManager.getInstance(ZenithApp.instance.applicationContext).getExcludedQualities()
+        }.getOrDefault(emptySet())
+    }
+
+    private fun activeEnabledProviderOrder(): List<String> {
+        enabledProviderOrderOverrideForTest?.let { return it }
+        return runCatching {
+            PlaybackServerPreferenceManager.getInstance(ZenithApp.instance.applicationContext).getEffectiveEnabledProviders()
+        }.getOrDefault(StreamPreferencePolicy.DEFAULT_PROVIDER_ORDER)
+    }
+
     /**
      * Resolves rich metadata (IMDb ID, clean title, release year) and executes smart fallback:
      * 1. Check StreamCacheManager for instant 10ms cache hit.
@@ -108,12 +163,15 @@ object MultiProviderResolver {
         preferredServer: ServerPreference? = null,
         preferredAudio: String? = null,
         includeBackgroundEmbeds: Boolean = false,
+        allowWafPrompt: Boolean = true,
+        onStatusUpdate: (String) -> Unit = {},
         onFirstStream: (StreamItem) -> Unit,
         onStreamsUpdated: (List<StreamItem>) -> Unit
     ): List<StreamItem> = withContext(Dispatchers.IO) {
         // 0. Ultra-Fast Cache Hit: if streams were already discovered or pre-fetched, emit immediately!
         val cached = StreamCacheManager.get(tmdbId, isTv, season, episode)
         if (!cached.isNullOrEmpty()) {
+            onStatusUpdate("Loaded cached mirrors — picking fastest server...")
             val sortedCached = sortStreams(cached, preferredServer, preferredAudio)
             Log.i(TAG, "Instant StreamCacheManager hit for tmdbId=$tmdbId (${sortedCached.size} streams). Starting playback immediately!")
             onStreamsUpdated(sortedCached)
@@ -136,6 +194,168 @@ object MultiProviderResolver {
             }
             return@withContext sortedCached
         }
+
+        // 0b. Coalesce duplicate concurrent calls (e.g. MovieDetailsScreen + PlayerActivity opening together)
+        if (tmdbId > 0) {
+            val flightKey = StreamCacheManager.makeKey(tmdbId, isTv, season, episode)
+            val subscriber = ResolutionSubscriber(
+                preferredServer = preferredServer,
+                preferredAudio = preferredAudio,
+                onStatusUpdate = onStatusUpdate,
+                onFirstStream = onFirstStream,
+                onStreamsUpdated = onStreamsUpdated
+            )
+            var createdNew = false
+            val flight = inFlightResolutions.compute(flightKey) { _, existing ->
+                if (existing != null && !existing.deferred.isCompleted) {
+                    existing
+                } else {
+                    createdNew = true
+                    InFlightResolution(flightKey)
+                }
+            }!!
+            flight.subscribers.add(subscriber)
+
+            if (!createdNew) {
+                Log.i(TAG, "Joining active MultiProvider resolution for $flightKey instead of duplicating network scrapes")
+                flight.latestStatus?.let { onStatusUpdate(it) }
+                val (snapshotCopy, firstCopy) = synchronized(flight.lock) {
+                    flight.rawCollectedSnapshot to flight.firstEmittedItem
+                }
+                if (snapshotCopy.isNotEmpty()) {
+                    subscriber.onStreamsUpdated(sortStreams(snapshotCopy, preferredServer, preferredAudio))
+                }
+                if (firstCopy != null && subscriber.firstDelivered.compareAndSet(false, true)) {
+                    subscriber.onFirstStream(firstCopy)
+                }
+                return@withContext try {
+                    val result = flight.deferred.await()
+                    val sortedForCaller = sortStreams(result, preferredServer, preferredAudio)
+                    if (includeBackgroundEmbeds && sortedForCaller.isNotEmpty()) {
+                        val metaTitle = initialTitle.replace(Regex("""\s*-\s*S\d+E\d+.*"""), "").replace(Regex("""\s*\([S\d:E\d\s-]+\).*"""), "").trim()
+                        ensureBackgroundEmbedServers(
+                            tmdbId = tmdbId,
+                            title = metaTitle.ifBlank { initialTitle },
+                            isTv = isTv,
+                            season = season,
+                            episode = episode,
+                            existingStreams = sortedForCaller
+                        )
+                    }
+                    sortedForCaller
+                } finally {
+                    flight.subscribers.remove(subscriber)
+                }
+            }
+
+            val resolutionJob = backgroundScope.launch {
+                try {
+                    val rawResults = executeResolveAllStreams(
+                        tmdbId = tmdbId,
+                        initialTitle = initialTitle,
+                        isTv = isTv,
+                        season = season,
+                        episode = episode,
+                        imdbId = imdbId,
+                        releaseYear = releaseYear,
+                        preferredServer = preferredServer,
+                        preferredAudio = preferredAudio,
+                        includeBackgroundEmbeds = includeBackgroundEmbeds,
+                        allowWafPrompt = allowWafPrompt,
+                        onStatusUpdate = { status ->
+                            flight.latestStatus = status
+                            for (sub in flight.subscribers) {
+                                sub.onStatusUpdate(status)
+                            }
+                        },
+                        onFirstStream = { firstItem ->
+                            synchronized(flight.lock) {
+                                if (flight.firstEmittedItem == null) {
+                                    flight.firstEmittedItem = firstItem
+                                }
+                            }
+                            for (sub in flight.subscribers) {
+                                if (sub.firstDelivered.compareAndSet(false, true)) {
+                                    sub.onFirstStream(firstItem)
+                                }
+                            }
+                        },
+                        onStreamsUpdated = { updated ->
+                            synchronized(flight.lock) {
+                                flight.rawCollectedSnapshot = updated
+                            }
+                            for (sub in flight.subscribers) {
+                                sub.onStreamsUpdated(sortStreams(updated, sub.preferredServer, sub.preferredAudio))
+                            }
+                        }
+                    )
+                    flight.deferred.complete(rawResults)
+                } catch (e: CancellationException) {
+                    flight.deferred.cancel(e)
+                } catch (e: Exception) {
+                    flight.deferred.completeExceptionally(e)
+                } finally {
+                    inFlightResolutions.remove(flightKey, flight)
+                }
+            }
+            flight.job = resolutionJob
+
+            return@withContext try {
+                val result = flight.deferred.await()
+                val sortedForCaller = sortStreams(result, preferredServer, preferredAudio)
+                if (includeBackgroundEmbeds && sortedForCaller.isNotEmpty()) {
+                    val metaTitle = initialTitle.replace(Regex("""\s*-\s*S\d+E\d+.*"""), "").replace(Regex("""\s*\([S\d:E\d\s-]+\).*"""), "").trim()
+                    ensureBackgroundEmbedServers(
+                        tmdbId = tmdbId,
+                        title = metaTitle.ifBlank { initialTitle },
+                        isTv = isTv,
+                        season = season,
+                        episode = episode,
+                        existingStreams = sortedForCaller
+                    )
+                }
+                sortedForCaller
+            } finally {
+                flight.subscribers.remove(subscriber)
+            }
+        }
+
+        executeResolveAllStreams(
+            tmdbId = tmdbId,
+            initialTitle = initialTitle,
+            isTv = isTv,
+            season = season,
+            episode = episode,
+            imdbId = imdbId,
+            releaseYear = releaseYear,
+            preferredServer = preferredServer,
+            preferredAudio = preferredAudio,
+            includeBackgroundEmbeds = includeBackgroundEmbeds,
+            allowWafPrompt = allowWafPrompt,
+            onStatusUpdate = onStatusUpdate,
+            onFirstStream = onFirstStream,
+            onStreamsUpdated = onStreamsUpdated
+        )
+    }
+
+    private suspend fun executeResolveAllStreams(
+        tmdbId: Int,
+        initialTitle: String,
+        isTv: Boolean,
+        season: Int,
+        episode: Int,
+        imdbId: String? = null,
+        releaseYear: String? = null,
+        preferredServer: ServerPreference? = null,
+        preferredAudio: String? = null,
+        includeBackgroundEmbeds: Boolean = false,
+        allowWafPrompt: Boolean = true,
+        onStatusUpdate: (String) -> Unit = {},
+        onFirstStream: (StreamItem) -> Unit,
+        onStreamsUpdated: (List<StreamItem>) -> Unit
+    ): List<StreamItem> = withContext(Dispatchers.IO) {
+        ProviderCloudSupport.allowInteractiveWafPrompt = allowWafPrompt
+        onStatusUpdate("Matching title metadata (TMDB / IMDb)...")
 
         // Fast-path metadata: skip TMDB network calls if already supplied by caller
         val meta = if (!releaseYear.isNullOrBlank() && (isTv || !imdbId.isNullOrBlank())) {
@@ -203,8 +423,6 @@ object MultiProviderResolver {
                         firstEmitted.set(true)
                     } else if (isPlayableDirect && item.serverName == "CF Storage" && firstEmitted.compareAndSet(false, true)) {
                         shouldEmitFirst = true
-                    } else if (isPlayableDirect && item.serverName == "CF Worker" && firstEmitted.compareAndSet(false, true)) {
-                        shouldEmitFirst = true
                     } else if (isPlayableDirect && item.serverName == "Gofile" && firstEmitted.compareAndSet(false, true)) {
                         shouldEmitFirst = true
                     } else if (isPlayableDirect && item.serverName == "Pixeldrain" && firstEmitted.compareAndSet(false, true)) {
@@ -220,6 +438,7 @@ object MultiProviderResolver {
             }
 
             if (snapshot.isNotEmpty()) {
+                onStatusUpdate("Found ${snapshot.size} mirror(s) — probing fastest CDN...")
                 onStreamsUpdated(snapshot)
                 if (shouldEmitFirst) {
                     Log.i(TAG, "Fast stream ready from ${item.serverName} [${item.providerName}]: ${item.url}")
@@ -228,41 +447,43 @@ object MultiProviderResolver {
             }
         }
 
-        // 1. Primary: Query VMovies first (VegaMovies + MoviesDrive)
-        supervisorScope {
-            val vegaJob = async {
-                try {
-                    val override = primaryExtractorOverrideForTest
-                    if (override != null) {
-                        override(meta.imdbId, meta.title, meta.year, meta.isTv, meta.season, meta.episode, handleFound)
-                    } else {
-                        VegaMoviesProvider.extractStreams(
-                            imdbId = meta.imdbId,
-                            title = meta.title,
-                            year = meta.year,
-                            isTv = meta.isTv,
-                            season = meta.season,
-                            episode = meta.episode,
-                            onStreamFound = handleFound
-                        )
-                    }
-                } catch (e: Exception) {
-                    Log.w(TAG, "VMovies extraction error: ${e.message}")
-                }
-            }
-            vegaJob.await()
-        }
-
         val activeFeatureFlags = runCatching {
             RemoteConfigManager.getInstance(ZenithApp.instance.applicationContext).config.value.features
         }.getOrDefault(RemoteFeatureFlags())
 
-        // 1b. Secondary Indian Providers: If VMovies returned 0 streams, query HDHub4u & MoviesMod concurrently
-        val hasPrimaryStreams = synchronized(lock) { collectedStreams.isNotEmpty() }
-        if (!hasPrimaryStreams) {
-            supervisorScope {
-                val hdHubJob = async {
-                    try {
+        val enabledOrder = activeEnabledProviderOrder()
+        val isCustomOrder = StreamPreferencePolicy.isCustomProviderOrder(enabledOrder)
+        val filteredOrder = enabledOrder.filter { id ->
+            when (id) {
+                "moviebox_web" -> activeFeatureFlags.enableMovieBoxFallback
+                "vidlink" -> activeFeatureFlags.enableVidLinkFallback
+                "vidfast" -> activeFeatureFlags.enableVidFastFallback
+                else -> true
+            }
+        }
+
+        suspend fun runExtractor(providerId: String) {
+            try {
+                when (providerId) {
+                    "vegamovies" -> {
+                        onStatusUpdate("Searching VegaMovies & MoviesDrive clouds...")
+                        val override = primaryExtractorOverrideForTest
+                        if (override != null) {
+                            override(meta.imdbId, meta.title, meta.year, meta.isTv, meta.season, meta.episode, handleFound)
+                        } else {
+                            VegaMoviesProvider.extractStreams(
+                                imdbId = meta.imdbId,
+                                title = meta.title,
+                                year = meta.year,
+                                isTv = meta.isTv,
+                                season = meta.season,
+                                episode = meta.episode,
+                                onStreamFound = handleFound
+                            )
+                        }
+                    }
+                    "hdhub4u" -> {
+                        onStatusUpdate("Searching HDHub4u cloud mirrors...")
                         val override = hdHubExtractorOverrideForTest
                         if (override != null) {
                             override(meta.imdbId, meta.title, meta.year, meta.isTv, meta.season, meta.episode, handleFound)
@@ -277,13 +498,9 @@ object MultiProviderResolver {
                                 onStreamFound = handleFound
                             )
                         }
-                    } catch (e: Exception) {
-                        Log.w(TAG, "HDHub4u extraction error: ${e.message}")
                     }
-                }
-
-                val moviesModJob = async {
-                    try {
+                    "moviesmod" -> {
+                        onStatusUpdate("Searching MoviesMod mirrors...")
                         val override = moviesModExtractorOverrideForTest
                         if (override != null) {
                             override(meta.imdbId, meta.title, meta.year, meta.isTv, meta.season, meta.episode, handleFound)
@@ -298,23 +515,9 @@ object MultiProviderResolver {
                                 onStreamFound = handleFound
                             )
                         }
-                    } catch (e: Exception) {
-                        Log.w(TAG, "MoviesMod extraction error: ${e.message}")
                     }
-                }
-
-                hdHubJob.await()
-                moviesModJob.await()
-            }
-        }
-
-        // 2. Smart Fallback #1: If VMovies + HDHub4u + MoviesMod returned 0 streams, immediately fall back to MovieBox Web
-        val hasStreams = synchronized(lock) { collectedStreams.isNotEmpty() }
-        if (!hasStreams && activeFeatureFlags.enableMovieBoxFallback) {
-            Log.i(TAG, "VMovies returned 0 streams for '${meta.title}'. Falling back to MovieBox Web...")
-            supervisorScope {
-                val mbJob = async {
-                    try {
+                    "moviebox_web" -> {
+                        onStatusUpdate("Searching MovieBox Web streams...")
                         MovieBoxWebProvider.extractStreams(
                             imdbId = meta.imdbId,
                             title = meta.title,
@@ -324,42 +527,65 @@ object MultiProviderResolver {
                             episode = meta.episode,
                             onStreamFound = handleFound
                         )
-                    } catch (e: Exception) {
-                        Log.w(TAG, "MovieBox Web extraction error: ${e.message}")
+                    }
+                    "vidlink" -> {
+                        onStatusUpdate("Scanning VidLink adaptive HLS...")
+                        markEmbedChecked(meta.tmdbId, meta.isTv, meta.season, meta.episode, "vidlink")
+                        resolveVidLinkFallback(meta.tmdbId, meta.title, meta.isTv, meta.season, meta.episode, handleFound)
+                    }
+                    "vidfast" -> {
+                        onStatusUpdate("Scanning VidFast adaptive HLS...")
+                        markEmbedChecked(meta.tmdbId, meta.isTv, meta.season, meta.episode, "vidfast")
+                        resolveVidFastFallback(meta.tmdbId, meta.title, meta.isTv, meta.season, meta.episode, handleFound)
                     }
                 }
-                mbJob.await()
+            } catch (e: Exception) {
+                Log.w(TAG, "$providerId extraction error: ${e.message}")
             }
         }
 
-        // 3. Smart Fallback #2 (Option 1): If VMovies and MovieBox Web returned 0 streams, try VidLink WebView sniffer
-        val afterMbEmpty = synchronized(lock) { collectedStreams.isEmpty() }
-        if (afterMbEmpty && activeFeatureFlags.enableVidLinkFallback) {
-            Log.i(TAG, "VMovies and MovieBox returned 0 streams for '${meta.title}'. Falling back to VidLink...")
-            markEmbedChecked(meta.tmdbId, meta.isTv, meta.season, meta.episode, "vidlink")
-            resolveVidLinkFallback(
-                tmdbId = meta.tmdbId,
-                title = meta.title,
-                isTv = meta.isTv,
-                season = meta.season,
-                episode = meta.episode,
-                onStreamFound = handleFound
-            )
+        val embedIds = setOf("vidlink", "vidfast")
+        val directQueue = filteredOrder.filter { it !in embedIds }
+        val embedQueue = filteredOrder.filter { it in embedIds }
+        val primaryId = if (isCustomOrder) {
+            filteredOrder.firstOrNull()
+        } else {
+            directQueue.firstOrNull() ?: embedQueue.firstOrNull()
         }
 
-        // 4. Smart Fallback #3 (Option 1): If VidLink also returned 0 streams, try VidFast (vidfast.vc)
-        val stillEmpty = synchronized(lock) { collectedStreams.isEmpty() }
-        if (stillEmpty && activeFeatureFlags.enableVidFastFallback) {
-            Log.i(TAG, "VidLink returned 0 streams for '${meta.title}'. Falling back to VidFast...")
-            markEmbedChecked(meta.tmdbId, meta.isTv, meta.season, meta.episode, "vidfast")
-            resolveVidFastFallback(
-                tmdbId = meta.tmdbId,
-                title = meta.title,
-                isTv = meta.isTv,
-                season = meta.season,
-                episode = meta.episode,
-                onStreamFound = handleFound
-            )
+        if (primaryId != null) {
+            val remainingDirect = directQueue.filter { it != primaryId }
+            val secondaryDirect = remainingDirect.filter { it != "moviebox_web" }
+            val hasDeferredMovieBox = "moviebox_web" in remainingDirect
+
+            supervisorScope {
+                val primaryJob = async { runExtractor(primaryId) }
+                withTimeoutOrNull(HEDGE_DELAY_MS) { primaryJob.await() }
+
+                var secondaryJobs: List<Deferred<Unit>> = emptyList()
+                var mbJob: Deferred<Unit>? = null
+                if (synchronized(lock) { collectedStreams.isEmpty() } && remainingDirect.isNotEmpty()) {
+                    secondaryJobs = secondaryDirect.map { id -> async { runExtractor(id) } }
+                    if (secondaryJobs.isNotEmpty()) {
+                        withTimeoutOrNull(MOVIEBOX_HEDGE_DELAY_MS) { secondaryJobs.awaitAll() }
+                    }
+                    if (hasDeferredMovieBox && synchronized(lock) { collectedStreams.isEmpty() }) {
+                        Log.i(TAG, "Hedge fallback to MovieBox Web for '${meta.title}'...")
+                        mbJob = async { runExtractor("moviebox_web") }
+                    }
+                }
+                primaryJob.await()
+                secondaryJobs.awaitAll()
+                mbJob?.await()
+            }
+        }
+
+        // Fallback to remaining enabled embed providers if still empty
+        for (embedId in embedQueue) {
+            if (embedId == primaryId) continue
+            if (synchronized(lock) { collectedStreams.isNotEmpty() }) break
+            Log.i(TAG, "Falling back to $embedId for '${meta.title}'...")
+            runExtractor(embedId)
         }
 
         val finalSorted = synchronized(lock) { sortStreams(collectedStreams, preferredServer, preferredAudio) }
@@ -394,15 +620,23 @@ object MultiProviderResolver {
         preferredServer: ServerPreference? = null,
         preferredAudio: String? = null
     ): List<StreamItem> {
-        val serverPriority = VegaMoviesProvider.SERVER_PRIORITY_MAP
-
         val distinctStreams = streams.distinctBy { it.url }
+        val filteredStreams = StreamPreferencePolicy.filterExcludedQualities(
+            streams = distinctStreams,
+            excludedQualities = activeExcludedQualities()
+        )
+        val enabledOrder = activeEnabledProviderOrder()
+        val hasCustomProviderOrder = StreamPreferencePolicy.isCustomProviderOrder(enabledOrder)
 
-        return distinctStreams.sortedWith(
+        return filteredStreams.sortedWith(
             compareBy<StreamItem> { item ->
+                if (com.oam.zenithmovies.core.network.RemoteSourceFailures.isHostUnreachable(item.url)) 1 else 0
+            }.thenBy { item ->
                 if (preferredServer != null && item.serverName.equals(preferredServer.serverName, ignoreCase = true)) 0 else 1
             }.thenBy { item ->
                 if (preferredAudio != null && item.audioInfo.contains(preferredAudio, ignoreCase = true)) 0 else 1
+            }.thenBy { item ->
+                if (hasCustomProviderOrder) StreamPreferencePolicy.providerPriorityRank(item.providerId, enabledOrder) else 0
             }.thenBy { item ->
                 serverPriorityScore(item)
             }.thenByDescending { item ->
@@ -424,11 +658,12 @@ object MultiProviderResolver {
                 item.serverName.equals("Instant Download", ignoreCase = true) ||
                 item.url.contains("googleusercontent.com", ignoreCase = true) -> 10
             item.serverName.equals("CF Storage", ignoreCase = true) ->
-                if (ProviderCloudSupport.isThrottledFslR2Url(item.url)) 4 else 1
-            item.serverName.equals("CF Worker", ignoreCase = true) -> 2
-            item.serverName.equals("Pixeldrain", ignoreCase = true) ||
-                item.serverName.equals("Gofile", ignoreCase = true) -> 3
-            item.serverName.equals("CF Mirror", ignoreCase = true) -> 4
+                if (ProviderCloudSupport.isThrottledFslR2Url(item.url)) 3 else 1
+            item.serverName.equals("Pixeldrain", ignoreCase = true) -> 2
+            item.serverName.equals("CF Mirror", ignoreCase = true) -> 3
+            item.serverName.equals("Gofile", ignoreCase = true) -> 4
+            item.serverName.equals("CF Worker", ignoreCase = true) ||
+                ProviderCloudSupport.isWorkersDevUrl(item.url) -> 6
             else -> VegaMoviesProvider.SERVER_PRIORITY_MAP[item.serverName] ?: 5
         }
     }
@@ -513,10 +748,17 @@ object MultiProviderResolver {
         checkedEmbedProviders.clear()
         backgroundDiscoveryJobs.values.forEach { it.cancel() }
         backgroundDiscoveryJobs.clear()
+        inFlightResolutions.values.forEach { flight ->
+            flight.job?.cancel()
+            flight.deferred.cancel()
+        }
+        inFlightResolutions.clear()
         primaryExtractorOverrideForTest = null
         hdHubExtractorOverrideForTest = null
         moviesModExtractorOverrideForTest = null
         metadataResolverOverrideForTest = null
+        excludedQualitiesOverrideForTest = null
+        enabledProviderOrderOverrideForTest = null
         HdHub4uProvider.resetForTest()
         MoviesModProvider.resetForTest()
         ProviderCloudSupport.resetForTest()
@@ -557,8 +799,9 @@ object MultiProviderResolver {
         val activeFeatureFlags = runCatching {
             RemoteConfigManager.getInstance(ZenithApp.instance.applicationContext).config.value.features
         }.getOrDefault(RemoteFeatureFlags())
-        val allowVidLink = activeFeatureFlags.enableVidLinkFallback
-        val allowVidFast = activeFeatureFlags.enableVidFastFallback
+        val enabledOrder = activeEnabledProviderOrder()
+        val allowVidLink = activeFeatureFlags.enableVidLinkFallback && enabledOrder.any { it.equals("vidlink", true) }
+        val allowVidFast = activeFeatureFlags.enableVidFastFallback && enabledOrder.any { it.equals("vidfast", true) }
         if (!allowVidLink) checkedSet.add("vidlink")
         if (!allowVidFast) checkedSet.add("vidfast")
         if ("vidlink" in checkedSet && "vidfast" in checkedSet) return

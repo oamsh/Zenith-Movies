@@ -27,9 +27,20 @@ class HybridStreamingEngine(
     /**
      * Sets engine state to Resolving with custom status message.
      */
-    fun setResolving(message: String = "Connecting to fastest Vega cloud server...") {
+    fun setResolving(message: String = "Connecting to fastest cloud server...") {
         stop()
         _playbackState.value = PlaybackState.Resolving(message)
+    }
+
+    /**
+     * Updates the live status message while actively connecting without resetting playback state.
+     */
+    fun updateResolvingStatus(message: String) {
+        if (message.isBlank()) return
+        val current = _playbackState.value
+        if (current is PlaybackState.Resolving || current is PlaybackState.Idle) {
+            _playbackState.value = PlaybackState.Resolving(message)
+        }
     }
 
     /**

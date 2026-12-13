@@ -57,9 +57,12 @@ import com.kyant.backdrop.backdrops.layerBackdrop
 import com.kyant.backdrop.backdrops.rememberLayerBackdrop
 import com.oam.zenithmovies.core.haptics.ZenithHaptics
 import com.oam.zenithmovies.data.api.MovieDto
+import com.oam.zenithmovies.data.provider.vega.VegaPost
+import com.oam.zenithmovies.data.repository.CatalogProviderManager
 import com.oam.zenithmovies.data.repository.ContentRegionManager
 import com.oam.zenithmovies.data.repository.MovieRepository
 import com.oam.zenithmovies.ui.common.MoviePosterCard
+import com.oam.zenithmovies.ui.common.VegaProviderBrowseContent
 import com.oam.zenithmovies.ui.screens.player.PlayerActivity
 import kotlinx.coroutines.launch
 
@@ -105,8 +108,20 @@ object MoviesScreenStateHolder {
 @Composable
 fun MoviesScreen(
     onMovieClick: (Int) -> Unit = {},
+    onVegaPostClick: (VegaPost) -> Unit = {},
     repository: MovieRepository = remember { MovieRepository() }
 ) {
+    val activeProviderId by CatalogProviderManager.selectedProviderIdFlow.collectAsState()
+    if (activeProviderId != CatalogProviderManager.ALL_DEFAULT) {
+        VegaProviderBrowseContent(
+            providerId = activeProviderId,
+            screenTitle = "Movies",
+            preferTvSections = false,
+            onPostClick = onVegaPostClick
+        )
+        return
+    }
+
     val context = LocalContext.current
     val coroutineScope = rememberCoroutineScope()
     val gridState = rememberLazyGridState(

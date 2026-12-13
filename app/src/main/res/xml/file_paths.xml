@@ -6,4 +6,7 @@
     <cache-path
         name="ota_cache_apks"
         path="ota_updates/" />
+    <cache-path
+        name="diagnostics_exports"
+        path="diagnostics/" />
 </paths>

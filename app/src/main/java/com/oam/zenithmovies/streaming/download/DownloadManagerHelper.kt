@@ -11,10 +11,10 @@ import android.os.Bundle
 import android.os.Environment
 import android.provider.Settings
 import android.util.Log
-import android.widget.Toast
 import com.oam.zenithmovies.streaming.model.StreamItem
 import com.oam.zenithmovies.streaming.model.StreamMediaType
 import com.oam.zenithmovies.streaming.player.NativePlayerEngine
+import com.oam.zenithmovies.ui.common.ZenithToastManager
 import java.io.File
 import java.util.Locale
 
@@ -430,7 +430,7 @@ object DownloadManagerHelper {
      */
     fun startInAppDownload(context: Context, movieTitle: String, option: DownloadQualityOption) {
         if (option.downloadUrl.isBlank() || !option.downloadUrl.startsWith("http", ignoreCase = true)) {
-            Toast.makeText(context, "Cannot download: No valid stream source available", Toast.LENGTH_SHORT).show()
+            ZenithToastManager.show(context, "Cannot download: No valid stream source available")
             Log.e(TAG, "Rejected startInAppDownload with invalid URL: '${option.downloadUrl}'")
             return
         }
@@ -443,7 +443,7 @@ object DownloadManagerHelper {
                     addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
                 }
                 context.startActivity(intent)
-                Toast.makeText(context, "Please allow 'All files access' to save movies in Zenith Movie/Downloads", Toast.LENGTH_LONG).show()
+                ZenithToastManager.show(context, "Please allow 'All files access' to save movies in Zenith Movie/Downloads", isLong = true)
                 return
             } catch (_: Exception) {
                 try {
@@ -469,7 +469,7 @@ object DownloadManagerHelper {
             Log.i(TAG, "Dispatched in-app full movie download for $movieTitle (${option.label}) [${option.audioInfo}]")
         } catch (e: Exception) {
             Log.e(TAG, "Failed to start in-app download: ${e.message}", e)
-            Toast.makeText(context, "Download error: ${e.localizedMessage}", Toast.LENGTH_SHORT).show()
+            ZenithToastManager.show(context, "Download error: ${e.localizedMessage}")
         }
     }
 
@@ -535,7 +535,7 @@ object DownloadManagerHelper {
             context.startActivity(chooser)
         } catch (e: Exception) {
             Log.w(TAG, "Could not open external downloader chooser: ${e.message}")
-            Toast.makeText(context, "No external downloader app found. Starting in-app download instead.", Toast.LENGTH_SHORT).show()
+            ZenithToastManager.show(context, "No external downloader app found. Starting in-app download instead.")
             startInAppDownload(context, movieTitle, option)
         }
     }
@@ -548,6 +548,6 @@ object DownloadManagerHelper {
         val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
         val clip = ClipData.newPlainText("Download Link", targetUrl)
         clipboard.setPrimaryClip(clip)
-        Toast.makeText(context, "Direct download link copied to clipboard!", Toast.LENGTH_SHORT).show()
+        ZenithToastManager.show(context, "Direct download link copied to clipboard!")
     }
 }

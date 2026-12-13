@@ -254,12 +254,26 @@ class VegaEpisodeAndMovieBoxV2Test {
             "streamSignType" to "1"
         )
         val reqId = "reqIdFixed123456"
+        val watchPageUrl = "https://officialmoviebox.com/movies/campus-diaries-hindi-gouP7RT76d9?id=7731014282535944144"
         val headers = MovieBoxPlayV2Crypto.buildSignHeaders(
             clientSession,
             params,
             requestId = reqId,
-            timestamp = "1780000005"
+            timestamp = "1780000005",
+            pageUrl = watchPageUrl
         )
+
+        val fpHeader = headers["X-Play-Fingerprint"].orEmpty()
+        assertTrue("Expected non-blank X-Play-Fingerprint header", fpHeader.isNotBlank())
+        val fpJson = JsonParser.parseString(
+            String(MovieBoxPlayV2Crypto.b64UrlDecode(fpHeader), StandardCharsets.UTF_8)
+        ).asJsonObject
+        assertEquals(1, fpJson.get("v").asInt)
+        assertEquals("ssr-movieboxId", fpJson.get("pId").asString)
+        assertEquals(watchPageUrl, fpJson.get("url").asString)
+        assertTrue(fpJson.has("d") && fpJson.get("d").isJsonObject)
+        assertEquals("u", fpJson.getAsJsonObject("e").get("c").asString)
+        assertEquals("u", fpJson.getAsJsonObject("e").get("g").asString)
 
         val signInput = MovieBoxPlayV2Crypto.buildSignInput(
             params,

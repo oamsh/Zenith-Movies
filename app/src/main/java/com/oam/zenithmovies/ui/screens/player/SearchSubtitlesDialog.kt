@@ -1,6 +1,6 @@
 package com.oam.zenithmovies.ui.screens.player
 
-import android.widget.Toast
+import com.oam.zenithmovies.ui.common.ZenithToastManager
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -351,7 +351,7 @@ fun SearchSubtitlesDialog(
                                                 source = SubtitleSource.OPENSUBTITLES,
                                                 releaseName = result.releaseName
                                             )
-                                            Toast.makeText(context, "Added subtitle: ${result.languageName}", Toast.LENGTH_SHORT).show()
+                                            ZenithToastManager.show(context, "Added subtitle: ${result.languageName}")
                                             onSubtitleSelected(subItem)
                                             onDismiss()
                                         },

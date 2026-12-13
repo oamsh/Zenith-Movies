@@ -1,6 +1,7 @@
 package com.oam.zenithmovies.ui.screens.player
 
-import android.widget.Toast
+import android.content.res.Configuration
+import com.oam.zenithmovies.ui.common.ZenithToastManager
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
@@ -84,6 +85,29 @@ import java.util.Locale
 
 private val AccentPurple = Color(0xFF9D7BFF)
 
+/**
+ * Shared responsive card bounds for all player modal option cards (`Server`, `Quality`,
+ * `Episodes`, `Speed`, `Audio`, `Subtitle`, `Auto-Translate`, `Cast`) so switching between
+ * any player menu keeps a consistent outer container size.
+ */
+@Composable
+internal fun playerOptionDialogCardModifier(): Modifier {
+    val configuration = LocalConfiguration.current
+    val isLandscape = configuration.orientation == Configuration.ORIENTATION_LANDSCAPE
+    val screenHeight = configuration.screenHeightDp.dp
+    val screenWidth = configuration.screenWidthDp.dp
+    val targetHeight = if (isLandscape) {
+        (screenHeight * 0.84f).coerceIn(240.dp, 380.dp)
+    } else {
+        (screenHeight * 0.65f).coerceIn(300.dp, 540.dp)
+    }
+    val maxWidth = if (isLandscape) 720.dp else (screenWidth * 0.92f).coerceIn(300.dp, 520.dp)
+    return Modifier
+        .fillMaxWidth(0.92f)
+        .widthIn(max = maxWidth)
+        .height(targetHeight)
+}
+
 fun formatSpeedLabel(speed: Float): String {
     val rounded = Math.round(speed * 100f) / 100f
     return when {
@@ -102,21 +126,17 @@ fun PlaybackSpeedDialog(
 ) {
     val context = LocalContext.current
     val presets = listOf(0.5f, 0.75f, 1.0f, 1.25f, 1.5f, 1.75f, 2.0f, 2.5f)
-    val maxDialogHeight = (LocalConfiguration.current.screenHeightDp.dp * 0.88f).coerceAtLeast(240.dp)
 
     LiquidGlassModalOverlay(
         backdrop = backdrop,
         onDismiss = onDismiss,
-        cardModifier = Modifier
-            .fillMaxWidth(0.92f)
-            .widthIn(max = 460.dp)
-            .heightIn(max = maxDialogHeight)
+        cardModifier = playerOptionDialogCardModifier()
     ) { innerBackdrop ->
         Column(
             modifier = Modifier
-                .fillMaxWidth()
+                .fillMaxSize()
                 .verticalScroll(rememberScrollState())
-                .padding(18.dp)
+                .padding(horizontal = 18.dp, vertical = 14.dp)
         ) {
             // Header
             Box(modifier = Modifier.fillMaxWidth()) {
@@ -155,7 +175,7 @@ fun PlaybackSpeedDialog(
                 )
             }
 
-            Spacer(modifier = Modifier.height(14.dp))
+            Spacer(modifier = Modifier.weight(1f))
 
             // Current speed + Fine stepper row
             LiquidGlassCardItem(
@@ -284,6 +304,8 @@ fun PlaybackSpeedDialog(
                     }
                 }
             }
+
+            Spacer(modifier = Modifier.weight(1f))
         }
     }
 }
@@ -305,7 +327,6 @@ fun EpisodesSelectionDialog(
 ) {
     val context = LocalContext.current
     var browsedSeason by remember(currentSeason) { mutableIntStateOf(currentSeason) }
-    val maxDialogHeight = (LocalConfiguration.current.screenHeightDp.dp * 0.86f).coerceIn(240.dp, 420.dp)
 
     LaunchedEffect(browsedSeason) {
         onLoadSeason(browsedSeason)
@@ -333,10 +354,7 @@ fun EpisodesSelectionDialog(
     LiquidGlassModalOverlay(
         backdrop = backdrop,
         onDismiss = onDismiss,
-        cardModifier = Modifier
-            .fillMaxWidth(0.92f)
-            .widthIn(max = 760.dp)
-            .heightIn(min = 240.dp, max = maxDialogHeight)
+        cardModifier = playerOptionDialogCardModifier()
     ) { innerBackdrop ->
         Column(
             modifier = Modifier
@@ -630,7 +648,6 @@ fun CastDevicesDialog(
 ) {
     val context = LocalContext.current
     val castState by castManager.state.collectAsState()
-    val maxDialogHeight = (LocalConfiguration.current.screenHeightDp.dp * 0.86f).coerceIn(250.dp, 430.dp)
 
     LaunchedEffect(Unit) {
         if (castState.connectedDevice == null) {
@@ -647,15 +664,12 @@ fun CastDevicesDialog(
     LiquidGlassModalOverlay(
         backdrop = backdrop,
         onDismiss = onDismiss,
-        cardModifier = Modifier
-            .fillMaxWidth(0.90f)
-            .widthIn(max = 520.dp)
-            .heightIn(max = maxDialogHeight)
+        cardModifier = playerOptionDialogCardModifier()
     ) { innerBackdrop ->
         Column(
             modifier = Modifier
-                .fillMaxWidth()
-                .padding(18.dp)
+                .fillMaxSize()
+                .padding(horizontal = 18.dp, vertical = 14.dp)
         ) {
             // Header
             Row(
@@ -734,6 +748,7 @@ fun CastDevicesDialog(
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
+                        .weight(1f)
                         .verticalScroll(rememberScrollState())
                 ) {
                     LiquidGlassCardItem(
@@ -863,6 +878,7 @@ fun CastDevicesDialog(
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
+                        .weight(1f)
                         .verticalScroll(rememberScrollState()),
                     verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
@@ -967,7 +983,7 @@ fun CastDevicesDialog(
                                             startPositionMs = currentPositionMs,
                                             onCastStarted = {
                                                 onPauseLocalPlayback()
-                                                Toast.makeText(context, "Casting to ${device.name}", Toast.LENGTH_SHORT).show()
+                                                ZenithToastManager.show(context, "Casting to ${device.name}")
                                             }
                                         )
                                     } else {
@@ -1002,7 +1018,7 @@ fun CastDevicesDialog(
                             ZenithHaptics.click(context, isPlayer = true)
                             val ok = castManager.launchExternalCastApp(context, stream, title)
                             if (!ok) {
-                                Toast.makeText(context, "No compatible cast player app installed", Toast.LENGTH_SHORT).show()
+                                ZenithToastManager.show(context, "No compatible cast player app installed")
                             } else {
                                 onPauseLocalPlayback()
                                 onDismiss()
@@ -1031,7 +1047,7 @@ fun CastDevicesDialog(
                         onClick = {
                             ZenithHaptics.success(context)
                             castManager.copyCastUrlToClipboard(context, stream)
-                            Toast.makeText(context, "Stream URL copied to clipboard", Toast.LENGTH_SHORT).show()
+                            ZenithToastManager.show(context, "Stream URL copied to clipboard")
                         }
                     )
                 }

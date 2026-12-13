@@ -8,21 +8,30 @@ import com.oam.zenithmovies.data.api.HeroBannerItem
 import com.oam.zenithmovies.data.api.HomeMediaItem
 import com.oam.zenithmovies.data.api.MovieDto
 import com.oam.zenithmovies.data.api.TvDto
+import com.oam.zenithmovies.data.provider.vega.VegaCatalogSection
+import com.oam.zenithmovies.data.provider.vega.VegaHomeRow
+import com.oam.zenithmovies.data.provider.vega.VegaPost
+import com.oam.zenithmovies.data.provider.vega.VegaProviderRepository
 import com.oam.zenithmovies.data.remoteconfig.RemoteConfigManager
 import com.oam.zenithmovies.data.remoteconfig.RemoteCustomCategoryConfig
 import com.oam.zenithmovies.data.remoteconfig.RemoteUiConfig
 import com.oam.zenithmovies.data.repository.CachedHomeFeed
+import com.oam.zenithmovies.data.repository.CatalogProviderManager
 import com.oam.zenithmovies.data.repository.ContentRegionManager
 import com.oam.zenithmovies.data.repository.FeedCacheManager
 import com.oam.zenithmovies.data.repository.MovieRepository
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 
 /**
  * Caching ViewModel for HomeScreen.
@@ -32,12 +41,15 @@ import kotlinx.coroutines.launch
  * Supports manual pull-to-refresh and real-time global search across movies and TV series.
  */
 class HomeViewModel(
-    private val repository: MovieRepository = MovieRepository()
+    private val repository: MovieRepository = MovieRepository(),
+    private val vegaProviderRepo: VegaProviderRepository = VegaProviderRepository
 ) : ViewModel() {
 
     private val remoteConfigFlow: StateFlow<RemoteUiConfig>? = runCatching {
         RemoteConfigManager.getInstance(ZenithApp.instance).config
     }.getOrNull()
+
+    val activeProviderIdFlow: StateFlow<String> = CatalogProviderManager.selectedProviderIdFlow
 
     private val _baseFeaturedItems = MutableStateFlow<List<HeroBannerItem>>(emptyList())
     private val _featuredItems = MutableStateFlow<List<HeroBannerItem>>(emptyList())
@@ -51,6 +63,16 @@ class HomeViewModel(
 
     private val _genreItems = MutableStateFlow<Map<Int, List<HomeMediaItem>>>(emptyMap())
     val genreItems: StateFlow<Map<Int, List<HomeMediaItem>>> = _genreItems.asStateFlow()
+
+    // Single-provider (Vega) catalog state
+    private val _providerRows = MutableStateFlow<List<VegaHomeRow>>(emptyList())
+    val providerRows: StateFlow<List<VegaHomeRow>> = _providerRows.asStateFlow()
+
+    private val _providerHeroPosts = MutableStateFlow<List<VegaPost>>(emptyList())
+    val providerHeroPosts: StateFlow<List<VegaPost>> = _providerHeroPosts.asStateFlow()
+
+    private val _providerError = MutableStateFlow<String?>(null)
+    val providerError: StateFlow<String?> = _providerError.asStateFlow()
 
     private val _isLoading = MutableStateFlow(false)
     val isLoading: StateFlow<Boolean> = _isLoading.asStateFlow()
@@ -68,6 +90,9 @@ class HomeViewModel(
     private val _tvSearchResults = MutableStateFlow<List<TvDto>>(emptyList())
     val tvSearchResults: StateFlow<List<TvDto>> = _tvSearchResults.asStateFlow()
 
+    private val _providerSearchResults = MutableStateFlow<List<VegaPost>>(emptyList())
+    val providerSearchResults: StateFlow<List<VegaPost>> = _providerSearchResults.asStateFlow()
+
     private val _isSearching = MutableStateFlow(false)
     val isSearching: StateFlow<Boolean> = _isSearching.asStateFlow()
 
@@ -75,15 +100,25 @@ class HomeViewModel(
     private var loadFeedJob: Job? = null
     private var customCategoryJob: Job? = null
     private var lastLoadedRegion: String = ContentRegionManager.effectiveRegionFlow.value
+    private var lastLoadedProviderId: String = CatalogProviderManager.getSelectedProviderId()
 
     init {
-        loadFromCache(lastLoadedRegion)
+        if (lastLoadedProviderId == CatalogProviderManager.ALL_DEFAULT) {
+            loadFromCache(lastLoadedRegion)
+        } else {
+            vegaProviderRepo.getCachedHomeRows(lastLoadedProviderId)?.let { cached ->
+                _providerRows.value = cached
+                _providerHeroPosts.value = pickHeroPosts(cached)
+            }
+        }
         loadHomeFeed(forceRefresh = false)
         if (remoteConfigFlow != null) {
             viewModelScope.launch {
                 remoteConfigFlow.collect { config ->
-                    publishFeaturedItems(_baseFeaturedItems.value, config)
-                    loadMissingCustomCategories(config.customCategories)
+                    if (CatalogProviderManager.getSelectedProviderId() == CatalogProviderManager.ALL_DEFAULT) {
+                        publishFeaturedItems(_baseFeaturedItems.value, config)
+                        loadMissingCustomCategories(config.customCategories)
+                    }
                 }
             }
         }
@@ -91,6 +126,9 @@ class HomeViewModel(
             ContentRegionManager.effectiveRegionFlow.collect { newRegion ->
                 if (newRegion != lastLoadedRegion) {
                     lastLoadedRegion = newRegion
+                    if (CatalogProviderManager.getSelectedProviderId() != CatalogProviderManager.ALL_DEFAULT) {
+                        return@collect
+                    }
                     Log.d("HomeViewModel", "Effective region switched to $newRegion; reloading home catalog")
                     _baseFeaturedItems.value = emptyList()
                     publishFeaturedItems(emptyList(), currentRemoteConfig())
@@ -102,6 +140,45 @@ class HomeViewModel(
                 }
             }
         }
+        viewModelScope.launch {
+            CatalogProviderManager.selectedProviderIdFlow.collect { newProviderId ->
+                if (newProviderId != lastLoadedProviderId) {
+                    lastLoadedProviderId = newProviderId
+                    clearSearch()
+                    loadFeedJob?.cancel()
+                    customCategoryJob?.cancel()
+                    _providerError.value = null
+                    if (newProviderId == CatalogProviderManager.ALL_DEFAULT) {
+                        _providerRows.value = emptyList()
+                        _providerHeroPosts.value = emptyList()
+                        loadFromCache(ContentRegionManager.effectiveRegionFlow.value)
+                        loadHomeFeed(forceRefresh = _featuredItems.value.isEmpty())
+                    } else {
+                        val cached = vegaProviderRepo.getCachedHomeRows(newProviderId)
+                        _providerRows.value = cached.orEmpty()
+                        _providerHeroPosts.value = cached?.let(::pickHeroPosts).orEmpty()
+                        loadHomeFeed(forceRefresh = cached.isNullOrEmpty())
+                    }
+                }
+            }
+        }
+    }
+
+    private fun pickHeroPosts(rows: List<VegaHomeRow>): List<VegaPost> {
+        val unique = LinkedHashMap<String, VegaPost>()
+        for (row in rows) {
+            for (post in row.posts) {
+                if (post.imageUrl.isNotBlank() && !unique.containsKey(post.link)) {
+                    unique[post.link] = post
+                    if (unique.size >= 8) break
+                }
+            }
+            if (unique.size >= 8) break
+        }
+        if (unique.isEmpty()) {
+            rows.flatMap { it.posts }.take(8).forEach { unique[it.link] = it }
+        }
+        return unique.values.toList()
     }
 
     private fun currentRemoteConfig(): RemoteUiConfig =
@@ -162,6 +239,11 @@ class HomeViewModel(
     }
 
     fun loadHomeFeed(forceRefresh: Boolean = false) {
+        val activeProvider = CatalogProviderManager.getSelectedProviderId()
+        if (activeProvider != CatalogProviderManager.ALL_DEFAULT) {
+            loadProviderHomeFeed(activeProvider, forceRefresh)
+            return
+        }
         loadFeedJob?.cancel()
         val fetchRegion = ContentRegionManager.effectiveRegionFlow.value
         loadFeedJob = viewModelScope.launch(Dispatchers.IO) {
@@ -192,8 +274,12 @@ class HomeViewModel(
                 val popularResult = popularJob.await()
                 val genreResults = genreJobs.mapValues { (_, job) -> job.await() }
 
-                // Guard against a stale response overwriting a newer region selection
-                if (ContentRegionManager.effectiveRegionFlow.value != fetchRegion) return@launch
+                // Guard against a stale response overwriting a newer region or provider selection
+                if (ContentRegionManager.effectiveRegionFlow.value != fetchRegion ||
+                    CatalogProviderManager.getSelectedProviderId() != CatalogProviderManager.ALL_DEFAULT
+                ) {
+                    return@launch
+                }
 
                 val remoteConfig = currentRemoteConfig()
                 heroResult.onSuccess {
@@ -238,6 +324,107 @@ class HomeViewModel(
         }
     }
 
+    private fun loadProviderHomeFeed(providerId: String, forceRefresh: Boolean) {
+        loadFeedJob?.cancel()
+        loadFeedJob = viewModelScope.launch(Dispatchers.IO) {
+            _providerError.value = null
+            if (forceRefresh && _providerRows.value.isNotEmpty()) {
+                _isRefreshing.value = true
+            } else if (_providerRows.value.isEmpty()) {
+                _isLoading.value = true
+            }
+
+            try {
+                val (catalogList, genresList) = vegaProviderRepo.getCatalogAndGenres(providerId, forceRefresh)
+                if (CatalogProviderManager.getSelectedProviderId() != providerId) return@launch
+
+                val effectiveCatalog: List<VegaCatalogSection> = catalogList.ifEmpty { genresList }
+                if (effectiveCatalog.isEmpty()) {
+                    _providerRows.value = emptyList()
+                    _providerHeroPosts.value = emptyList()
+                    _providerError.value = "No catalog sections exposed by this provider."
+                    return@launch
+                }
+
+                val previous = _providerRows.value
+                val rows = MutableList(effectiveCatalog.size) { index ->
+                    val item = effectiveCatalog[index]
+                    val prevPosts = previous.firstOrNull { it.filter == item.filter }?.posts.orEmpty()
+                    VegaHomeRow(
+                        title = item.title,
+                        filter = item.filter,
+                        posts = prevPosts,
+                        isLoading = prevPosts.isEmpty()
+                    )
+                }
+                _providerRows.value = rows.toList()
+                _isLoading.value = false
+
+                val rowMutex = Mutex()
+                var nextIndex = 0
+                var successes = 0
+                coroutineScope {
+                    val workerCount = minOf(2, effectiveCatalog.size)
+                    List(workerCount) {
+                        async {
+                            while (true) {
+                                val idx = rowMutex.withLock {
+                                    if (nextIndex >= effectiveCatalog.size) -1 else nextIndex++
+                                }
+                                if (idx < 0 || CatalogProviderManager.getSelectedProviderId() != providerId) break
+                                val section = effectiveCatalog[idx]
+                                val updatedRow = try {
+                                    val posts = vegaProviderRepo.getPosts(providerId, section.filter, page = 1)
+                                    if (posts.isNotEmpty()) successes++
+                                    VegaHomeRow(
+                                        title = section.title,
+                                        filter = section.filter,
+                                        posts = posts,
+                                        isLoading = false
+                                    )
+                                } catch (e: Exception) {
+                                    VegaHomeRow(
+                                        title = section.title,
+                                        filter = section.filter,
+                                        posts = rows[idx].posts,
+                                        isLoading = false,
+                                        error = e.message ?: "Failed to load"
+                                    )
+                                }
+                                if (CatalogProviderManager.getSelectedProviderId() != providerId) break
+                                val snapshot = rowMutex.withLock {
+                                    rows[idx] = updatedRow
+                                    rows.toList()
+                                }
+                                _providerRows.value = snapshot
+                                if (_providerHeroPosts.value.isEmpty() || updatedRow.posts.isNotEmpty()) {
+                                    _providerHeroPosts.value = pickHeroPosts(snapshot)
+                                }
+                            }
+                        }
+                    }.awaitAll()
+                }
+
+                if (CatalogProviderManager.getSelectedProviderId() == providerId) {
+                    val finalRows = _providerRows.value
+                    vegaProviderRepo.saveCachedHomeRows(providerId, finalRows)
+                    if (successes == 0 && finalRows.all { it.posts.isEmpty() }) {
+                        _providerError.value = finalRows.firstNotNullOfOrNull { it.error }
+                            ?: "Unable to load content from ${CatalogProviderManager.getProviderInfo(providerId)?.displayName ?: providerId}."
+                    }
+                }
+            } catch (e: Exception) {
+                Log.w("HomeViewModel", "Provider home feed error ($providerId): ${e.message}")
+                if (_providerRows.value.isEmpty()) {
+                    _providerError.value = e.message ?: "Failed to load provider catalog."
+                }
+            } finally {
+                _isLoading.value = false
+                _isRefreshing.value = false
+            }
+        }
+    }
+
     fun onSearchQueryChanged(query: String) {
         _searchQuery.value = query
         searchJob?.cancel()
@@ -245,21 +432,37 @@ class HomeViewModel(
         if (query.isBlank()) {
             _movieSearchResults.value = emptyList()
             _tvSearchResults.value = emptyList()
+            _providerSearchResults.value = emptyList()
             _isSearching.value = false
             return
         }
 
+        val activeProvider = CatalogProviderManager.getSelectedProviderId()
         searchJob = viewModelScope.launch(Dispatchers.IO) {
             delay(350) // Debounce
             _isSearching.value = true
-            val movieJob = async { repository.searchMovies(query) }
-            val tvJob = async { repository.searchTv(query) }
+            if (activeProvider == CatalogProviderManager.ALL_DEFAULT) {
+                _providerSearchResults.value = emptyList()
+                val movieJob = async { repository.searchMovies(query) }
+                val tvJob = async { repository.searchTv(query) }
 
-            val movies = movieJob.await().getOrDefault(emptyList())
-            val tv = tvJob.await().getOrDefault(emptyList())
+                val movies = movieJob.await().getOrDefault(emptyList())
+                val tv = tvJob.await().getOrDefault(emptyList())
 
-            _movieSearchResults.value = movies
-            _tvSearchResults.value = tv
+                if (CatalogProviderManager.getSelectedProviderId() == CatalogProviderManager.ALL_DEFAULT) {
+                    _movieSearchResults.value = movies
+                    _tvSearchResults.value = tv
+                }
+            } else {
+                _movieSearchResults.value = emptyList()
+                _tvSearchResults.value = emptyList()
+                val posts = runCatching {
+                    vegaProviderRepo.searchPosts(activeProvider, query, page = 1)
+                }.getOrDefault(emptyList())
+                if (CatalogProviderManager.getSelectedProviderId() == activeProvider) {
+                    _providerSearchResults.value = posts
+                }
+            }
             _isSearching.value = false
         }
     }
@@ -268,6 +471,7 @@ class HomeViewModel(
         _searchQuery.value = ""
         _movieSearchResults.value = emptyList()
         _tvSearchResults.value = emptyList()
+        _providerSearchResults.value = emptyList()
         _isSearching.value = false
         searchJob?.cancel()
     }

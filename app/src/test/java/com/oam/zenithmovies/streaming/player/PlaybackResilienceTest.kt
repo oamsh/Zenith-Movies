@@ -127,6 +127,90 @@ class PlaybackResilienceTest {
         assertFalse(RangeFallbackPolicy.shouldProbeOn403(403, DataSpec.HTTP_METHOD_GET, 512 * 1024L))
         assertFalse(RangeFallbackPolicy.shouldProbeOn403(404, DataSpec.HTTP_METHOD_GET, C.LENGTH_UNSET.toLong()))
         assertNull(RangeFallbackPolicy.parseContentRange(mapOf("Content-Range" to listOf("bytes 0-10/*"))))
+        assertEquals(2, RangeFallbackPolicy.maxBounded403Retries("https://purple-fire-deb1.maxifi91007948.workers.dev/file.mkv"))
+        assertEquals(0, RangeFallbackPolicy.maxBounded403Retries("https://pixeldrain.dev/api/file/abc?download"))
+    }
+
+    @Test
+    fun rangeFallbackRetriesTransient403TokenRotationOnWorkersDevBoundedChunks() {
+        val workerUrl = "https://files.sacow27583.workers.dev/hash::sig/123/test-retry.mkv"
+        val regularUrl = "https://cdn.example.com/movie.mkv"
+        val unsafeField = sun.misc.Unsafe::class.java.getDeclaredField("theUnsafe").apply { isAccessible = true }
+        val unsafe = unsafeField.get(null) as sun.misc.Unsafe
+        val dummySpec = unsafe.allocateInstance(DataSpec::class.java) as DataSpec
+
+        // Succeeds on 3rd attempt (after 2 transient 403s on *.workers.dev)
+        var workerAttempts = 0
+        var workerCloses = 0
+        RangeFallbackPolicy.openBoundedWithRetries(
+            targetUrl = workerUrl,
+            openAttempt = {
+                workerAttempts++
+                if (workerAttempts <= 2) {
+                    throw androidx.media3.datasource.HttpDataSource.InvalidResponseCodeException(
+                        403,
+                        "Forbidden",
+                        null,
+                        emptyMap(),
+                        dummySpec,
+                        ByteArray(0)
+                    )
+                }
+            },
+            closeAttempt = { workerCloses++ }
+        )
+        assertEquals(3, workerAttempts)
+        assertEquals(2, workerCloses)
+
+        // Fails after exhausting 2 retries (3 total attempts) if every backend token returns 403
+        var exhaustedAttempts = 0
+        var threw = false
+        try {
+            RangeFallbackPolicy.openBoundedWithRetries(
+                targetUrl = workerUrl,
+                openAttempt = {
+                    exhaustedAttempts++
+                    throw androidx.media3.datasource.HttpDataSource.InvalidResponseCodeException(
+                        403,
+                        "Forbidden",
+                        null,
+                        emptyMap(),
+                        dummySpec,
+                        ByteArray(0)
+                    )
+                },
+                closeAttempt = {}
+            )
+        } catch (e: androidx.media3.datasource.HttpDataSource.InvalidResponseCodeException) {
+            threw = e.responseCode == 403
+        }
+        assertTrue(threw)
+        assertEquals(3, exhaustedAttempts)
+
+        // Non-worker hosts do not retry bounded 403s
+        var regularAttempts = 0
+        var regularThrew = false
+        try {
+            RangeFallbackPolicy.openBoundedWithRetries(
+                targetUrl = regularUrl,
+                openAttempt = {
+                    regularAttempts++
+                    throw androidx.media3.datasource.HttpDataSource.InvalidResponseCodeException(
+                        403,
+                        "Forbidden",
+                        null,
+                        emptyMap(),
+                        dummySpec,
+                        ByteArray(0)
+                    )
+                },
+                closeAttempt = {}
+            )
+        } catch (e: androidx.media3.datasource.HttpDataSource.InvalidResponseCodeException) {
+            regularThrew = e.responseCode == 403
+        }
+        assertTrue(regularThrew)
+        assertEquals(1, regularAttempts)
     }
 
     @Test

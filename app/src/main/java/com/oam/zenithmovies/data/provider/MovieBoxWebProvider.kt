@@ -40,6 +40,7 @@ object MovieBoxWebProvider {
     private const val USER_AGENT =
         "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
     private const val CLIENT_INFO = """{"timezone":"Asia/Colombo"}"""
+    private val HEADER_TOKEN_REGEX = Regex("""^[!#$%&'*+\-.^_`|~0-9A-Za-z]+$""")
 
     private val httpClient by lazy {
         NetworkClient.buildBaseClient()
@@ -85,6 +86,28 @@ object MovieBoxWebProvider {
         data object Empty : PlayResponse()
     }
 
+    private fun buildWatchReferer(
+        baseUrl: String,
+        subjectId: String,
+        detailPath: String,
+        isTv: Boolean,
+        season: Int,
+        episode: Int
+    ): String {
+        val detailSe = if (isTv && season > 0) season.toString() else ""
+        val detailEp = if (isTv && episode > 0) episode.toString() else ""
+        val query = listOf(
+            "id" to subjectId,
+            "type" to "/movie/detail",
+            "detailSe" to detailSe,
+            "detailEp" to detailEp,
+            "lang" to "en"
+        ).joinToString("&") { (k, v) ->
+            "${URLEncoder.encode(k, "UTF-8")}=${URLEncoder.encode(v, "UTF-8")}"
+        }
+        return "$baseUrl/movies/$detailPath?$query"
+    }
+
     private fun buildApiRequest(url: String, referer: String? = null, isHtml: Boolean = false): Request {
         return Request.Builder()
             .url(url)
@@ -97,6 +120,8 @@ object MovieBoxWebProvider {
                 } else {
                     header("Accept", "application/json")
                     header("Cookie", "token=")
+                    header("Origin", activeBaseUrl())
+                    header("X-Request-Lang", "en")
                 }
                 if (!referer.isNullOrBlank()) {
                     header("Referer", referer)
@@ -292,7 +317,10 @@ object MovieBoxWebProvider {
         }
     }
 
-    private fun getOrCreatePlayV2Session(forceRefresh: Boolean = false): MovieBoxPlayV2Crypto.DerivedSession? {
+    private fun getOrCreatePlayV2Session(
+        forceRefresh: Boolean = false,
+        referer: String = "${activeBaseUrl()}/"
+    ): MovieBoxPlayV2Crypto.DerivedSession? {
         val cached = playV2SessionRef.get()
         if (!forceRefresh && cached != null && !cached.isExpired()) {
             return cached
@@ -318,7 +346,10 @@ object MovieBoxWebProvider {
                     .header("x-client-info", CLIENT_INFO)
                     .header("x-source", "")
                     .header("Accept", "application/json")
-                    .header("Referer", "${activeBaseUrl()}/")
+                    .header("Cookie", "token=")
+                    .header("Origin", activeBaseUrl())
+                    .header("X-Request-Lang", "en")
+                    .header("Referer", referer.ifBlank { "${activeBaseUrl()}/" })
                     .build()
 
                 activeClient().newCall(sessionReq).execute().use { resp ->
@@ -364,7 +395,7 @@ object MovieBoxWebProvider {
         episode: Int?,
         forceRefreshSession: Boolean = false
     ): Pair<PlayResponse, Boolean> {
-        val session = getOrCreatePlayV2Session(forceRefresh = forceRefreshSession)
+        val session = getOrCreatePlayV2Session(forceRefresh = forceRefreshSession, referer = referer)
             ?: return PlayResponse.Empty to false
 
         val params = linkedMapOf(
@@ -382,7 +413,12 @@ object MovieBoxWebProvider {
         }
         val url = "${activeBaseUrl()}/wefeed-h5api-bff/subject/play/v2?$query"
         val requestId = MovieBoxPlayV2Crypto.generateRequestId()
-        val signHeaders = MovieBoxPlayV2Crypto.buildSignHeaders(session, params, requestId = requestId)
+        val signHeaders = MovieBoxPlayV2Crypto.buildSignHeaders(
+            session = session,
+            queryParams = params,
+            requestId = requestId,
+            pageUrl = referer.ifBlank { activeBaseUrl() }
+        )
 
         val reqBuilder = buildApiRequest(url, referer = referer).newBuilder()
         signHeaders.forEach { (k, v) -> reqBuilder.header(k, v) }
@@ -400,13 +436,15 @@ object MovieBoxWebProvider {
 
                 val apiCode = root.get("code")?.takeIf { it.isJsonPrimitive }?.asInt ?: resp.code
                 val reason = root.get("reason")?.takeIf { it.isJsonPrimitive }?.asString.orEmpty()
-                if (apiCode != 0) {
+                val message = root.get("message")?.takeIf { it.isJsonPrimitive }?.asString.orEmpty()
+                if (!resp.isSuccessful || apiCode != 0) {
+                    val retryToken = reason.ifBlank { message }
                     val shouldRetrySession = !forceRefreshSession && (
-                        reason.contains("KEY", true) ||
-                            reason.contains("EXPIRED", true) ||
-                            reason.contains("SIGNATURE", true) ||
-                            reason.contains("IP_MISMATCH", true) ||
-                            reason.contains("TIMESTAMP", true)
+                        retryToken.contains("KEY", true) ||
+                            retryToken.contains("EXPIRED", true) ||
+                            retryToken.contains("SIGNATURE", true) ||
+                            retryToken.contains("IP_MISMATCH", true) ||
+                            retryToken.contains("TIMESTAMP", true)
                         )
                     return PlayResponse.Empty to shouldRetrySession
                 }
@@ -511,7 +549,7 @@ object MovieBoxWebProvider {
         var activeSubjectId = candidate.subjectId
         var activeDetailPath = candidate.detailPath
         val baseUrl = activeBaseUrl()
-        val referer = "$baseUrl/movies/$activeDetailPath"
+        val referer = buildWatchReferer(baseUrl, activeSubjectId, activeDetailPath, isTv, targetSeason, targetEpisode)
 
         var result = executePlayCall(
             subjectId = activeSubjectId,
@@ -530,7 +568,7 @@ object MovieBoxWebProvider {
         if (primaryEmpty && candidate.fallbackSubjectId.isNotBlank() && candidate.fallbackDetailPath.isNotBlank()) {
             activeSubjectId = candidate.fallbackSubjectId
             activeDetailPath = candidate.fallbackDetailPath
-            val fallbackReferer = "$baseUrl/movies/$activeDetailPath"
+            val fallbackReferer = buildWatchReferer(baseUrl, activeSubjectId, activeDetailPath, isTv, targetSeason, targetEpisode)
             val fbRes = executePlayCall(
                 subjectId = activeSubjectId,
                 detailPath = activeDetailPath,
@@ -622,13 +660,22 @@ object MovieBoxWebProvider {
                         emptyList()
                     }
 
+                    val streamHeaders = linkedMapOf(
+                        "User-Agent" to USER_AGENT,
+                        "Referer" to "${activeBaseUrl()}/",
+                        "Origin" to activeBaseUrl()
+                    )
+                    val signHeaderKey = source.get("signHeaderKey")?.takeIf { it.isJsonPrimitive }?.asString.orEmpty()
+                    val signCookie = source.get("signCookie")?.takeIf { it.isJsonPrimitive }?.asString.orEmpty()
+                    if (signHeaderKey.isNotBlank() && signCookie.isNotBlank() &&
+                        HEADER_TOKEN_REGEX.matches(signHeaderKey)
+                    ) {
+                        streamHeaders[signHeaderKey] = signCookie
+                    }
+
                     StreamItem(
                         url = rawUrl,
-                        headers = mapOf(
-                            "User-Agent" to USER_AGENT,
-                            "Referer" to "${activeBaseUrl()}/",
-                            "Origin" to activeBaseUrl()
-                        ),
+                        headers = streamHeaders,
                         mediaType = mediaType,
                         mimeType = mimeType,
                         title = candidate.title,

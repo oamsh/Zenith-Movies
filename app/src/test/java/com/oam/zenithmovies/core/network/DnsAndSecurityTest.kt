@@ -1,14 +1,29 @@
 package com.oam.zenithmovies.core.network
 
+import com.oam.zenithmovies.data.provider.MultiProviderResolver
 import com.oam.zenithmovies.data.provider.StreamCacheManager
+import com.oam.zenithmovies.data.repository.ServerPreference
+import com.oam.zenithmovies.streaming.diagnostics.MediaTelemetryContext
+import com.oam.zenithmovies.streaming.engine.StreamFastArbiter
 import com.oam.zenithmovies.streaming.model.StreamItem
+import com.oam.zenithmovies.streaming.model.StreamMediaType
+import kotlinx.coroutines.runBlocking
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.OkHttpClient
+import okhttp3.Protocol
+import okhttp3.Response
+import okhttp3.ResponseBody.Companion.toResponseBody
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.net.ConnectException
 import java.net.InetAddress
+import java.net.SocketException
+import java.net.SocketTimeoutException
+import java.net.UnknownHostException
 
 class DnsAndSecurityTest {
 
@@ -124,6 +139,124 @@ class DnsAndSecurityTest {
         assertEquals(listOf(s2), remaining)
         StreamCacheManager.clear()
 
+        RemoteSourceFailures.clearForTest()
+    }
+
+    @Test
+    fun remoteSourceFailuresTracksUnreachableHostsAndClearsOnNetworkChange() {
+        RemoteSourceFailures.clearForTest()
+        val now = 1_700_000_000_000L
+
+        assertEquals(6L, NetworkClient.MEDIA_CONNECT_TIMEOUT_SECONDS)
+
+        assertTrue(
+            RemoteSourceFailures.isConnectFailure(
+                SocketTimeoutException("failed to connect to store-eu-par-2.gofile.io/45.112.123.224 after 6000ms")
+            )
+        )
+        assertTrue(RemoteSourceFailures.isConnectFailure(ConnectException("Connection refused")))
+        assertTrue(RemoteSourceFailures.isConnectFailure(UnknownHostException("Unable to resolve host")))
+        assertFalse(RemoteSourceFailures.isConnectFailure(SocketException("Socket closed")))
+
+        val gofileUrlA = "https://store-eu-par-2.gofile.io/download/web/movie1.mkv"
+        val gofileUrlB = "https://store-eu-par-2.gofile.io/download/web/movie2.mkv"
+        RemoteSourceFailures.recordHostUnreachable(gofileUrlA, now)
+        RemoteSourceFailures.record("https://cdn1.example.com/a.mp4", 429, "20", now)
+
+        assertTrue(RemoteSourceFailures.isHostUnreachable(gofileUrlB, now + 1_000L))
+        val denied = runCatching {
+            RemoteSourceFailures.check(gofileUrlB, now + 1_000L)
+        }.exceptionOrNull() as? RemoteSourceFailures.Denied
+        assertNotNull(denied)
+        assertEquals(RemoteSourceFailures.STATUS_UNREACHABLE, denied!!.status)
+
+        // Simulating VPN/network change clears unreachable hosts while keeping active 429 cooldowns
+        RemoteSourceFailures.clearUnreachableHosts()
+        assertFalse(RemoteSourceFailures.isHostUnreachable(gofileUrlB, now + 2_000L))
+        RemoteSourceFailures.check(gofileUrlB, now + 2_000L)
+        assertNotNull(
+            runCatching {
+                RemoteSourceFailures.check("https://cdn1.example.com/b.mp4", now + 2_000L)
+            }.exceptionOrNull() as? RemoteSourceFailures.Denied
+        )
+
+        RemoteSourceFailures.clearForTest()
+    }
+
+    @Test
+    fun multiProviderAndArbiterSkipUnreachableGofileAndPreferPixeldrain() = runBlocking {
+        RemoteSourceFailures.clearForTest()
+        StreamFastArbiter.clearCache()
+
+        val gofile = StreamItem(
+            url = "https://store-eu-par-2.gofile.io/download/web/street.mkv",
+            serverName = "Gofile",
+            providerId = "vegamovies",
+            qualityBadge = "1080p",
+            mediaType = StreamMediaType.PROGRESSIVE
+        )
+        val pixeldrain = StreamItem(
+            url = "https://pixeldrain.dev/api/file/abc123",
+            serverName = "Pixeldrain",
+            providerId = "vegamovies",
+            qualityBadge = "1080p",
+            mediaType = StreamMediaType.PROGRESSIVE
+        )
+
+        val defaultSorted = MultiProviderResolver.sortStreams(listOf(gofile, pixeldrain))
+        assertEquals("Pixeldrain", defaultSorted.first().serverName)
+
+        // Even with a saved Gofile preference, once Gofile fails connect it gets demoted
+        val gofilePref = ServerPreference(
+            mediaKey = "movie_123",
+            serverName = "Gofile",
+            providerId = "vegamovies",
+            qualityBadge = "1080p"
+        )
+        val withPrefBeforeFailure = MultiProviderResolver.sortStreams(listOf(pixeldrain, gofile), gofilePref)
+        assertEquals("Gofile", withPrefBeforeFailure.first().serverName)
+
+        val fakeClient = OkHttpClient.Builder()
+            .addInterceptor { chain ->
+                val req = chain.request()
+                if (req.url.host.contains("gofile.io")) {
+                    throw SocketTimeoutException("failed to connect to ${req.url.host}/45.112.123.224 (port 443) after 3000ms")
+                }
+                Response.Builder()
+                    .request(req)
+                    .protocol(Protocol.HTTP_1_1)
+                    .code(206)
+                    .message("Partial Content")
+                    .addHeader("Content-Type", "video/x-matroska")
+                    .addHeader("Content-Range", "bytes 0-65535/1000000")
+                    .body(ByteArray(1024).toResponseBody("video/x-matroska".toMediaType()))
+                    .build()
+            }
+            .build()
+
+        val selected = StreamFastArbiter.findFastestHealthyStream(
+            candidates = listOf(gofile, pixeldrain),
+            client = fakeClient
+        )
+        assertNotNull(selected)
+        assertEquals("Pixeldrain", selected!!.serverName)
+        assertTrue(RemoteSourceFailures.isHostUnreachable(gofile.url))
+
+        val sortedAfterFailure = MultiProviderResolver.sortStreams(listOf(gofile, pixeldrain), gofilePref)
+        assertEquals("Pixeldrain", sortedAfterFailure.first().serverName)
+
+        // Pinned telemetry context retains original sessionId even after active session switches
+        var currentActiveSession = "session-gofile"
+        val pinned = currentActiveSession
+        val telemetryCtx = MediaTelemetryContext(
+            sessionIdProvider = { pinned },
+            providerLabel = "vegamovies/Gofile"
+        )
+        currentActiveSession = "session-pixeldrain"
+        assertEquals("session-gofile", telemetryCtx.sessionIdProvider())
+
+        RemoteSourceFailures.clearUnreachableHosts()
+        StreamFastArbiter.clearCache()
         RemoteSourceFailures.clearForTest()
     }
 }

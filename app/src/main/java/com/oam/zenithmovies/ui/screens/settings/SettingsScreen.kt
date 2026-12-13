@@ -10,7 +10,11 @@ import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
 import android.net.Uri
-import android.widget.Toast
+import com.oam.zenithmovies.ui.common.ZenithToastManager
+import com.oam.zenithmovies.ui.common.LiquidGlassModalOverlay
+import com.kyant.backdrop.backdrops.LayerBackdrop
+import com.kyant.backdrop.backdrops.layerBackdrop
+import com.kyant.backdrop.backdrops.rememberLayerBackdrop
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
@@ -32,7 +36,15 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.material.icons.filled.Apps
+import androidx.compose.material.icons.filled.Search
+import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.layout.ContentScale
+import coil.compose.AsyncImage
+import com.oam.zenithmovies.data.repository.CatalogProviderInfo
+import com.oam.zenithmovies.data.repository.CatalogProviderManager
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
@@ -41,7 +53,11 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.AccountCircle
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.ArrowDownward
+import androidx.compose.material.icons.filled.ArrowUpward
 import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.FilterAlt
+import androidx.compose.material.icons.filled.Speed
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.CleaningServices
 import androidx.compose.material.icons.filled.Close
@@ -114,8 +130,6 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.compose.ui.window.Dialog
-import androidx.compose.ui.window.DialogProperties
 import com.oam.zenithmovies.R
 import com.oam.zenithmovies.data.repository.DriveBackupItem
 import com.oam.zenithmovies.data.repository.GoogleAccountInfo
@@ -148,10 +162,27 @@ fun SettingsScreen() {
 
     var showDnsDialog by remember { mutableStateOf(false) }
     var activeDnsProvider by remember { mutableStateOf(com.oam.zenithmovies.core.network.AntiCensorshipDns.activeProvider) }
+    val serverPrefMgr = remember(context) { com.oam.zenithmovies.data.repository.PlaybackServerPreferenceManager.getInstance(context) }
+    var parallelStreamingEnabled by remember { mutableStateOf(serverPrefMgr.isParallelStreamingEnabled()) }
 
     var showRegionDialog by remember { mutableStateOf(false) }
+    var showCatalogProviderDialog by remember { mutableStateOf(false) }
+    var showExcludedQualitiesDialog by remember { mutableStateOf(false) }
+    var showProviderPrefsDialog by remember { mutableStateOf(false) }
+    val excludedQualities by serverPrefMgr.excludedQualitiesFlow.collectAsState()
+    val disabledProviders by serverPrefMgr.disabledProvidersFlow.collectAsState()
+    val providerOrder by serverPrefMgr.providerOrderFlow.collectAsState()
     val selectedContentRegion by ContentRegionManager.selectedRegionFlow.collectAsState()
     val detectedCountryIso by ContentRegionManager.detectedCountryIsoFlow.collectAsState()
+    val catalogProviders by CatalogProviderManager.providersFlow.collectAsState()
+    val selectedCatalogProviderId by CatalogProviderManager.selectedProviderIdFlow.collectAsState()
+    val isSingleProviderMode = selectedCatalogProviderId != CatalogProviderManager.ALL_DEFAULT
+    LaunchedEffect(isSingleProviderMode) {
+        if (isSingleProviderMode) {
+            showRegionDialog = false
+            showProviderPrefsDialog = false
+        }
+    }
 
     // Storage Access Framework launchers for backup export and import
     val exportLauncher = rememberLauncherForActivityResult(
@@ -162,9 +193,9 @@ fun SettingsScreen() {
                 syncManager.exportToUri(out)
             } ?: false
             if (success) {
-                Toast.makeText(context, "Backup exported successfully!", Toast.LENGTH_SHORT).show()
+                ZenithToastManager.show(context, "Backup exported successfully!")
             } else {
-                Toast.makeText(context, "Backup export failed", Toast.LENGTH_SHORT).show()
+                ZenithToastManager.show(context, "Backup export failed")
             }
         }
     }
@@ -177,21 +208,24 @@ fun SettingsScreen() {
                 syncManager.importFromUri(inp)
             } ?: false
             if (success) {
-                Toast.makeText(context, "Backup imported! Watch history & server preferences restored.", Toast.LENGTH_SHORT).show()
+                ZenithToastManager.show(context, "Backup imported! Watch history & server preferences restored.")
                 showRestartDialog = true
             } else {
-                Toast.makeText(context, "Import failed: File format invalid", Toast.LENGTH_SHORT).show()
+                ZenithToastManager.show(context, "Import failed: File format invalid")
             }
         }
     }
 
-    LazyColumn(
-        modifier = Modifier
-            .fillMaxSize()
-            .background(Color.Black)
-            .statusBarsPadding(),
-        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp)
-    ) {
+    val settingsBackdrop = rememberLayerBackdrop()
+    Box(modifier = Modifier.fillMaxSize()) {
+        LazyColumn(
+            modifier = Modifier
+                .fillMaxSize()
+                .layerBackdrop(settingsBackdrop)
+                .background(Color.Black)
+                .statusBarsPadding(),
+            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp)
+        ) {
         item {
             Text(
                 text = "Settings",
@@ -219,7 +253,7 @@ fun SettingsScreen() {
                             .clickable {
                                 val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
                                 clipboard.setPrimaryClip(ClipData.newPlainText("Zenith Sync ID", syncManager.deviceSyncId))
-                                Toast.makeText(context, "Sync ID copied to clipboard!", Toast.LENGTH_SHORT).show()
+                                ZenithToastManager.show(context, "Sync ID copied to clipboard!")
                             }
                             .padding(horizontal = 16.dp, vertical = 14.dp),
                         verticalAlignment = Alignment.CenterVertically
@@ -679,17 +713,83 @@ fun SettingsScreen() {
 
                     HorizontalDivider(color = Color(0xFF22222E), thickness = 0.8.dp)
 
+                    val selectedCatalogName = if (!isSingleProviderMode) {
+                        "All Providers (Default · Unified TMDB catalog)"
+                    } else {
+                        "${CatalogProviderManager.getProviderInfo(selectedCatalogProviderId)?.displayName ?: selectedCatalogProviderId} only"
+                    }
+                    SettingsClickableRow(
+                        icon = Icons.Default.Apps,
+                        title = "Content Provider",
+                        subtitle = selectedCatalogName,
+                        onClick = {
+                            ZenithHaptics.tick(context)
+                            showCatalogProviderDialog = true
+                        }
+                    )
+
+                    HorizontalDivider(color = Color(0xFF22222E), thickness = 0.8.dp)
+
                     SettingsClickableRow(
                         icon = Icons.Default.Public,
                         title = "Content Region",
-                        subtitle = when (selectedContentRegion) {
-                            ContentRegion.AUTO -> "Auto · Detected: $detectedCountryIso (70% Regional / 30% Global)"
-                            ContentRegion.GLOBAL -> "Global (Worldwide TMDB catalog)"
-                            else -> "${selectedContentRegion.displayName} (70% Regional / 30% Global)"
+                        subtitle = if (isSingleProviderMode) {
+                            "Disabled in single-provider mode (only active in All Providers Default)"
+                        } else {
+                            when (selectedContentRegion) {
+                                ContentRegion.AUTO -> "Auto · Detected: $detectedCountryIso (70% Regional / 30% Global)"
+                                ContentRegion.GLOBAL -> "Global (Worldwide TMDB catalog)"
+                                else -> "${selectedContentRegion.displayName} (70% Regional / 30% Global)"
+                            }
                         },
+                        enabled = !isSingleProviderMode,
                         onClick = {
                             ZenithHaptics.tick(context)
                             showRegionDialog = true
+                        }
+                    )
+
+                    HorizontalDivider(color = Color(0xFF22222E), thickness = 0.8.dp)
+
+                    val excludedSummary = if (excludedQualities.isEmpty()) {
+                        "None (All resolutions shown)"
+                    } else {
+                        "Hidden: ${excludedQualities.sorted().joinToString(", ")}"
+                    }
+                    SettingsClickableRow(
+                        icon = Icons.Default.FilterAlt,
+                        title = "Hide Bad Qualities",
+                        subtitle = excludedSummary,
+                        onClick = {
+                            ZenithHaptics.tick(context)
+                            showExcludedQualitiesDialog = true
+                        }
+                    )
+
+                    HorizontalDivider(color = Color(0xFF22222E), thickness = 0.8.dp)
+
+                    val enabledProviderNames = com.oam.zenithmovies.data.repository.StreamPreferencePolicy
+                        .effectiveEnabledProviders(providerOrder, disabledProviders)
+                        .take(3)
+                        .mapNotNull { id ->
+                            com.oam.zenithmovies.data.repository.StreamPreferencePolicy.ALL_PROVIDERS
+                                .firstOrNull { it.id == id }?.displayName?.substringBefore(" &")
+                        }
+                    val providerSummary = if (isSingleProviderMode) {
+                        "Locked to ${CatalogProviderManager.getProviderInfo(selectedCatalogProviderId)?.displayName ?: selectedCatalogProviderId}"
+                    } else if (disabledProviders.isEmpty() && providerOrder == com.oam.zenithmovies.data.repository.StreamPreferencePolicy.DEFAULT_PROVIDER_ORDER) {
+                        "Auto priority: ${enabledProviderNames.joinToString(" → ")}"
+                    } else {
+                        "Priority: ${enabledProviderNames.joinToString(" → ")} (${disabledProviders.size} hidden)"
+                    }
+                    SettingsClickableRow(
+                        icon = Icons.Default.Tune,
+                        title = "Stream Providers & Priority",
+                        subtitle = providerSummary,
+                        enabled = !isSingleProviderMode,
+                        onClick = {
+                            ZenithHaptics.tick(context)
+                            showProviderPrefsDialog = true
                         }
                     )
                 }
@@ -721,13 +821,27 @@ fun SettingsScreen() {
                     HorizontalDivider(color = Color(0xFF22222E), thickness = 0.8.dp)
 
                     SettingsSwitchRow(
+                        icon = Icons.Default.Speed,
+                        title = "Faster Playback on Slow Servers",
+                        subtitle = "Uses up to 4 parallel HTTP Range connections when single-connection speed drops below 1.5 MB/s",
+                        checked = parallelStreamingEnabled,
+                        onCheckedChange = { enabled ->
+                            ZenithHaptics.click(context)
+                            parallelStreamingEnabled = enabled
+                            serverPrefMgr.setParallelStreamingEnabled(enabled)
+                        }
+                    )
+
+                    HorizontalDivider(color = Color(0xFF22222E), thickness = 0.8.dp)
+
+                    SettingsSwitchRow(
                         icon = Icons.Default.Security,
                         title = "Automated Cloudflare / WAF Solver",
                         subtitle = "Bypasses anti-bot challenges and 403 blocks during stream extraction",
                         checked = true,
                         onCheckedChange = {
                             ZenithHaptics.click(context)
-                            Toast.makeText(context, "Cloudflare WAF solver is active", Toast.LENGTH_SHORT).show()
+                            ZenithToastManager.show(context, "Cloudflare WAF solver is active")
                         }
                     )
                 }
@@ -768,9 +882,9 @@ fun SettingsScreen() {
                             try {
                                 context.cacheDir.deleteRecursively()
                                 ZenithHaptics.success(context)
-                                Toast.makeText(context, "Cache cleared successfully", Toast.LENGTH_SHORT).show()
+                                ZenithToastManager.show(context, "Cache cleared successfully")
                             } catch (e: Exception) {
-                                Toast.makeText(context, "Cache cleared", Toast.LENGTH_SHORT).show()
+                                ZenithToastManager.show(context, "Cache cleared")
                             }
                         }
                     )
@@ -814,13 +928,18 @@ fun SettingsScreen() {
                         onClick = {
                             ZenithHaptics.click(context)
                             coroutineScope.launch {
-                                val res = otaManager.checkForUpdates(force = true, silent = false)
-                                if (res == null || res is com.oam.zenithmovies.data.update.ManifestValidationResult.Invalid) {
-                                    val errState = otaManager.uiState.value as? com.oam.zenithmovies.data.update.OtaUiState.Error
-                                    val msg = errState?.message ?: "Unable to check for updates right now."
-                                    Toast.makeText(context, msg, Toast.LENGTH_LONG).show()
-                                    if (errState?.manifest == null && !(errState?.isMandatory == true)) {
-                                        otaManager.resetErrorOrUpToDateState()
+                                val res = otaManager.checkForUpdates(
+                                    force = true,
+                                    silent = true,
+                                    allowCachedFallbackOnError = false
+                                )
+                                when (res) {
+                                    is com.oam.zenithmovies.data.update.ManifestValidationResult.UpToDate -> {
+                                        ZenithToastManager.show(context, "No update available")
+                                    }
+                                    is com.oam.zenithmovies.data.update.ManifestValidationResult.UpdateAvailable -> Unit
+                                    is com.oam.zenithmovies.data.update.ManifestValidationResult.Invalid, null -> {
+                                        ZenithToastManager.show(context, "Check for update failed")
                                     }
                                 }
                             }
@@ -857,7 +976,7 @@ fun SettingsScreen() {
                                 } else {
                                     "Could not refresh remote config (using cached defaults)"
                                 }
-                                Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
+                                ZenithToastManager.show(context, msg)
                             }
                         }
                     )
@@ -920,6 +1039,7 @@ fun SettingsScreen() {
     if (showGoogleBackupDialog) {
         GoogleDriveBackupDialog(
             googleDriveManager = googleDriveManager,
+            backdrop = settingsBackdrop,
             onDismiss = { showGoogleBackupDialog = false }
         )
     }
@@ -928,6 +1048,7 @@ fun SettingsScreen() {
     if (showGoogleRestoreDialog) {
         GoogleDriveRestoreDialog(
             googleDriveManager = googleDriveManager,
+            backdrop = settingsBackdrop,
             onDismiss = { showGoogleRestoreDialog = false },
             onRestoreSuccess = {
                 showGoogleRestoreDialog = false
@@ -939,6 +1060,7 @@ fun SettingsScreen() {
     // Restart App Confirmation Dialog
     if (showRestartDialog) {
         RestartAppDialog(
+            backdrop = settingsBackdrop,
             onDismiss = { showRestartDialog = false },
             onRestartConfirmed = {
                 GoogleDriveBackupManager.restartApp(context)
@@ -946,38 +1068,414 @@ fun SettingsScreen() {
         )
     }
 
-    // DNS over HTTPS Selection Dialog (matching Vega's DnsPreference)
+    // DNS over HTTPS Selection Dialog
     if (showDnsDialog) {
         DnsSelectionDialog(
             currentProvider = activeDnsProvider,
+            backdrop = settingsBackdrop,
             onSelect = { provider ->
                 com.oam.zenithmovies.core.network.AntiCensorshipDns.saveDnsProvider(context, provider)
                 activeDnsProvider = provider
                 showDnsDialog = false
-                Toast.makeText(context, "Switched DNS to ${provider.displayName}", Toast.LENGTH_SHORT).show()
+                ZenithToastManager.show(context, "Switched DNS to ${provider.displayName}")
             },
             onDismiss = { showDnsDialog = false }
         )
     }
 
-    if (showRegionDialog) {
+    if (showExcludedQualitiesDialog) {
+        ExcludedQualitiesDialog(
+            excludedQualities = excludedQualities,
+            backdrop = settingsBackdrop,
+            onToggleQuality = { tag ->
+                ZenithHaptics.click(context)
+                serverPrefMgr.toggleExcludedQuality(tag)
+                com.oam.zenithmovies.data.provider.StreamCacheManager.clear()
+            },
+            onClearAll = {
+                ZenithHaptics.click(context)
+                serverPrefMgr.setExcludedQualities(emptySet())
+                com.oam.zenithmovies.data.provider.StreamCacheManager.clear()
+            },
+            onDismiss = { showExcludedQualitiesDialog = false }
+        )
+    }
+
+    if (showProviderPrefsDialog) {
+        StreamProvidersPreferenceDialog(
+            providerOrder = providerOrder,
+            disabledProviders = disabledProviders,
+            backdrop = settingsBackdrop,
+            onToggleProvider = { id, enabled ->
+                ZenithHaptics.click(context)
+                val accepted = serverPrefMgr.setProviderEnabled(id, enabled)
+                if (!accepted) {
+                    ZenithToastManager.show(context, "At least one stream provider must remain enabled.")
+                } else {
+                    com.oam.zenithmovies.data.provider.StreamCacheManager.clear()
+                }
+            },
+            onMoveProvider = { from, to ->
+                ZenithHaptics.tick(context)
+                serverPrefMgr.moveProvider(from, to)
+                com.oam.zenithmovies.data.provider.StreamCacheManager.clear()
+            },
+            onReset = {
+                ZenithHaptics.click(context)
+                serverPrefMgr.resetProviderPreferences()
+                com.oam.zenithmovies.data.provider.StreamCacheManager.clear()
+            },
+            onDismiss = { showProviderPrefsDialog = false }
+        )
+    }
+
+    if (showRegionDialog && !isSingleProviderMode) {
         ContentRegionSelectionDialog(
             currentRegion = selectedContentRegion,
             detectedCountryIso = detectedCountryIso,
+            backdrop = settingsBackdrop,
             onSelect = { region ->
                 FeedCacheManager.clearRegionCatalogCaches()
                 ContentRegionManager.setSelectedRegion(context, region)
                 showRegionDialog = false
-                Toast.makeText(
-                    context,
-                    "Content region switched to ${region.displayName}",
-                    Toast.LENGTH_SHORT
-                ).show()
+                ZenithToastManager.show(context, "Content region switched to ${region.displayName}")
             },
             onDismiss = { showRegionDialog = false }
         )
     }
+
+    if (showCatalogProviderDialog) {
+        CatalogProviderSelectionDialog(
+            providers = catalogProviders,
+            selectedProviderId = selectedCatalogProviderId,
+            backdrop = settingsBackdrop,
+            onSelect = { providerId ->
+                CatalogProviderManager.selectProvider(providerId)
+                com.oam.zenithmovies.data.provider.StreamCacheManager.clear()
+                showCatalogProviderDialog = false
+                val label = if (providerId == CatalogProviderManager.ALL_DEFAULT) {
+                    "All Providers (Default)"
+                } else {
+                    CatalogProviderManager.getProviderInfo(providerId)?.displayName ?: providerId
+                }
+                ZenithToastManager.show(context, "Catalog switched to $label")
+            },
+            onDismiss = { showCatalogProviderDialog = false }
+        )
+    }
+    }
 }
+
+@Composable
+private fun SettingsGlassModal(
+    backdrop: LayerBackdrop?,
+    onDismiss: () -> Unit,
+    widthFraction: Float = 0.92f,
+    cardModifier: Modifier = Modifier,
+    content: @Composable () -> Unit
+) {
+    LiquidGlassModalOverlay(
+        backdrop = backdrop,
+        onDismiss = onDismiss,
+        shape = RoundedCornerShape(22.dp),
+        overlayPadding = PaddingValues(start = 16.dp, top = 36.dp, end = 16.dp, bottom = 92.dp),
+        blurRadius = 24.dp,
+        refractionHeight = 14.dp,
+        refractionAmount = 28.dp,
+        surfaceTint = Color(0xFF13141E).copy(alpha = 0.56f),
+        fallbackTint = Color(0xEE141520),
+        highlightAlpha = 0.70f,
+        shadowRadius = 28.dp,
+        shadowAlpha = 0.64f,
+        cardModifier = Modifier
+            .fillMaxWidth(widthFraction)
+            .then(cardModifier)
+    ) {
+        content()
+    }
+}
+
+@Composable
+private fun CatalogProviderSelectionDialog(
+    providers: List<CatalogProviderInfo>,
+    selectedProviderId: String,
+    backdrop: LayerBackdrop? = null,
+    onSelect: (String) -> Unit,
+    onDismiss: () -> Unit
+) {
+    var filterText by remember { mutableStateOf("") }
+    var selectedCategory by remember { mutableStateOf("all") }
+    val categories = remember {
+        listOf(
+            "all" to "All",
+            "global" to "Global",
+            "india" to "India",
+            "english" to "English",
+            "anime" to "Anime"
+        )
+    }
+    val filteredProviders = remember(providers, filterText, selectedCategory) {
+        val q = filterText.trim().lowercase()
+        providers.filter { p ->
+            val catOk = selectedCategory == "all" || p.category.equals(selectedCategory, ignoreCase = true)
+            val queryOk = q.isBlank() ||
+                p.displayName.lowercase().contains(q) ||
+                p.value.lowercase().contains(q)
+            catOk && queryOk
+        }
+    }
+
+    SettingsGlassModal(
+        backdrop = backdrop,
+        onDismiss = onDismiss,
+        widthFraction = 0.92f
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(20.dp)
+        ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(36.dp)
+                            .background(Color(0xFFE50914).copy(alpha = 0.15f), CircleShape),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Apps,
+                            contentDescription = null,
+                            tint = Color(0xFFE50914),
+                            modifier = Modifier.size(20.dp)
+                        )
+                    }
+                    Spacer(modifier = Modifier.width(12.dp))
+                    Text(
+                        text = "Content Provider",
+                        color = Color.White,
+                        fontSize = 17.sp,
+                        fontWeight = FontWeight.Bold,
+                        modifier = Modifier.weight(1f)
+                    )
+                    IconButton(onClick = onDismiss, modifier = Modifier.size(32.dp)) {
+                        Icon(
+                            imageVector = Icons.Default.Close,
+                            contentDescription = "Close",
+                            tint = Color.White.copy(alpha = 0.7f),
+                            modifier = Modifier.size(20.dp)
+                        )
+                    }
+                }
+
+                Spacer(modifier = Modifier.height(8.dp))
+
+                Text(
+                    text = "Choose All Providers (Default) for Zenith's unified catalog, or pick any provider to browse and play strictly from that provider.",
+                    color = Color(0xFFA0A0B0),
+                    fontSize = 12.sp,
+                    lineHeight = 16.sp
+                )
+
+                Spacer(modifier = Modifier.height(12.dp))
+
+                OutlinedTextField(
+                    value = filterText,
+                    onValueChange = { filterText = it },
+                    placeholder = { Text("Search ${providers.size} providers...", color = Color(0xFF7D7D8E), fontSize = 13.sp) },
+                    leadingIcon = {
+                        Icon(
+                            imageVector = Icons.Default.Search,
+                            contentDescription = null,
+                            tint = Color(0xFF9C9CAD),
+                            modifier = Modifier.size(18.dp)
+                        )
+                    },
+                    singleLine = true,
+                    colors = OutlinedTextFieldDefaults.colors(
+                        focusedTextColor = Color.White,
+                        unfocusedTextColor = Color.White,
+                        focusedBorderColor = Color(0xFFE50914),
+                        unfocusedBorderColor = Color.White.copy(alpha = 0.14f),
+                        focusedContainerColor = Color.White.copy(alpha = 0.06f),
+                        unfocusedContainerColor = Color.White.copy(alpha = 0.05f)
+                    ),
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier.fillMaxWidth()
+                )
+
+                Spacer(modifier = Modifier.height(10.dp))
+
+                LazyRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    items(categories) { (key, label) ->
+                        val active = selectedCategory == key
+                        Surface(
+                            shape = RoundedCornerShape(999.dp),
+                            color = if (active) Color(0xFFE50914) else Color.White.copy(alpha = 0.07f),
+                            border = BorderStroke(
+                                1.dp,
+                                if (active) Color(0xFFE50914) else Color.White.copy(alpha = 0.14f)
+                            ),
+                            modifier = Modifier.clickable { selectedCategory = key }
+                        ) {
+                            Text(
+                                text = label,
+                                color = if (active) Color.White else Color(0xFFC8C8D4),
+                                fontSize = 12.sp,
+                                fontWeight = if (active) FontWeight.SemiBold else FontWeight.Medium,
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
+                            )
+                        }
+                    }
+                }
+
+                Spacer(modifier = Modifier.height(12.dp))
+
+                LazyColumn(
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(max = 380.dp)
+                ) {
+                    if (filterText.isBlank() && selectedCategory == "all") {
+                        item(key = CatalogProviderManager.ALL_DEFAULT) {
+                            val isSelected = selectedProviderId == CatalogProviderManager.ALL_DEFAULT
+                            Surface(
+                                shape = RoundedCornerShape(12.dp),
+                                color = if (isSelected) Color(0xFFE50914).copy(alpha = 0.18f) else Color.White.copy(alpha = 0.06f),
+                                border = BorderStroke(
+                                    1.dp,
+                                    if (isSelected) Color(0xFFE50914) else Color.White.copy(alpha = 0.12f)
+                                ),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clickable { onSelect(CatalogProviderManager.ALL_DEFAULT) }
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(34.dp)
+                                            .background(Color(0xFFE50914).copy(alpha = 0.2f), RoundedCornerShape(8.dp)),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Default.Public,
+                                            contentDescription = null,
+                                            tint = Color(0xFFE50914),
+                                            modifier = Modifier.size(18.dp)
+                                        )
+                                    }
+                                    Spacer(modifier = Modifier.width(12.dp))
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = "All Providers (Default)",
+                                            color = Color.White,
+                                            fontSize = 14.sp,
+                                            fontWeight = FontWeight.SemiBold
+                                        )
+                                        Text(
+                                            text = "Zenith unified TMDB catalog across all sources",
+                                            color = Color(0xFF9C9CAD),
+                                            fontSize = 11.sp
+                                        )
+                                    }
+                                    if (isSelected) {
+                                        Icon(
+                                            imageVector = Icons.Default.CheckCircle,
+                                            contentDescription = "Selected",
+                                            tint = Color(0xFFE50914),
+                                            modifier = Modifier.size(20.dp)
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    items(filteredProviders, key = { it.value }) { provider ->
+                        val isSelected = selectedProviderId == provider.value
+                        Surface(
+                            shape = RoundedCornerShape(12.dp),
+                            color = if (isSelected) Color(0xFFE50914).copy(alpha = 0.18f) else Color.White.copy(alpha = 0.06f),
+                            border = BorderStroke(
+                                1.dp,
+                                if (isSelected) Color(0xFFE50914) else Color.White.copy(alpha = 0.11f)
+                            ),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable { onSelect(provider.value) }
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 14.dp, vertical = 11.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(34.dp)
+                                        .clip(RoundedCornerShape(8.dp))
+                                        .background(Color(0xFF242430)),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    if (provider.iconUrl.isNotBlank()) {
+                                        AsyncImage(
+                                            model = provider.iconUrl,
+                                            contentDescription = provider.displayName,
+                                            contentScale = ContentScale.Crop,
+                                            modifier = Modifier.fillMaxSize()
+                                        )
+                                    } else {
+                                        Text(
+                                            text = provider.displayName.take(2).uppercase(),
+                                            color = Color(0xFFD0D0DC),
+                                            fontSize = 12.sp,
+                                            fontWeight = FontWeight.Bold
+                                        )
+                                    }
+                                }
+                                Spacer(modifier = Modifier.width(12.dp))
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = provider.displayName,
+                                        color = Color.White,
+                                        fontSize = 14.sp,
+                                        fontWeight = FontWeight.Medium
+                                    )
+                                    val metaLine = buildString {
+                                        append(provider.category.uppercase())
+                                        if (provider.version.isNotBlank()) {
+                                            append(" · v")
+                                            append(provider.version)
+                                        }
+                                    }
+                                    Text(
+                                        text = metaLine,
+                                        color = Color(0xFF8E8E9E),
+                                        fontSize = 11.sp
+                                    )
+                                }
+                                if (isSelected) {
+                                    Icon(
+                                        imageVector = Icons.Default.CheckCircle,
+                                        contentDescription = "Selected",
+                                        tint = Color(0xFFE50914),
+                                        modifier = Modifier.size(20.dp)
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
 
 /**
  * Content Region Picker Dialog for smart 70% Regional / 30% Global catalog personalization.
@@ -986,26 +1484,20 @@ fun SettingsScreen() {
 private fun ContentRegionSelectionDialog(
     currentRegion: ContentRegion,
     detectedCountryIso: String,
+    backdrop: LayerBackdrop? = null,
     onSelect: (ContentRegion) -> Unit,
     onDismiss: () -> Unit
 ) {
-    Dialog(
-        onDismissRequest = onDismiss,
-        properties = DialogProperties(usePlatformDefaultWidth = false)
+    SettingsGlassModal(
+        backdrop = backdrop,
+        onDismiss = onDismiss,
+        widthFraction = 0.90f
     ) {
-        Surface(
-            shape = RoundedCornerShape(20.dp),
-            color = Color(0xFF141418),
-            border = BorderStroke(1.dp, Color(0x33FFFFFF)),
+        Column(
             modifier = Modifier
-                .fillMaxWidth(0.9f)
-                .padding(vertical = 16.dp)
+                .fillMaxWidth()
+                .padding(20.dp)
         ) {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(20.dp)
-            ) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically
@@ -1073,10 +1565,10 @@ private fun ContentRegionSelectionDialog(
                         Surface(
                             onClick = { onSelect(region) },
                             shape = RoundedCornerShape(12.dp),
-                            color = if (isSelected) Color(0xFF22222D) else Color(0xFF191922),
+                            color = if (isSelected) Color.White.copy(alpha = 0.14f) else Color.White.copy(alpha = 0.06f),
                             border = BorderStroke(
                                 1.dp,
-                                if (isSelected) Color.White.copy(alpha = 0.8f) else Color(0x15FFFFFF)
+                                if (isSelected) Color.White.copy(alpha = 0.8f) else Color.White.copy(alpha = 0.10f)
                             ),
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -1117,7 +1609,6 @@ private fun ContentRegionSelectionDialog(
             }
         }
     }
-}
 
 /**
  * DNS over HTTPS Provider Picker Dialog.
@@ -1125,26 +1616,20 @@ private fun ContentRegionSelectionDialog(
 @Composable
 private fun DnsSelectionDialog(
     currentProvider: com.oam.zenithmovies.core.network.AntiCensorshipDns.DnsProvider,
+    backdrop: LayerBackdrop? = null,
     onSelect: (com.oam.zenithmovies.core.network.AntiCensorshipDns.DnsProvider) -> Unit,
     onDismiss: () -> Unit
 ) {
-    Dialog(
-        onDismissRequest = onDismiss,
-        properties = DialogProperties(usePlatformDefaultWidth = false)
+    SettingsGlassModal(
+        backdrop = backdrop,
+        onDismiss = onDismiss,
+        widthFraction = 0.90f
     ) {
-        Surface(
-            shape = RoundedCornerShape(20.dp),
-            color = Color(0xFF141418),
-            border = androidx.compose.foundation.BorderStroke(1.dp, Color(0x33FFFFFF)),
+        Column(
             modifier = Modifier
-                .fillMaxWidth(0.9f)
-                .padding(vertical = 16.dp)
+                .fillMaxWidth()
+                .padding(20.dp)
         ) {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(20.dp)
-            ) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically
@@ -1202,10 +1687,10 @@ private fun DnsSelectionDialog(
                     Surface(
                         onClick = { onSelect(provider) },
                         shape = RoundedCornerShape(12.dp),
-                        color = if (isSelected) Color(0xFF22222D) else Color(0xFF191922),
+                        color = if (isSelected) Color.White.copy(alpha = 0.14f) else Color.White.copy(alpha = 0.06f),
                         border = androidx.compose.foundation.BorderStroke(
                             1.dp,
-                            if (isSelected) Color.White.copy(alpha = 0.8f) else Color(0x15FFFFFF)
+                            if (isSelected) Color.White.copy(alpha = 0.8f) else Color.White.copy(alpha = 0.10f)
                         ),
                         modifier = Modifier
                             .fillMaxWidth()
@@ -1245,7 +1730,6 @@ private fun DnsSelectionDialog(
             }
         }
     }
-}
 
 /**
  * Modern Google Drive Cloud Backup Dialog.
@@ -1255,6 +1739,7 @@ private fun DnsSelectionDialog(
 @Composable
 fun GoogleDriveBackupDialog(
     googleDriveManager: GoogleDriveBackupManager,
+    backdrop: LayerBackdrop? = null,
     onDismiss: () -> Unit
 ) {
     val context = LocalContext.current
@@ -1274,7 +1759,7 @@ fun GoogleDriveBackupDialog(
             val accountName = result.data?.getStringExtra(AccountManager.KEY_ACCOUNT_NAME)
             if (!accountName.isNullOrBlank()) {
                 googleDriveManager.addOrSelectAccount(accountName)
-                Toast.makeText(context, "Connected: $accountName", Toast.LENGTH_SHORT).show()
+                ZenithToastManager.show(context, "Connected: $accountName")
             }
         }
     }
@@ -1288,16 +1773,11 @@ fun GoogleDriveBackupDialog(
         }
     }
 
-    Dialog(
-        onDismissRequest = onDismiss,
-        properties = DialogProperties(usePlatformDefaultWidth = false)
-    ) {
-        Card(
-            modifier = Modifier
-                .fillMaxWidth(0.92f)
-                .clip(RoundedCornerShape(20.dp)),
-            colors = CardDefaults.cardColors(containerColor = Color(0xFF161620)),
-            border = androidx.compose.foundation.BorderStroke(1.dp, Color(0xFF2C2C3E))
+    Box(modifier = Modifier.fillMaxSize()) {
+        SettingsGlassModal(
+            backdrop = backdrop,
+            onDismiss = onDismiss,
+            widthFraction = 0.92f
         ) {
             Column(
                 modifier = Modifier
@@ -1680,9 +2160,9 @@ fun GoogleDriveBackupDialog(
                                         isBackingUp = false
                                         result.onSuccess { item ->
                                             backupResultItem = item
-                                            Toast.makeText(context, "Google Drive backup created! (${item.formattedSize})", Toast.LENGTH_SHORT).show()
+                                            ZenithToastManager.show(context, "Google Drive backup created! (${item.formattedSize})")
                                         }.onFailure { err ->
-                                            Toast.makeText(context, "Backup failed: ${err.message}", Toast.LENGTH_SHORT).show()
+                                            ZenithToastManager.show(context, "Backup failed: ${err.message}")
                                         }
                                     }
                                 }
@@ -1722,17 +2202,18 @@ fun GoogleDriveBackupDialog(
                 }
             }
         }
-    }
 
-    if (showManualInputDialog) {
-        ManualAccountInputDialog(
-            onDismiss = { showManualInputDialog = false },
-            onAccountAdded = { email ->
-                googleDriveManager.addOrSelectAccount(email)
-                showManualInputDialog = false
-                Toast.makeText(context, "Added Google Account: $email", Toast.LENGTH_SHORT).show()
-            }
-        )
+        if (showManualInputDialog) {
+            ManualAccountInputDialog(
+                backdrop = backdrop,
+                onDismiss = { showManualInputDialog = false },
+                onAccountAdded = { email ->
+                    googleDriveManager.addOrSelectAccount(email)
+                    showManualInputDialog = false
+                    ZenithToastManager.show(context, "Added Google Account: $email")
+                }
+            )
+        }
     }
 }
 
@@ -1744,6 +2225,7 @@ fun GoogleDriveBackupDialog(
 @Composable
 fun GoogleDriveRestoreDialog(
     googleDriveManager: GoogleDriveBackupManager,
+    backdrop: LayerBackdrop? = null,
     onDismiss: () -> Unit,
     onRestoreSuccess: () -> Unit
 ) {
@@ -1766,7 +2248,7 @@ fun GoogleDriveRestoreDialog(
             val accountName = result.data?.getStringExtra(AccountManager.KEY_ACCOUNT_NAME)
             if (!accountName.isNullOrBlank()) {
                 googleDriveManager.addOrSelectAccount(accountName)
-                Toast.makeText(context, "Switched to: $accountName", Toast.LENGTH_SHORT).show()
+                ZenithToastManager.show(context, "Switched to: $accountName")
             }
         }
     }
@@ -1794,16 +2276,11 @@ fun GoogleDriveRestoreDialog(
         }
     }
 
-    Dialog(
-        onDismissRequest = onDismiss,
-        properties = DialogProperties(usePlatformDefaultWidth = false)
-    ) {
-        Card(
-            modifier = Modifier
-                .fillMaxWidth(0.92f)
-                .clip(RoundedCornerShape(20.dp)),
-            colors = CardDefaults.cardColors(containerColor = Color(0xFF161620)),
-            border = androidx.compose.foundation.BorderStroke(1.dp, Color(0xFF2C2C3E))
+    Box(modifier = Modifier.fillMaxSize()) {
+        SettingsGlassModal(
+            backdrop = backdrop,
+            onDismiss = onDismiss,
+            widthFraction = 0.92f
         ) {
             Column(
                 modifier = Modifier
@@ -2149,10 +2626,10 @@ fun GoogleDriveRestoreDialog(
                                             val result = googleDriveManager.restoreBackup(selectedBackup!!)
                                             isRestoring = false
                                             result.onSuccess {
-                                                Toast.makeText(context, "Data restored successfully!", Toast.LENGTH_SHORT).show()
+                                                ZenithToastManager.show(context, "Data restored successfully!")
                                                 onRestoreSuccess()
                                             }.onFailure { err ->
-                                                Toast.makeText(context, "Restore failed: ${err.message}", Toast.LENGTH_SHORT).show()
+                                                ZenithToastManager.show(context, "Restore failed: ${err.message}")
                                             }
                                         }
                                     }
@@ -2193,16 +2670,17 @@ fun GoogleDriveRestoreDialog(
                 }
             }
         }
-    }
 
-    if (showManualInputDialog) {
-        ManualAccountInputDialog(
-            onDismiss = { showManualInputDialog = false },
-            onAccountAdded = { email ->
-                googleDriveManager.addOrSelectAccount(email)
-                showManualInputDialog = false
-            }
-        )
+        if (showManualInputDialog) {
+            ManualAccountInputDialog(
+                backdrop = backdrop,
+                onDismiss = { showManualInputDialog = false },
+                onAccountAdded = { email ->
+                    googleDriveManager.addOrSelectAccount(email)
+                    showManualInputDialog = false
+                }
+            )
+        }
     }
 }
 
@@ -2211,26 +2689,21 @@ fun GoogleDriveRestoreDialog(
  */
 @Composable
 fun RestartAppDialog(
+    backdrop: LayerBackdrop? = null,
     onDismiss: () -> Unit,
     onRestartConfirmed: () -> Unit
 ) {
-    Dialog(
-        onDismissRequest = onDismiss,
-        properties = DialogProperties(usePlatformDefaultWidth = false)
+    SettingsGlassModal(
+        backdrop = backdrop,
+        onDismiss = onDismiss,
+        widthFraction = 0.88f
     ) {
-        Card(
+        Column(
             modifier = Modifier
-                .fillMaxWidth(0.88f)
-                .clip(RoundedCornerShape(20.dp)),
-            colors = CardDefaults.cardColors(containerColor = Color(0xFF161620)),
-            border = androidx.compose.foundation.BorderStroke(1.dp, Color(0xFF2C2C3E))
+                .fillMaxWidth()
+                .padding(22.dp),
+            horizontalAlignment = Alignment.CenterHorizontally
         ) {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(22.dp),
-                horizontalAlignment = Alignment.CenterHorizontally
-            ) {
                 Box(
                     modifier = Modifier
                         .size(52.dp)
@@ -2308,32 +2781,29 @@ fun RestartAppDialog(
             }
         }
     }
-}
 
 /**
  * Manual Google Account input dialog (fallback or direct entry).
  */
 @Composable
 fun ManualAccountInputDialog(
+    backdrop: LayerBackdrop? = null,
     onDismiss: () -> Unit,
     onAccountAdded: (String) -> Unit
 ) {
     var emailInput by remember { mutableStateOf("") }
     var isError by remember { mutableStateOf(false) }
 
-    Dialog(onDismissRequest = onDismiss) {
-        Card(
+    SettingsGlassModal(
+        backdrop = backdrop,
+        onDismiss = onDismiss,
+        widthFraction = 0.90f
+    ) {
+        Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .clip(RoundedCornerShape(16.dp)),
-            colors = CardDefaults.cardColors(containerColor = Color(0xFF181824)),
-            border = androidx.compose.foundation.BorderStroke(1.dp, Color(0xFF2C2C3E))
+                .padding(20.dp)
         ) {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(20.dp)
-            ) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Icon(
                         painter = painterResource(id = R.drawable.ic_google),
@@ -2422,7 +2892,6 @@ fun ManualAccountInputDialog(
             }
         }
     }
-}
 
 @Composable
 private fun SettingsCategoryHeader(title: String) {
@@ -2441,12 +2910,14 @@ private fun SettingsClickableRow(
     icon: ImageVector,
     title: String,
     subtitle: String,
+    enabled: Boolean = true,
     onClick: () -> Unit
 ) {
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .clickable { onClick() }
+            .alpha(if (enabled) 1f else 0.45f)
+            .clickable(enabled = enabled) { onClick() }
             .padding(horizontal = 16.dp, vertical = 14.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
@@ -2531,3 +3002,219 @@ private fun SettingsSwitchRow(
         )
     }
 }
+
+@Composable
+private fun ExcludedQualitiesDialog(
+    excludedQualities: Set<String>,
+    backdrop: LayerBackdrop? = null,
+    onToggleQuality: (String) -> Unit,
+    onClearAll: () -> Unit,
+    onDismiss: () -> Unit
+) {
+    SettingsGlassModal(
+        backdrop = backdrop,
+        onDismiss = onDismiss,
+        widthFraction = 0.90f
+    ) {
+        Column(modifier = Modifier.padding(18.dp)) {
+                Text(
+                    text = "Hide Bad Qualities",
+                    color = Color.White,
+                    fontSize = 18.sp,
+                    fontWeight = FontWeight.Bold
+                )
+                Spacer(modifier = Modifier.height(4.dp))
+                Text(
+                    text = "Selected qualities are hidden unless no better streams exist for that movie.",
+                    color = Color(0xFFA0A0AE),
+                    fontSize = 12.sp
+                )
+                Spacer(modifier = Modifier.height(14.dp))
+
+                com.oam.zenithmovies.data.repository.StreamPreferencePolicy.EXCLUDABLE_QUALITY_OPTIONS.forEach { (tag, label) ->
+                    val isExcluded = tag in excludedQualities
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(10.dp))
+                            .clickable { onToggleQuality(tag) }
+                            .padding(horizontal = 10.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = tag,
+                                color = Color.White,
+                                fontSize = 14.sp,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                            Text(
+                                text = label,
+                                color = Color(0xFF8E8E9E),
+                                fontSize = 11.5.sp
+                            )
+                        }
+                        Switch(
+                            checked = isExcluded,
+                            onCheckedChange = { onToggleQuality(tag) },
+                            colors = SwitchDefaults.colors(
+                                checkedThumbColor = Color.White,
+                                checkedTrackColor = Color(0xFFE50914),
+                                uncheckedThumbColor = Color(0xFFA0A0A0),
+                                uncheckedTrackColor = Color(0xFF282834)
+                            )
+                        )
+                    }
+                }
+
+                Spacer(modifier = Modifier.height(10.dp))
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    TextButton(onClick = onClearAll) {
+                        Text("Show All", color = Color(0xFFB8B8C8))
+                    }
+                    Button(
+                        onClick = onDismiss,
+                        colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFE50914))
+                    ) {
+                        Text("Done", color = Color.White, fontWeight = FontWeight.Bold)
+                    }
+                }
+            }
+        }
+    }
+
+@Composable
+private fun StreamProvidersPreferenceDialog(
+    providerOrder: List<String>,
+    disabledProviders: Set<String>,
+    backdrop: LayerBackdrop? = null,
+    onToggleProvider: (String, Boolean) -> Unit,
+    onMoveProvider: (Int, Int) -> Unit,
+    onReset: () -> Unit,
+    onDismiss: () -> Unit
+) {
+    val sanitizedOrder = remember(providerOrder) {
+        com.oam.zenithmovies.data.repository.StreamPreferencePolicy.sanitizeProviderOrder(providerOrder)
+    }
+    SettingsGlassModal(
+        backdrop = backdrop,
+        onDismiss = onDismiss,
+        widthFraction = 0.92f,
+        cardModifier = Modifier.heightIn(max = 580.dp)
+    ) {
+        Column(modifier = Modifier.padding(18.dp)) {
+                Text(
+                    text = "Stream Providers & Priority",
+                    color = Color.White,
+                    fontSize = 18.sp,
+                    fontWeight = FontWeight.Bold
+                )
+                Spacer(modifier = Modifier.height(4.dp))
+                Text(
+                    text = "Zenith checks providers from top to bottom. Disable slow providers or reorder your favorite first.",
+                    color = Color(0xFFA0A0AE),
+                    fontSize = 12.sp
+                )
+                Spacer(modifier = Modifier.height(12.dp))
+
+                LazyColumn(
+                    modifier = Modifier.weight(1f, fill = false),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    items(sanitizedOrder.size) { index ->
+                        val providerId = sanitizedOrder[index]
+                        val descriptor = com.oam.zenithmovies.data.repository.StreamPreferencePolicy.ALL_PROVIDERS
+                            .firstOrNull { it.id == providerId }
+                        val enabled = providerId !in disabledProviders
+                        Surface(
+                            shape = RoundedCornerShape(12.dp),
+                            color = if (enabled) Color.White.copy(alpha = 0.08f) else Color.White.copy(alpha = 0.03f),
+                            border = BorderStroke(1.dp, Color.White.copy(alpha = if (enabled) 0.16f else 0.06f))
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 10.dp, vertical = 10.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                                    IconButton(
+                                        onClick = { onMoveProvider(index, index - 1) },
+                                        enabled = index > 0,
+                                        modifier = Modifier.size(28.dp)
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Default.ArrowUpward,
+                                            contentDescription = "Move up",
+                                            tint = if (index > 0) Color.White else Color(0xFF454555),
+                                            modifier = Modifier.size(16.dp)
+                                        )
+                                    }
+                                    IconButton(
+                                        onClick = { onMoveProvider(index, index + 1) },
+                                        enabled = index < sanitizedOrder.lastIndex,
+                                        modifier = Modifier.size(28.dp)
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Default.ArrowDownward,
+                                            contentDescription = "Move down",
+                                            tint = if (index < sanitizedOrder.lastIndex) Color.White else Color(0xFF454555),
+                                            modifier = Modifier.size(16.dp)
+                                        )
+                                    }
+                                }
+                                Spacer(modifier = Modifier.width(8.dp))
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = "${index + 1}. ${descriptor?.displayName ?: providerId}",
+                                        color = if (enabled) Color.White else Color(0xFF7A7A8C),
+                                        fontSize = 13.5.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    Text(
+                                        text = descriptor?.subtitle.orEmpty(),
+                                        color = Color(0xFF8A8A9C),
+                                        fontSize = 11.sp,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Switch(
+                                    checked = enabled,
+                                    onCheckedChange = { isChecked -> onToggleProvider(providerId, isChecked) },
+                                    colors = SwitchDefaults.colors(
+                                        checkedThumbColor = Color.White,
+                                        checkedTrackColor = Color(0xFFE50914),
+                                        uncheckedThumbColor = Color(0xFFA0A0A0),
+                                        uncheckedTrackColor = Color(0xFF282834)
+                                    )
+                                )
+                            }
+                        }
+                    }
+                }
+
+                Spacer(modifier = Modifier.height(12.dp))
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    TextButton(onClick = onReset) {
+                        Text("Reset Order", color = Color(0xFFB8B8C8))
+                    }
+                    Button(
+                        onClick = onDismiss,
+                        colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFE50914))
+                    ) {
+                        Text("Done", color = Color.White, fontWeight = FontWeight.Bold)
+                    }
+                }
+            }
+        }
+    }

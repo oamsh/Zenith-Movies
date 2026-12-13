@@ -177,4 +177,102 @@ class StreamErrorRecoveryPolicyTest {
         )
         assertEquals("https://good-1080p.example.com/1080p-c.mkv", sameQualityUrl)
     }
+
+    @Test
+    fun failedRefreshNeverReselectsSameDeadCfWorkerUrlAndPicksHealthyAlternate() {
+        val deadCfWorkerUrl = "https://pixel.rohitkiskk.workers.dev/download/apocalypse-4k.mkv"
+        val healthy4kCfStorage = "https://546c8ffdbedbf139564599cac30e9eca.r2.cloudflarestorage.com/apocalypse-4k.mkv"
+        val healthy1080Pixeldrain = "https://pixeldrain.dev/api/file/apoc1080?download"
+
+        val alternate = StreamErrorRecoveryPolicy.selectAlternateUrlForFailedRefresh(
+            failedUrl = deadCfWorkerUrl,
+            candidateUrls = listOf(
+                deadCfWorkerUrl to "CF Worker",
+                healthy1080Pixeldrain to "Pixeldrain",
+                healthy4kCfStorage to "CF Storage"
+            ),
+            failedUrls = emptySet(),
+            urlQualities = mapOf(
+                deadCfWorkerUrl to "4K",
+                healthy1080Pixeldrain to "1080p",
+                healthy4kCfStorage to "4K"
+            ),
+            preferredQualityBadge = "4K"
+        )
+        assertEquals(healthy4kCfStorage, alternate)
+
+        val noOtherCandidate = StreamErrorRecoveryPolicy.selectAlternateUrlForFailedRefresh(
+            failedUrl = deadCfWorkerUrl,
+            candidateUrls = listOf(deadCfWorkerUrl to "CF Worker"),
+            failedUrls = emptySet(),
+            urlQualities = mapOf(deadCfWorkerUrl to "4K"),
+            preferredQualityBadge = "4K"
+        )
+        assertEquals(null, noOtherCandidate)
+    }
+
+    @Test
+    fun staticCfWorkerQuotaErrorsSkipLinkRefreshAndFailoverImmediately() {
+        val staticWorkerUrl = "https://purple-fire-deb1.maxifi91007948.workers.dev/abc::def/123/movie.mkv"
+        val r2SignedUrl = "https://t3.r2.cloudflarestorage.com/hub/movie.mkv"
+
+        assertTrue(StreamErrorRecoveryPolicy.isStaticWorkerQuotaStream("CF Worker", staticWorkerUrl))
+        assertTrue(StreamErrorRecoveryPolicy.isStaticWorkerQuotaStream("ResumeCloud", "https://resume-worker.workers.dev/ep1.mkv"))
+        assertFalse(StreamErrorRecoveryPolicy.isStaticWorkerQuotaStream("CF Worker", r2SignedUrl))
+        assertFalse(StreamErrorRecoveryPolicy.isStaticWorkerQuotaStream("CF Storage", r2SignedUrl))
+
+        // Static CF Worker links never trigger "Refreshing CF Worker link..." on 403 or mid-playback IO error
+        assertFalse(
+            StreamErrorRecoveryPolicy.shouldAttemptLinkRefresh(
+                hasPlaybackStarted = false,
+                isRecoverableIoError = true,
+                isContainerParsingError = false,
+                providerId = "hdhub4u",
+                isAccessDenied = true,
+                serverName = "CF Worker",
+                streamUrl = staticWorkerUrl
+            )
+        )
+        assertFalse(
+            StreamErrorRecoveryPolicy.shouldAttemptLinkRefresh(
+                hasPlaybackStarted = true,
+                isRecoverableIoError = true,
+                isContainerParsingError = false,
+                providerId = "moviesdrive",
+                isAccessDenied = true,
+                serverName = "CF Worker",
+                streamUrl = staticWorkerUrl
+            )
+        )
+
+        // Expiring non-worker servers still refresh on 403 at startup
+        assertTrue(
+            StreamErrorRecoveryPolicy.shouldAttemptLinkRefresh(
+                hasPlaybackStarted = false,
+                isRecoverableIoError = true,
+                isContainerParsingError = false,
+                providerId = "moviebox_web",
+                isAccessDenied = true,
+                serverName = "MovieBox Web",
+                streamUrl = "https://bcdnw.hakunaymatata.com/resource/signed.mp4"
+            )
+        )
+
+        // Failover avoids other CF Worker mirrors when healthy non-worker mirrors exist
+        val nextHealthy = StreamErrorRecoveryPolicy.selectNextFailoverCandidateUrl(
+            availableUrls = listOf(
+                staticWorkerUrl to "CF Worker",
+                "https://files.other.workers.dev/other-4k.mkv" to "CF Worker",
+                "https://pixeldrain.dev/api/file/apoc4k?download" to "Pixeldrain"
+            ),
+            failedUrls = setOf(staticWorkerUrl),
+            urlQualities = mapOf(
+                staticWorkerUrl to "4K",
+                "https://files.other.workers.dev/other-4k.mkv" to "4K",
+                "https://pixeldrain.dev/api/file/apoc4k?download" to "4K"
+            ),
+            preferredQualityBadge = "4K"
+        )
+        assertEquals("https://pixeldrain.dev/api/file/apoc4k?download", nextHealthy)
+    }
 }

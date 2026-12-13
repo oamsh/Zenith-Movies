@@ -106,17 +106,27 @@ internal object Nat64Dns {
         val refreshed = refreshedAtNs
         if (refreshed == null || now - refreshed >= TimeUnit.SECONDS.toNanos(60)) {
             val lookup = pendingLookup ?: discoveryExecutor.submit<List<Prefix>> {
-                InetAddress.getAllByName("ipv4only.arpa")
-                    .mapNotNull { discover(it) }
-                    .distinct()
+                try {
+                    val discovered = InetAddress.getAllByName("ipv4only.arpa")
+                        .mapNotNull { discover(it) }
+                        .distinct()
+                    cachedPrefixes = discovered
+                    refreshedAtNs = System.nanoTime()
+                    discovered
+                } finally {
+                    pendingLookup = null
+                }
             }.also { pendingLookup = it }
-            cachedPrefixes = try {
-                lookup.get(2, TimeUnit.SECONDS)
-            } catch (_: Exception) {
-                emptyList()
+            // Only wait briefly on the very first cold discovery; subsequent refreshes run asynchronously
+            // so DNS lookups never stall for 2s on the hot streaming path.
+            if (refreshed == null) {
+                cachedPrefixes = try {
+                    lookup.get(250, TimeUnit.MILLISECONDS)
+                } catch (_: Exception) {
+                    cachedPrefixes
+                }
             }
-            if (lookup.isDone) pendingLookup = null
-            refreshedAtNs = System.nanoTime()
+            refreshedAtNs = now
         }
         return order(addresses, cachedPrefixes)
     }

@@ -4,6 +4,9 @@ import android.util.Log
 import com.google.gson.JsonParser
 import com.oam.zenithmovies.streaming.model.StreamItem
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.supervisorScope
 import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -85,57 +88,52 @@ object HdHub4uProvider {
 
         val collected = mutableListOf<StreamItem>()
         val seenUrls = mutableSetOf<String>()
+        val lock = Any()
 
         for ((hitIdx, hit) in hits.take(3).withIndex()) {
             val postHtml = fetchHtml(hit.url, referer = "$baseUrl/", withHdbCookie = true) ?: continue
-            if (isTv && episode > 0) {
-                val postLinks = extractTvReleaseLinks(postHtml, hit.url, episode, season)
-                val selectedLinks = selectDiversifiedQualityLinks(postLinks, maxTotal = 8)
-                for (linkItem in selectedLinks) {
-                    val resolved = resolveLinkToStreams(
-                        rawLink = linkItem.url,
-                        postTitle = hit.title,
-                        qualityBadge = linkItem.qualityBadge,
-                        postUrl = hit.url,
-                        isTv = linkItem.isEpisodePack,
-                        episode = episode,
-                        season = season
-                    )
-                    for (stream in resolved) {
-                        if (seenUrls.add(stream.url)) {
-                            collected.add(stream)
-                            onStreamFound(stream)
-                        }
-                    }
-                    if (collected.size >= 14) break
-                }
+            val isEpisodeFlow = isTv && episode > 0
+            val rawLinks = if (isEpisodeFlow) {
+                extractTvReleaseLinks(postHtml, hit.url, episode, season)
             } else {
-                val links = extractMovieReleaseLinks(postHtml, hit.url)
-                val selectedLinks = selectDiversifiedQualityLinks(links, maxTotal = 8)
-                for (linkItem in selectedLinks) {
-                    val resolved = resolveLinkToStreams(
-                        rawLink = linkItem.url,
-                        postTitle = hit.title,
-                        qualityBadge = linkItem.qualityBadge,
-                        postUrl = hit.url,
-                        isTv = false,
-                        episode = 0,
-                        season = season
-                    )
-                    for (stream in resolved) {
-                        if (seenUrls.add(stream.url)) {
-                            collected.add(stream)
-                            onStreamFound(stream)
+                extractMovieReleaseLinks(postHtml, hit.url)
+            }
+            val selectedLinks = selectDiversifiedQualityLinks(rawLinks, maxTotal = 8)
+            if (selectedLinks.isNotEmpty()) {
+                supervisorScope {
+                    selectedLinks.map { linkItem ->
+                        async {
+                            val resolved = resolveLinkToStreams(
+                                rawLink = linkItem.url,
+                                postTitle = hit.title,
+                                qualityBadge = linkItem.qualityBadge,
+                                postUrl = hit.url,
+                                isTv = if (isEpisodeFlow) linkItem.isEpisodePack else false,
+                                episode = if (isEpisodeFlow) episode else 0,
+                                season = season
+                            )
+                            for (stream in resolved) {
+                                val added = synchronized(lock) {
+                                    if (collected.size < 14 && seenUrls.add(stream.url)) {
+                                        collected.add(stream)
+                                        true
+                                    } else {
+                                        false
+                                    }
+                                }
+                                if (added) {
+                                    onStreamFound(stream)
+                                }
+                            }
                         }
-                    }
-                    if (collected.size >= 14) break
+                    }.awaitAll()
                 }
             }
-            val has4kCollected = collected.any { ProviderCloudSupport.qualityRank(it.qualityBadge) >= 4 }
+            val has4kCollected = synchronized(lock) { collected.any { ProviderCloudSupport.qualityRank(it.qualityBadge) >= 4 } }
             val nextHitMightHave4k = hits.drop(hitIdx + 1).any {
                 it.title.contains("4k", ignoreCase = true) || it.title.contains("2160", ignoreCase = true)
             }
-            if (collected.isNotEmpty() && (has4kCollected || !nextHitMightHave4k)) break
+            if (synchronized(lock) { collected.isNotEmpty() } && (has4kCollected || !nextHitMightHave4k)) break
         }
 
         Log.i(TAG, "HDHub4u extracted ${collected.size} streams for '$title'")
@@ -856,30 +854,18 @@ object HdHub4uProvider {
         withHdbCookie: Boolean,
         acceptJson: Boolean = false
     ): String? {
-        return try {
-            val req = Request.Builder()
-                .url(url)
-                .header("User-Agent", ProviderCloudSupport.DESKTOP_USER_AGENT)
-                .header("Referer", referer)
-                .header(
-                    "Accept",
-                    if (acceptJson) "application/json, text/plain, */*"
-                    else "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8"
-                )
-                .apply {
-                    if (withHdbCookie) header("Cookie", HDB_COOKIE)
-                }
-                .build()
-            activeClient().newCall(req).execute().use { resp ->
-                if (!resp.isSuccessful) {
-                    Log.w(TAG, "HDHub4u HTTP ${resp.code} for $url")
-                    return null
-                }
-                resp.body?.string()
-            }
-        } catch (e: Exception) {
-            Log.w(TAG, "HDHub4u request error for $url: ${e.message}")
-            null
+        val accept = if (acceptJson) {
+            "application/json, text/plain, */*"
+        } else {
+            "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8"
         }
+        return ProviderCloudSupport.fetchHtmlWithWafFallback(
+            url = url,
+            referer = referer,
+            client = activeClient(),
+            extraCookie = if (withHdbCookie) HDB_COOKIE else null,
+            acceptHeader = accept,
+            allowWafPrompt = (httpClientOverrideForTest == null && !acceptJson)
+        )
     }
 }

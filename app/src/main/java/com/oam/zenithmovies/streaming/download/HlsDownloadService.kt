@@ -11,8 +11,8 @@ import android.net.Uri
 import android.os.Build
 import android.os.IBinder
 import android.util.Log
-import android.widget.Toast
 import androidx.core.app.NotificationCompat
+import com.oam.zenithmovies.ui.common.ZenithToastManager
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -206,11 +206,11 @@ class HlsDownloadService : Service() {
             Log.e(TAG, "startForeground error: ${e.message}", e)
         }
 
-        Toast.makeText(
+        ZenithToastManager.show(
             applicationContext,
             "Downloading: $movieTitle ($qualityLabel)\nCheck Downloads tab for live speed & progress.",
-            Toast.LENGTH_LONG
-        ).show()
+            isLong = true
+        )
 
         // 2. Launch background download coroutine
         val engine = HlsDownloadEngine(applicationContext)
@@ -281,18 +281,18 @@ class HlsDownloadService : Service() {
                         fileFormat = "MP4"
                     )
                     showCompletionNotification(task, result.outputUri, result.totalBytes)
-                    Toast.makeText(
+                    ZenithToastManager.show(
                         applicationContext,
                         "✓ Download Complete: $movieTitle ($qualityLabel)",
-                        Toast.LENGTH_LONG
-                    ).show()
+                        isLong = true
+                    )
                 } else if (!task.isCancelled && !DownloadTracker.isCancelled(downloadId)) {
                     val errMsg = result.error?.localizedMessage ?: "Network error"
                     DownloadTracker.markFailed(downloadId, errMsg)
                     showFailureNotification(task, errMsg)
                 } else {
                     notificationManager?.cancel(notifId)
-                    Toast.makeText(applicationContext, "Download cancelled: $movieTitle", Toast.LENGTH_SHORT).show()
+                    ZenithToastManager.show(applicationContext, "Download cancelled: $movieTitle")
                 }
 
                 checkStopSelf()

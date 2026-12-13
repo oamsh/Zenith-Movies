@@ -31,9 +31,12 @@ import androidx.compose.ui.platform.LocalContext
 import com.oam.zenithmovies.core.haptics.ZenithHaptics
 import com.oam.zenithmovies.data.api.CastMemberDto
 import com.oam.zenithmovies.data.api.HomeMediaItem
+import com.oam.zenithmovies.data.provider.vega.VegaPost
 import com.oam.zenithmovies.ui.screens.category.CategoryDetailScreen
+import com.oam.zenithmovies.ui.screens.category.VegaCategoryDetailScreen
 import com.oam.zenithmovies.ui.screens.details.CastScreen
 import com.oam.zenithmovies.ui.screens.details.MovieDetailsScreen
+import com.oam.zenithmovies.ui.screens.details.ProviderDetailsScreen
 import com.oam.zenithmovies.ui.screens.details.TvShowDetailsScreen
 import com.oam.zenithmovies.ui.screens.downloads.DownloadsScreen
 import com.oam.zenithmovies.ui.screens.home.HomeScreen
@@ -62,6 +65,18 @@ enum class BottomNavTab(
 
 private sealed interface DetailRoute {
     data class CategoryCollection(val title: String, val items: List<HomeMediaItem>) : DetailRoute
+    data class VegaCategoryCollection(
+        val providerId: String,
+        val title: String,
+        val filter: String,
+        val initialPosts: List<VegaPost>
+    ) : DetailRoute
+    data class ProviderDetails(
+        val providerId: String,
+        val link: String,
+        val title: String,
+        val posterUrl: String
+    ) : DetailRoute
     data class MovieDetails(val movieId: Int) : DetailRoute
     data class TvShowDetails(val tvId: Int) : DetailRoute
     data class CastDetails(val contentTitle: String, val cast: List<CastMemberDto>) : DetailRoute
@@ -202,6 +217,42 @@ fun MainScreen() {
                                         }
                                     )
                                 }
+                                is DetailRoute.VegaCategoryCollection -> {
+                                    VegaCategoryDetailScreen(
+                                        providerId = route.providerId,
+                                        title = route.title,
+                                        filter = route.filter,
+                                        initialPosts = route.initialPosts,
+                                        onBackClick = {
+                                            if (detailStack.isNotEmpty()) {
+                                                detailStack.removeAt(detailStack.lastIndex)
+                                            }
+                                        },
+                                        onPostClick = { post ->
+                                            detailStack.add(
+                                                DetailRoute.ProviderDetails(
+                                                    providerId = post.providerId,
+                                                    link = post.link,
+                                                    title = post.title,
+                                                    posterUrl = post.imageUrl
+                                                )
+                                            )
+                                        }
+                                    )
+                                }
+                                is DetailRoute.ProviderDetails -> {
+                                    ProviderDetailsScreen(
+                                        providerId = route.providerId,
+                                        postLink = route.link,
+                                        initialTitle = route.title,
+                                        initialPosterUrl = route.posterUrl,
+                                        onBackClick = {
+                                            if (detailStack.isNotEmpty()) {
+                                                detailStack.removeAt(detailStack.lastIndex)
+                                            }
+                                        }
+                                    )
+                                }
                                 is DetailRoute.MovieDetails -> {
                                     MovieDetailsScreen(
                                         movieId = route.movieId,
@@ -258,16 +309,51 @@ fun MainScreen() {
                                     },
                                     onTvClick = { tvId ->
                                         detailStack.add(DetailRoute.TvShowDetails(tvId))
+                                    },
+                                    onOpenVegaCategory = { providerId, title, filter, posts ->
+                                        detailStack.add(
+                                            DetailRoute.VegaCategoryCollection(providerId, title, filter, posts)
+                                        )
+                                    },
+                                    onVegaPostClick = { post ->
+                                        detailStack.add(
+                                            DetailRoute.ProviderDetails(
+                                                providerId = post.providerId,
+                                                link = post.link,
+                                                title = post.title,
+                                                posterUrl = post.imageUrl
+                                            )
+                                        )
                                     }
                                 )
                                 BottomNavTab.MOVIES -> MoviesScreen(
                                     onMovieClick = { movieId ->
                                         detailStack.add(DetailRoute.MovieDetails(movieId))
+                                    },
+                                    onVegaPostClick = { post ->
+                                        detailStack.add(
+                                            DetailRoute.ProviderDetails(
+                                                providerId = post.providerId,
+                                                link = post.link,
+                                                title = post.title,
+                                                posterUrl = post.imageUrl
+                                            )
+                                        )
                                     }
                                 )
                                 BottomNavTab.TV_SHOWS -> TvShowsScreen(
                                     onTvClick = { tvId ->
                                         detailStack.add(DetailRoute.TvShowDetails(tvId))
+                                    },
+                                    onVegaPostClick = { post ->
+                                        detailStack.add(
+                                            DetailRoute.ProviderDetails(
+                                                providerId = post.providerId,
+                                                link = post.link,
+                                                title = post.title,
+                                                posterUrl = post.imageUrl
+                                            )
+                                        )
                                     }
                                 )
                                 BottomNavTab.DOWNLOADS -> DownloadsScreen(
@@ -281,7 +367,8 @@ fun MainScreen() {
         }
 
         val showBottomNavBar = currentDetailRoute !is DetailRoute.MovieDetails &&
-            currentDetailRoute !is DetailRoute.TvShowDetails
+            currentDetailRoute !is DetailRoute.TvShowDetails &&
+            currentDetailRoute !is DetailRoute.ProviderDetails
 
         AnimatedVisibility(
             visible = showBottomNavBar,

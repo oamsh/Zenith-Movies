@@ -53,7 +53,7 @@ import androidx.compose.runtime.LaunchedEffect
 import com.oam.zenithmovies.core.haptics.ZenithHaptics
 import androidx.compose.material3.CircularProgressIndicator
 import android.util.Log
-import android.widget.Toast
+import com.oam.zenithmovies.ui.common.ZenithToastManager
 import androidx.compose.material.icons.filled.Schedule
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -238,6 +238,7 @@ fun MovieDetailsScreen(
                                     imdbId = details.imdbId,
                                     releaseYear = details.releaseDate?.take(4),
                                     preferredAudio = if (prefersHindi) "Hindi" else "English",
+                                    allowWafPrompt = false,
                                     onFirstStream = { first ->
                                         synchronized(lock) {
                                             if (first.url.startsWith("http", ignoreCase = true) && collected.none { it.url == first.url }) {
@@ -698,7 +699,7 @@ fun MovieDetailsScreen(
                 backdrop = detailsBackdrop,
                 onClick = {
                     ZenithHaptics.tick(context)
-                    Toast.makeText(context, noticeText, Toast.LENGTH_SHORT).show()
+                    ZenithToastManager.show(context, noticeText)
                 },
                 isPrimaryGlass = false,
                 shape = RoundedCornerShape(24.dp),

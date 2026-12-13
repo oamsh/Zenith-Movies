@@ -82,34 +82,12 @@ fun DualSubtitleDialog(
     val downloadingLangs by SubtitleTranslationManager.downloadingLanguages.collectAsState()
 
     val isAutoTranslateActive = state.mode == SubtitleMode.AUTO_TRANSLATE
-
-    val configuration = LocalConfiguration.current
-    val isLandscape = configuration.orientation == Configuration.ORIENTATION_LANDSCAPE
-    val screenWidth = configuration.screenWidthDp.dp
-    val screenHeight = configuration.screenHeightDp.dp
-
-    val dialogWidth = if (isLandscape) {
-        if (screenWidth >= 840.dp) 680.dp
-        else if (screenWidth >= 640.dp) (screenWidth * 0.88f).coerceAtMost(680.dp)
-        else screenWidth * 0.94f
-    } else {
-        (screenWidth * 0.92f).coerceAtMost(440.dp)
-    }
-
-    val dialogHeight = if (isLandscape) {
-        (screenHeight * 0.94f).coerceAtMost(460.dp)
-    } else {
-        (screenHeight * 0.85f).coerceAtMost(650.dp)
-    }
+    val isLandscape = LocalConfiguration.current.orientation == Configuration.ORIENTATION_LANDSCAPE
 
     LiquidGlassModalOverlay(
         backdrop = backdrop,
         onDismiss = onDismiss,
-        shape = RoundedCornerShape(20.dp),
-        cardModifier = Modifier
-            .width(dialogWidth)
-            .height(dialogHeight)
-            .padding(horizontal = 6.dp, vertical = 4.dp)
+        cardModifier = playerOptionDialogCardModifier()
     ) { innerBackdrop ->
         Column(
             modifier = Modifier.fillMaxSize()

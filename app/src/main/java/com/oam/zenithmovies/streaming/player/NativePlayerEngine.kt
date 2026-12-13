@@ -23,9 +23,13 @@ import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.SeekParameters
+import androidx.media3.exoplayer.analytics.AnalyticsListener
 import androidx.media3.exoplayer.dash.DashMediaSource
 import androidx.media3.exoplayer.hls.HlsMediaSource
+import androidx.media3.exoplayer.mediacodec.MediaCodecRenderer
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
+import androidx.media3.exoplayer.source.LoadEventInfo
+import androidx.media3.exoplayer.source.MediaLoadData
 import androidx.media3.exoplayer.source.MediaSource
 import androidx.media3.exoplayer.source.MergingMediaSource
 import androidx.media3.exoplayer.source.ProgressiveMediaSource
@@ -36,6 +40,8 @@ import com.oam.zenithmovies.core.network.RemoteSourceFailures
 import com.oam.zenithmovies.core.network.UserAgent
 import com.oam.zenithmovies.data.repository.PlaybackServerPreferenceManager
 import com.oam.zenithmovies.data.repository.SubtitleRepository
+import com.oam.zenithmovies.streaming.diagnostics.MediaTelemetryContext
+import com.oam.zenithmovies.streaming.diagnostics.StreamingDiagnostics
 import com.oam.zenithmovies.streaming.download.HlsSegmentSanitizer
 import com.oam.zenithmovies.streaming.model.StreamItem
 import com.oam.zenithmovies.streaming.model.StreamMediaType
@@ -67,6 +73,17 @@ class NativePlayerEngine(
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
     private var exoPlayer: ExoPlayer? = null
+    private val _activePlayerState = MutableStateFlow<ExoPlayer?>(null)
+    val activePlayerState: StateFlow<ExoPlayer?> = _activePlayerState.asStateFlow()
+    var onActivePlayerChanged: ((newPlayer: ExoPlayer?, oldPlayer: ExoPlayer?) -> Unit)? = null
+
+    data class PlaybackErrorInfo(
+        val title: String,
+        val summary: String,
+        val codeLabel: String? = null,
+        val isNetworkError: Boolean = false,
+        val copyReportText: String = ""
+    )
 
     data class PlayerUiState(
         val isPlaying: Boolean = false,
@@ -75,6 +92,8 @@ class NativePlayerEngine(
         val durationMs: Long = 0L,
         val bufferedPercentage: Int = 0,
         val errorMessage: String? = null,
+        val errorInfo: PlaybackErrorInfo? = null,
+        val pendingSwitchLabel: String? = null,
         val videoQualities: List<VideoQualityInfo> = emptyList(),
         val audioTracks: List<AudioTrackInfo> = emptyList(),
         val subtitleTracks: List<SubtitleTrackInfo> = emptyList(),
@@ -138,6 +157,10 @@ class NativePlayerEngine(
     private var hasAttemptedFailover = false
     @Volatile
     private var hasPlaybackStartedForCurrentStream = false
+    @Volatile
+    private var currentStreamErrored = false
+    @Volatile
+    private var isExternalRefreshActive = false
     val hasStartedPlayback: Boolean
         get() = hasPlaybackStartedForCurrentStream
     private var midPlaybackRecoveryAttempts = 0
@@ -145,6 +168,17 @@ class NativePlayerEngine(
     private var selectedVideoQualityIndex = -1
     private var selectedAudioIndex = -1
     private var selectedSubtitleIndex = -1
+
+    @Volatile
+    private var activeDiagnosticSessionId: String? = null
+    @Volatile
+    private var bufferingStartedElapsedMs: Long = -1L
+    @Volatile
+    private var pendingQualitySwitchLabel: String? = null
+    @Volatile
+    private var pendingQualitySwitchStartedMs: Long = 0L
+    @Volatile
+    private var lastBandwidthSampleElapsedMs: Long = 0L
 
     private var availableExternalSubtitles: List<SubtitleItem> = emptyList()
     private var activeExternalSubtitle: SubtitleItem? = null
@@ -164,7 +198,7 @@ class NativePlayerEngine(
 
     private val playerListener = object : Player.Listener {
         override fun onPlaybackStateChanged(playbackState: Int) {
-            val isBuffering = playbackState == Player.STATE_BUFFERING
+            val isBuffering = playbackState == Player.STATE_BUFFERING || isExternalRefreshActive
             val duration = exoPlayer?.duration?.coerceAtLeast(0L) ?: 0L
             _uiState.value = _uiState.value.copy(
                 isBuffering = isBuffering,
@@ -172,17 +206,50 @@ class NativePlayerEngine(
             )
 
             if (playbackState == Player.STATE_ENDED) {
+                recordBufferingEndIfActive()
                 startupWatchdogJob?.cancel()
                 startupWatchdogJob = null
                 midPlaybackStallJob?.cancel()
                 midPlaybackStallJob = null
                 Log.i(TAG, "Playback ended (STATE_ENDED)")
+                StreamingDiagnostics.recordPlayerEvent(
+                    sessionId = activeDiagnosticSessionId,
+                    provider = currentStream?.let { "${it.providerId}/${it.serverName}" } ?: "unknown",
+                    streamUrl = currentStream?.url,
+                    eventType = "PLAYBACK_ENDED",
+                    bufferLevelSec = currentBufferLevelSec(),
+                    positionSec = currentPlaybackPositionMs() / 1000.0
+                )
+                StreamingDiagnostics.endActiveSession()
                 onPlaybackEnded?.invoke()
             } else if (playbackState == Player.STATE_IDLE) {
+                recordBufferingEndIfActive()
                 midPlaybackStallJob?.cancel()
                 midPlaybackStallJob = null
             } else if (playbackState == Player.STATE_READY) {
+                recordBufferingEndIfActive()
+                val switchLabel = pendingQualitySwitchLabel
+                if (switchLabel != null) {
+                    val switchElapsed = (SystemClock.elapsedRealtime() - pendingQualitySwitchStartedMs).coerceAtLeast(0L)
+                    pendingQualitySwitchLabel = null
+                    val fmt = exoPlayer?.videoFormat
+                    StreamingDiagnostics.recordPlayerEvent(
+                        sessionId = activeDiagnosticSessionId,
+                        provider = currentStream?.let { "${it.providerId}/${it.serverName}" } ?: "unknown",
+                        streamUrl = currentStream?.url,
+                        eventType = "QUALITY_SWITCH_SUCCESS",
+                        resolution = fmt?.let { if (it.width > 0 && it.height > 0) "${it.width}x${it.height}" else null },
+                        bitrateBps = fmt?.bitrate?.takeIf { it > 0 }?.toLong(),
+                        codecs = fmt?.codecs,
+                        qualityLabel = switchLabel,
+                        bufferLevelSec = currentBufferLevelSec(),
+                        positionSec = currentPlaybackPositionMs() / 1000.0,
+                        detail = "Ready in ${switchElapsed}ms"
+                    )
+                }
                 hasPlaybackStartedForCurrentStream = true
+                currentStreamErrored = false
+                isExternalRefreshActive = false
                 startupWatchdogJob?.cancel()
                 startupWatchdogJob = null
                 midPlaybackStallJob?.cancel()
@@ -193,8 +260,22 @@ class NativePlayerEngine(
                     midPlaybackRecoveryAttempts = 0
                 }
                 currentStream?.let { onPlaybackStarted?.invoke(it) }
-            } else if (isBuffering && hasPlaybackStartedForCurrentStream && exoPlayer?.playWhenReady == true && midPlaybackStallJob == null) {
-                startMidPlaybackStallWatchdog()
+            } else if (isBuffering) {
+                if (bufferingStartedElapsedMs < 0L) {
+                    bufferingStartedElapsedMs = SystemClock.elapsedRealtime()
+                    StreamingDiagnostics.recordPlayerEvent(
+                        sessionId = activeDiagnosticSessionId,
+                        provider = currentStream?.let { "${it.providerId}/${it.serverName}" } ?: "unknown",
+                        streamUrl = currentStream?.url,
+                        eventType = "BUFFERING_START",
+                        bufferLevelSec = currentBufferLevelSec(),
+                        positionSec = currentPlaybackPositionMs() / 1000.0,
+                        qualityLabel = currentStream?.qualityBadge
+                    )
+                }
+                if (hasPlaybackStartedForCurrentStream && exoPlayer?.playWhenReady == true && midPlaybackStallJob == null) {
+                    startMidPlaybackStallWatchdog()
+                }
             }
         }
 
@@ -202,6 +283,8 @@ class NativePlayerEngine(
             _uiState.value = _uiState.value.copy(isPlaying = isPlaying)
             if (isPlaying) {
                 hasPlaybackStartedForCurrentStream = true
+                currentStreamErrored = false
+                isExternalRefreshActive = false
                 startupWatchdogJob?.cancel()
                 startupWatchdogJob = null
                 midPlaybackStallJob?.cancel()
@@ -213,6 +296,7 @@ class NativePlayerEngine(
         override fun onPlayerError(error: PlaybackException) {
             startupWatchdogJob?.cancel()
             startupWatchdogJob = null
+            currentStreamErrored = true
             Log.e(TAG, "ExoPlayer error: ${error.errorCodeName} - ${error.message}", error)
 
             val stream = currentStream
@@ -225,6 +309,16 @@ class NativePlayerEngine(
             val httpStatus = StreamErrorRecoveryPolicy.extractHttpStatusCode(error)
             val isAccessDenied = StreamErrorRecoveryPolicy.isAccessDenied(httpStatus, deniedError?.status)
             val isContainerParsing = StreamErrorRecoveryPolicy.isContainerParsingError(error)
+            StreamingDiagnostics.recordPlayerEvent(
+                sessionId = activeDiagnosticSessionId,
+                provider = stream?.let { "${it.providerId}/${it.serverName}" } ?: "unknown",
+                streamUrl = stream?.url,
+                eventType = "PLAYER_ERROR",
+                bufferLevelSec = currentBufferLevelSec(),
+                positionSec = currentPlaybackPositionMs() / 1000.0,
+                httpStatusCode = httpStatus ?: deniedError?.status,
+                detail = "${error.errorCodeName}: ${error.message ?: error.cause?.message ?: "unknown"}"
+            )
             val isRecoverableIo = !isContainerParsing &&
                 (error.errorCode in 2000..2999 || error.cause is java.io.IOException || deniedError != null)
 
@@ -246,7 +340,7 @@ class NativePlayerEngine(
                     TAG,
                     "Mid-playback glitch on [${stream.serverName}] at ${resumePos}ms. Retrying same stream silently (#$midPlaybackRecoveryAttempts in ${retryDelayMs}ms)"
                 )
-                _uiState.value = _uiState.value.copy(errorMessage = null, isBuffering = true)
+                _uiState.value = _uiState.value.copy(errorMessage = null, errorInfo = null, isBuffering = true)
                 recoveryJob?.cancel()
                 recoveryJob = scope.launch {
                     delay(retryDelayMs)
@@ -268,12 +362,14 @@ class NativePlayerEngine(
                     isRecoverableIoError = isRecoverableIo,
                     isContainerParsingError = isContainerParsing,
                     providerId = stream.providerId,
-                    isAccessDenied = isAccessDenied
+                    isAccessDenied = isAccessDenied,
+                    serverName = stream.serverName,
+                    streamUrl = stream.url
                 ) &&
                 onRefreshExpiredStream?.invoke(stream) == true
             ) {
                 Log.i(TAG, "URL refresh triggered for server link [${stream.serverName}] (started=$hasPlaybackStartedForCurrentStream, accessDenied=$isAccessDenied)")
-                _uiState.value = _uiState.value.copy(errorMessage = null, isBuffering = true)
+                _uiState.value = _uiState.value.copy(errorMessage = null, errorInfo = null, isBuffering = true)
                 return
             }
 
@@ -304,7 +400,13 @@ class NativePlayerEngine(
                 return
             }
 
+            val isStaticCfWorker = StreamErrorRecoveryPolicy.isStaticWorkerQuotaStream(
+                stream?.serverName,
+                stream?.url
+            )
             val friendlyMsg = when {
+                isStaticCfWorker && (httpStatus == 403 || deniedError?.status == 403) ->
+                    "CF Worker server hit its download quota (HTTP 403). Please select another server."
                 deniedError != null ->
                     deniedError.message ?: "Access denied or rate limited by server."
                 httpStatus == 401 || httpStatus == 403 ->
@@ -321,8 +423,16 @@ class NativePlayerEngine(
                     "Media playlist or stream manifest format is malformed on this server."
                 else -> error.localizedMessage ?: "Playback error (${error.errorCodeName})"
             }
+            val classified = PlaybackErrorClassifier.classify(
+                error = error,
+                fallbackMessage = friendlyMsg,
+                stream = stream,
+                httpStatus = httpStatus ?: deniedError?.status,
+                isExhausted = false
+            )
             _uiState.value = _uiState.value.copy(
                 errorMessage = friendlyMsg,
+                errorInfo = classified,
                 isBuffering = false,
                 isPlaying = false
             )
@@ -346,40 +456,176 @@ class NativePlayerEngine(
 
     private val delays = DelayRenderersFactory.Delays()
 
+    private val diagnosticAnalyticsListener = object : AnalyticsListener {
+        override fun onVideoInputFormatChanged(
+            eventTime: AnalyticsListener.EventTime,
+            format: androidx.media3.common.Format,
+            decoderReuseEvaluation: androidx.media3.exoplayer.DecoderReuseEvaluation?
+        ) {
+            val res = if (format.width > 0 && format.height > 0) "${format.width}x${format.height}" else null
+            val bitrate = format.bitrate.takeIf { it > 0 }?.toLong()
+            val stream = currentStream
+            val pendingLabel = pendingQualitySwitchLabel
+            if (pendingLabel != null) {
+                val elapsed = (SystemClock.elapsedRealtime() - pendingQualitySwitchStartedMs).coerceAtLeast(0L)
+                pendingQualitySwitchLabel = null
+                StreamingDiagnostics.recordPlayerEvent(
+                    sessionId = activeDiagnosticSessionId,
+                    provider = stream?.let { "${it.providerId}/${it.serverName}" } ?: "unknown",
+                    streamUrl = stream?.url,
+                    eventType = "QUALITY_SWITCH_SUCCESS",
+                    resolution = res,
+                    bitrateBps = bitrate,
+                    codecs = format.codecs,
+                    qualityLabel = pendingLabel,
+                    bufferLevelSec = currentBufferLevelSec(),
+                    positionSec = currentPlaybackPositionMs() / 1000.0,
+                    detail = "Switched format in ${elapsed}ms"
+                )
+            } else {
+                StreamingDiagnostics.recordPlayerEvent(
+                    sessionId = activeDiagnosticSessionId,
+                    provider = stream?.let { "${it.providerId}/${it.serverName}" } ?: "unknown",
+                    streamUrl = stream?.url,
+                    eventType = "FORMAT_CHANGED",
+                    resolution = res,
+                    bitrateBps = bitrate,
+                    codecs = format.codecs,
+                    qualityLabel = formatStandardResolutionLabel(format.width, format.height),
+                    bufferLevelSec = currentBufferLevelSec(),
+                    positionSec = currentPlaybackPositionMs() / 1000.0
+                )
+            }
+            exoPlayer?.let { extractTracks(it.currentTracks) }
+        }
+
+        override fun onBandwidthEstimate(
+            eventTime: AnalyticsListener.EventTime,
+            totalLoadTimeMs: Int,
+            totalBytesLoaded: Long,
+            bitrateEstimate: Long
+        ) {
+            val nowElapsed = SystemClock.elapsedRealtime()
+            if (nowElapsed - lastBandwidthSampleElapsedMs < 5_000L) return
+            lastBandwidthSampleElapsedMs = nowElapsed
+            val stream = currentStream ?: return
+            val fmt = exoPlayer?.videoFormat
+            StreamingDiagnostics.recordPlayerEvent(
+                sessionId = activeDiagnosticSessionId,
+                provider = "${stream.providerId}/${stream.serverName}",
+                streamUrl = stream.url,
+                eventType = "BANDWIDTH_SAMPLE",
+                resolution = fmt?.let { if (it.width > 0 && it.height > 0) "${it.width}x${it.height}" else null },
+                bitrateBps = fmt?.bitrate?.takeIf { it > 0 }?.toLong(),
+                bufferLevelSec = currentBufferLevelSec(),
+                positionSec = currentPlaybackPositionMs() / 1000.0,
+                bandwidthEstimateMbps = bitrateEstimate / 1_000_000.0
+            )
+        }
+
+        override fun onLoadError(
+            eventTime: AnalyticsListener.EventTime,
+            loadEventInfo: LoadEventInfo,
+            mediaLoadData: MediaLoadData,
+            error: java.io.IOException,
+            wasCanceled: Boolean
+        ) {
+            if (wasCanceled) return
+            val httpStatus = (error as? HttpDataSource.InvalidResponseCodeException)?.responseCode
+            val stream = currentStream
+            StreamingDiagnostics.recordPlayerEvent(
+                sessionId = activeDiagnosticSessionId,
+                provider = stream?.let { "${it.providerId}/${it.serverName}" } ?: "unknown",
+                streamUrl = stream?.url,
+                eventType = "LOAD_ERROR",
+                bufferLevelSec = currentBufferLevelSec(),
+                positionSec = currentPlaybackPositionMs() / 1000.0,
+                httpStatusCode = httpStatus,
+                detail = "${error.javaClass.simpleName}: ${error.message ?: "load failed"}"
+            )
+        }
+    }
+
     init {
         initializePlayer()
         startProgressTracking()
     }
 
-    private fun initializePlayer() {
+    private var stagingPlayer: ExoPlayer? = null
+    private var stagingListener: Player.Listener? = null
+    private var stagingTimeoutJob: kotlinx.coroutines.Job? = null
+    private var stagingReadyCheckJob: kotlinx.coroutines.Job? = null
+    private var pendingStagingStream: StreamItem? = null
+
+    private fun buildExoPlayerInstance(
+        muted: Boolean = false,
+        minBufferMs: Int = 20_000,
+        maxBufferMs: Int = 60_000,
+        bufferForPlaybackMs: Int = 1_500,
+        bufferForPlaybackAfterRebufferMs: Int = 3_000
+    ): ExoPlayer {
         val renderersFactory = DelayRenderersFactory(context, delays)
             .setExtensionRendererMode(DefaultRenderersFactory.EXTENSION_RENDERER_MODE_PREFER)
             .setEnableDecoderFallback(true)
 
-        // Balanced adaptive buffer cushions prevent mid-playback micro-stalls on progressive 720p/1080p/4K streams
         val loadControl = DefaultLoadControl.Builder()
             .setBufferDurationsMs(
-                20_000, // Min buffer 20s
-                60_000, // Max buffer 60s
-                1_500,  // Playback start buffer 1.5s
-                3_000   // Rebuffer 3.0s
+                minBufferMs,
+                maxBufferMs,
+                bufferForPlaybackMs,
+                bufferForPlaybackAfterRebufferMs
             )
             .setBackBuffer(15_000, true)
             .setPrioritizeTimeOverSizeThresholds(true)
             .build()
 
-        exoPlayer = ExoPlayer.Builder(context)
+        return ExoPlayer.Builder(context)
             .setRenderersFactory(renderersFactory)
             .setLoadControl(loadControl)
             .build().apply {
-                playWhenReady = true
+                if (muted) volume = 0f
                 setSeekParameters(SeekParameters.CLOSEST_SYNC)
-                // Keep subtitles off by default until chosen by viewer
                 trackSelectionParameters = trackSelectionParameters.buildUpon()
                     .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, true)
                     .build()
-                addListener(playerListener)
             }
+    }
+
+    private fun initializePlayer() {
+        ParallelDataSource.setEnabled(
+            PlaybackServerPreferenceManager.getInstance(context).isParallelStreamingEnabled()
+        )
+        val created = buildExoPlayerInstance(muted = false).apply {
+            playWhenReady = true
+            addListener(playerListener)
+            addAnalyticsListener(diagnosticAnalyticsListener)
+        }
+        exoPlayer = created
+        _activePlayerState.value = created
+    }
+
+    private fun currentBufferLevelSec(): Double {
+        val player = exoPlayer ?: return 0.0
+        val buffered = player.bufferedPosition.coerceAtLeast(0L)
+        val pos = player.currentPosition.coerceAtLeast(0L)
+        return ((buffered - pos).coerceAtLeast(0L)) / 1000.0
+    }
+
+    private fun recordBufferingEndIfActive() {
+        val started = bufferingStartedElapsedMs
+        if (started < 0L) return
+        bufferingStartedElapsedMs = -1L
+        val durationMs = (SystemClock.elapsedRealtime() - started).coerceAtLeast(0L)
+        val stream = currentStream
+        StreamingDiagnostics.recordPlayerEvent(
+            sessionId = activeDiagnosticSessionId,
+            provider = stream?.let { "${it.providerId}/${it.serverName}" } ?: "unknown",
+            streamUrl = stream?.url,
+            eventType = "BUFFERING_END",
+            bufferLevelSec = currentBufferLevelSec(),
+            positionSec = currentPlaybackPositionMs() / 1000.0,
+            bufferingDurationMs = durationMs
+        )
     }
 
     val player: ExoPlayer?
@@ -394,14 +640,63 @@ class NativePlayerEngine(
 
     var initialResumePositionMs: Long = 0L
 
+    fun showPlaybackError(message: String) {
+        startupWatchdogJob?.cancel()
+        startupWatchdogJob = null
+        midPlaybackStallJob?.cancel()
+        midPlaybackStallJob = null
+        recoveryJob?.cancel()
+        recoveryJob = null
+        isExternalRefreshActive = false
+        currentStreamErrored = true
+        _uiState.value = _uiState.value.copy(
+            errorMessage = message,
+            errorInfo = PlaybackErrorClassifier.classify(
+                error = null,
+                fallbackMessage = message,
+                stream = currentStream,
+                httpStatus = null,
+                isExhausted = true
+            ),
+            isBuffering = false,
+            isPlaying = false
+        )
+    }
+
+    fun setExternalRefreshInProgress(inProgress: Boolean) {
+        isExternalRefreshActive = inProgress
+        if (inProgress) {
+            startupWatchdogJob?.cancel()
+            startupWatchdogJob = null
+            recoveryJob?.cancel()
+            recoveryJob = null
+            _uiState.value = _uiState.value.copy(errorMessage = null, errorInfo = null, isBuffering = true)
+        } else {
+            val state = exoPlayer?.playbackState
+            _uiState.value = _uiState.value.copy(isBuffering = state == Player.STATE_BUFFERING)
+        }
+    }
+
     /**
      * Prepares and starts instant playback of a [StreamItem].
      * Starts video immediately without blocking on external subtitle network calls.
      */
-    fun playStream(stream: StreamItem, preservePosition: Boolean = false, initialPositionMs: Long = 0L) {
-        if (currentStream?.url == stream.url && exoPlayer?.playbackState == Player.STATE_READY) {
+    fun playStream(
+        stream: StreamItem,
+        preservePosition: Boolean = false,
+        initialPositionMs: Long = 0L,
+        forceReload: Boolean = false
+    ) {
+        if (!forceReload &&
+            !currentStreamErrored &&
+            currentStream?.url == stream.url &&
+            exoPlayer != null &&
+            exoPlayer?.playbackState != Player.STATE_IDLE &&
+            exoPlayer?.playbackState != Player.STATE_ENDED
+        ) {
             return
         }
+        cancelPendingSeamlessSwitch()
         val targetPosition = when {
             preservePosition -> currentPlaybackPositionMs()
             initialPositionMs > 0L -> initialPositionMs
@@ -416,6 +711,8 @@ class NativePlayerEngine(
         recoveryJob = null
         hasAttemptedFailover = false
         hasPlaybackStartedForCurrentStream = false
+        currentStreamErrored = false
+        isExternalRefreshActive = false
         midPlaybackRecoveryAttempts = 0
         lastMidPlaybackRecoveryAtMs = 0L
         currentStream = stream
@@ -424,22 +721,42 @@ class NativePlayerEngine(
         pendingSeekDeadlineElapsedMs = 0L
         selectedVideoQualityIndex = -1
         selectedAudioIndex = -1
+        bufferingStartedElapsedMs = -1L
+        lastBandwidthSampleElapsedMs = 0L
 
-        // Pre-configure preferred audio language on ExoPlayer
-        val globalPreferred = PlaybackServerPreferenceManager.getInstance(context).getPreferredAudioLanguage()
+        val prefMgr = PlaybackServerPreferenceManager.getInstance(context)
+        val parallelEnabled = prefMgr.isParallelStreamingEnabled()
+        ParallelDataSource.setEnabled(parallelEnabled)
+
+        activeDiagnosticSessionId = StreamingDiagnostics.startSession(
+            providerId = stream.providerId,
+            providerName = stream.providerName,
+            serverName = stream.serverName,
+            streamUrl = stream.url,
+            mediaType = stream.mediaType.name,
+            titleLabel = "${stream.title} (${stream.qualityBadge})",
+            parallelStreamingEnabled = parallelEnabled
+        )
+
+        // Clear any previous manual video/audio track overrides and configure preferred audio language
+        val globalPreferred = prefMgr.getPreferredAudioLanguage()
         val wantsHindi = stream.audioInfo.contains("Hindi", true) || stream.audioLanguages.contains("hi")
         val targetAudioLang = when {
             globalPreferred != "auto" -> globalPreferred
             wantsHindi -> "hi"
             else -> null
         }
-        if (targetAudioLang != null) {
-            exoPlayer?.let { p ->
-                p.trackSelectionParameters = p.trackSelectionParameters
-                    .buildUpon()
-                    .setPreferredAudioLanguage(targetAudioLang)
-                    .build()
+        exoPlayer?.let { p ->
+            val builder = p.trackSelectionParameters
+                .buildUpon()
+                .clearOverridesOfType(C.TRACK_TYPE_VIDEO)
+                .clearOverridesOfType(C.TRACK_TYPE_AUDIO)
+                .setTrackTypeDisabled(C.TRACK_TYPE_VIDEO, false)
+                .setMaxVideoBitrate(Int.MAX_VALUE)
+            if (targetAudioLang != null) {
+                builder.setPreferredAudioLanguage(targetAudioLang)
             }
+            p.trackSelectionParameters = builder.build()
         }
 
         if (stream.subtitles.isNotEmpty()) {
@@ -486,8 +803,10 @@ class NativePlayerEngine(
         startupWatchdogJob = null
         midPlaybackStallJob?.cancel()
         midPlaybackStallJob = null
+        currentStreamErrored = false
+        isExternalRefreshActive = false
 
-        _uiState.value = _uiState.value.copy(errorMessage = null, isBuffering = true)
+        _uiState.value = _uiState.value.copy(errorMessage = null, errorInfo = null, isBuffering = true)
         Log.i(TAG, "Preparing stream for instant playback [${stream.serverName}]: ${stream.url}")
         val mediaSource = buildMediaSource(stream)
 
@@ -574,6 +893,24 @@ class NativePlayerEngine(
                         TAG,
                         "Mid-playback stall watchdog: [${stream.serverName}] stalled for ${stalledElapsedMs / 1000}s at ${resumePos}ms"
                     )
+                    // If user locked a fixed quality (e.g. 1080p) on an adaptive stream and it stalled,
+                    // release the manual lock back to Auto (ABR) before abandoning the server.
+                    val adaptiveVariants = _uiState.value.videoQualities.count { it.index >= 0 }
+                    if (selectedVideoQualityIndex >= 0 && adaptiveVariants > 1) {
+                        Log.w(TAG, "Releasing stalled fixed-quality lock back to Auto (ABR)")
+                        StreamingDiagnostics.recordPlayerEvent(
+                            sessionId = activeDiagnosticSessionId,
+                            provider = "${stream.providerId}/${stream.serverName}",
+                            streamUrl = stream.url,
+                            eventType = "QUALITY_SWITCH_FALLBACK_AUTO",
+                            bufferLevelSec = currentBufferLevelSec(),
+                            positionSec = resumePos / 1000.0,
+                            detail = "Stalled ${stalledElapsedMs}ms at manual index=$selectedVideoQualityIndex; reverting to Auto ABR"
+                        )
+                        selectVideoQuality(-1)
+                        stalledElapsedMs = 0L
+                        continue
+                    }
                     if (onStreamPlaybackFailed?.invoke(stream) == true) {
                         return@launch
                     }
@@ -614,11 +951,21 @@ class NativePlayerEngine(
     fun recoverIfNeeded(autoPlay: Boolean = false) {
         val player = exoPlayer ?: return
         val stream = currentStream ?: return
-        if (player.playbackState == Player.STATE_IDLE || _uiState.value.errorMessage != null) {
-            Log.i(TAG, "Recovering player after pause/lock at ${lastKnownPositionMs}ms (autoPlay=$autoPlay)")
+        if (player.playbackState == Player.STATE_IDLE ||
+            _uiState.value.errorMessage != null ||
+            (currentStreamErrored && !player.isPlaying)
+        ) {
+            if (currentStreamErrored && onStreamPlaybackFailed?.invoke(stream) == true) {
+                Log.i(TAG, "Recovering errored stream [${stream.serverName}] by failing over to alternate server")
+                return
+            }
+            Log.i(TAG, "Recovering player after pause/lock/error at ${lastKnownPositionMs}ms (autoPlay=$autoPlay)")
             recoveryJob?.cancel()
             recoveryJob = null
             hasAttemptedFailover = false
+            hasPlaybackStartedForCurrentStream = false
+            currentStreamErrored = false
+            isExternalRefreshActive = false
             playStreamInternal(
                 stream = stream,
                 preservePositionMs = lastKnownPositionMs,
@@ -652,6 +999,12 @@ class NativePlayerEngine(
                 if (RemoteSourceFailures.isDeniedError(loadErrorInfo.exception) != null) {
                     return C.TIME_UNSET
                 }
+                if (!hasPlaybackStartedForCurrentStream &&
+                    RemoteSourceFailures.isConnectFailure(loadErrorInfo.exception)
+                ) {
+                    RemoteSourceFailures.recordHostUnreachable(stream.url)
+                    return C.TIME_UNSET
+                }
                 val httpStatus = (loadErrorInfo.exception as? androidx.media3.datasource.HttpDataSource.InvalidResponseCodeException)
                     ?.responseCode
                 val delayMs = StreamErrorRecoveryPolicy.getRetryDelayMs(
@@ -679,6 +1032,10 @@ class NativePlayerEngine(
         } else {
             dataSourceFactory
         }
+
+        val progressiveDataSourceFactory = ChainedMatroskaDataSource.Factory(
+            ParallelDataSource.Factory(dataSourceFactory)
+        )
 
         // Attach active local subtitle if selected
         val activeSub = activeExternalSubtitle
@@ -721,7 +1078,10 @@ class NativePlayerEngine(
                 .setSubtitleConfigurations(listOf(subtitleConfig))
                 .build()
 
-            return DefaultMediaSourceFactory(dataSourceFactory, extractorsFactory)
+            return DefaultMediaSourceFactory(
+                if (stream.mediaType == StreamMediaType.PROGRESSIVE) progressiveDataSourceFactory else dataSourceFactory,
+                extractorsFactory
+            )
                 .setLoadErrorHandlingPolicy(errorPolicy)
                 .createMediaSource(mediaItem)
         }
@@ -741,7 +1101,7 @@ class NativePlayerEngine(
             StreamMediaType.DASH -> DashMediaSource.Factory(dataSourceFactory)
                 .setLoadErrorHandlingPolicy(errorPolicy)
                 .createMediaSource(mediaItem)
-            else -> ProgressiveMediaSource.Factory(dataSourceFactory, extractorsFactory)
+            else -> ProgressiveMediaSource.Factory(progressiveDataSourceFactory, extractorsFactory)
                 .setLoadErrorHandlingPolicy(errorPolicy)
                 .createMediaSource(mediaItem)
         }
@@ -820,7 +1180,12 @@ class NativePlayerEngine(
             mergedHeaders["Cookie"] = activeCookie
         }
 
-        val okHttpClient = NetworkClient.createMediaOkHttpClient(mergedHeaders)
+        val pinnedSessionId = activeDiagnosticSessionId
+        val telemetryContext = MediaTelemetryContext(
+            sessionIdProvider = { pinnedSessionId ?: activeDiagnosticSessionId },
+            providerLabel = "${stream.providerId}/${stream.serverName}"
+        )
+        val okHttpClient = NetworkClient.createMediaOkHttpClient(mergedHeaders, telemetryContext)
         val okHttpFactory = OkHttpDataSource.Factory(okHttpClient)
             .setUserAgent(mergedHeaders["User-Agent"] ?: UserAgent.MODERN_MOBILE_CHROME)
             .setDefaultRequestProperties(mergedHeaders)
@@ -837,6 +1202,7 @@ class NativePlayerEngine(
         val subtitleList = mutableListOf<SubtitleTrackInfo>()
 
         // 1. Video Tracks / Renditions
+        val activeFormat = exoPlayer?.videoFormat
         val rawVideoTracks = mutableListOf<VideoQualityInfo>()
         tracks.groups.forEachIndexed { groupIndex, group ->
             if (group.type == C.TRACK_TYPE_VIDEO && group.length > 0) {
@@ -845,7 +1211,7 @@ class NativePlayerEngine(
                     val isSelected = if (selectedVideoQualityIndex != -1) {
                         false
                     } else {
-                        group.isTrackSelected(i)
+                        isSameVideoFormat(format, activeFormat)
                     }
                     val res = if (format.width > 0 && format.height > 0) "${format.width}x${format.height}" else ""
                     val bitrateVal = if (format.bitrate > 0) format.bitrate else format.peakBitrate
@@ -1164,12 +1530,27 @@ class NativePlayerEngine(
     fun selectVideoQuality(index: Int) {
         val playerInstance = exoPlayer ?: return
         selectedVideoQualityIndex = index
+        val stream = currentStream
 
         if (index == -1) {
-            // Auto: Clear all manual video overrides
+            // Auto: Clear all manual video overrides and restore full adaptive bitrate range
             Log.i(TAG, "Switched video quality to: Auto (Adaptive)")
+            pendingQualitySwitchLabel = "Auto (Adaptive)"
+            pendingQualitySwitchStartedMs = SystemClock.elapsedRealtime()
+            StreamingDiagnostics.recordPlayerEvent(
+                sessionId = activeDiagnosticSessionId,
+                provider = stream?.let { "${it.providerId}/${it.serverName}" } ?: "unknown",
+                streamUrl = stream?.url,
+                eventType = "QUALITY_SWITCH_START",
+                qualityLabel = "Auto (Adaptive)",
+                bufferLevelSec = currentBufferLevelSec(),
+                positionSec = currentPlaybackPositionMs() / 1000.0
+            )
             playerInstance.trackSelectionParameters = playerInstance.trackSelectionParameters
                 .buildUpon()
+                .setTrackTypeDisabled(C.TRACK_TYPE_VIDEO, false)
+                .clearVideoSizeConstraints()
+                .setMaxVideoBitrate(Int.MAX_VALUE)
                 .clearOverridesOfType(C.TRACK_TYPE_VIDEO)
                 .build()
         } else {
@@ -1179,9 +1560,25 @@ class NativePlayerEngine(
                 val group = currentTracks.groups.getOrNull(target.groupIndex)
                 if (group != null && target.trackIndexInGroup in 0 until group.length) {
                     Log.i(TAG, "Switched video quality to: ${target.label} (${target.resolution})")
+                    pendingQualitySwitchLabel = "${target.label} (${target.resolution})"
+                    pendingQualitySwitchStartedMs = SystemClock.elapsedRealtime()
+                    StreamingDiagnostics.recordPlayerEvent(
+                        sessionId = activeDiagnosticSessionId,
+                        provider = stream?.let { "${it.providerId}/${it.serverName}" } ?: "unknown",
+                        streamUrl = stream?.url,
+                        eventType = "QUALITY_SWITCH_START",
+                        resolution = target.resolution,
+                        codecs = target.codecs,
+                        qualityLabel = target.label,
+                        bufferLevelSec = currentBufferLevelSec(),
+                        positionSec = currentPlaybackPositionMs() / 1000.0
+                    )
                     val override = TrackSelectionOverride(group.mediaTrackGroup, target.trackIndexInGroup)
                     playerInstance.trackSelectionParameters = playerInstance.trackSelectionParameters
                         .buildUpon()
+                        .setTrackTypeDisabled(C.TRACK_TYPE_VIDEO, false)
+                        .clearVideoSizeConstraints()
+                        .setMaxVideoBitrate(Int.MAX_VALUE)
                         .clearOverridesOfType(C.TRACK_TYPE_VIDEO)
                         .setOverrideForType(override)
                         .build()
@@ -1189,6 +1586,387 @@ class NativePlayerEngine(
             }
         }
         extractTracks(playerInstance.currentTracks)
+    }
+
+    fun cancelPendingSeamlessSwitch() {
+        stagingTimeoutJob?.cancel()
+        stagingTimeoutJob = null
+        stagingReadyCheckJob?.cancel()
+        stagingReadyCheckJob = null
+        val oldStaging = stagingPlayer
+        stagingPlayer = null
+        val oldListener = stagingListener
+        stagingListener = null
+        pendingStagingStream = null
+        if (oldStaging != null) {
+            runCatching {
+                if (oldListener != null) oldStaging.removeListener(oldListener)
+                oldStaging.stop()
+                oldStaging.release()
+            }
+        }
+        if (_uiState.value.pendingSwitchLabel != null) {
+            _uiState.value = _uiState.value.copy(pendingSwitchLabel = null)
+        }
+    }
+
+    /**
+     * Switches to [targetStream] seamlessly without stopping active playback when the main player
+     * is healthy (`STATE_READY`): pre-buffers [targetStream] in a background muted staging
+     * [ExoPlayer], seeks cleanly to the live position, and atomically swaps the active player.
+     * Falls back automatically to single-player switching if decoders reject concurrent init or if
+     * the main player is not currently ready.
+     */
+    fun switchStreamSeamlessly(
+        targetStream: StreamItem,
+        fallbackStreams: List<StreamItem> = emptyList(),
+        onSwitchCommitted: (StreamItem) -> Unit,
+        onAllCandidatesFailed: (StreamItem, String) -> Unit = { _, _ -> }
+    ) {
+        cancelPendingSeamlessSwitch()
+        val mainPlayer = exoPlayer
+        val activeUrl = currentStream?.url
+        val candidates = (listOf(targetStream) + fallbackStreams)
+            .distinctBy { it.url }
+            .filter { it.url != activeUrl && !RemoteSourceFailures.isHostUnreachable(it.url) }
+            .take(3)
+
+        if (candidates.isEmpty()) {
+            onAllCandidatesFailed(targetStream, "No alternate reachable server")
+            return
+        }
+
+        val canHotSwap = SeamlessSwitchPolicy.canUseDualPlayerHotSwap(
+            isMainPlayerReady = mainPlayer?.playbackState == Player.STATE_READY,
+            currentUrl = activeUrl,
+            targetUrl = candidates.first().url,
+            isBuffering = _uiState.value.isBuffering,
+            isCurrentErrored = currentStreamErrored
+        )
+
+        val fromQuality = currentStream?.qualityBadge.orEmpty()
+        noteProgressiveQualitySwitch(fromQuality, candidates.first())
+
+        if (!canHotSwap) {
+            onSwitchCommitted(candidates.first())
+            return
+        }
+
+        _uiState.value = _uiState.value.copy(
+            pendingSwitchLabel = "Preparing ${candidates.first().qualityBadge}..."
+        )
+        attemptStagingCandidate(candidates, 0, targetStream, onSwitchCommitted, onAllCandidatesFailed)
+    }
+
+    private fun attemptStagingCandidate(
+        candidates: List<StreamItem>,
+        index: Int,
+        requestedTarget: StreamItem,
+        onSwitchCommitted: (StreamItem) -> Unit,
+        onAllCandidatesFailed: (StreamItem, String) -> Unit
+    ) {
+        if (index !in candidates.indices) {
+            cancelPendingSeamlessSwitch()
+            StreamingDiagnostics.recordPlayerEvent(
+                sessionId = activeDiagnosticSessionId,
+                provider = "${requestedTarget.providerId}/${requestedTarget.serverName}",
+                streamUrl = requestedTarget.url,
+                eventType = "QUALITY_SWITCH_FAILED",
+                qualityLabel = requestedTarget.qualityBadge,
+                detail = "All candidates failed during hot-swap staging; kept current stream"
+            )
+            onAllCandidatesFailed(requestedTarget, "unreachable")
+            return
+        }
+
+        val candidate = candidates[index]
+        val mainPlayer = exoPlayer ?: return
+        pendingStagingStream = candidate
+
+        val prefMgr = PlaybackServerPreferenceManager.getInstance(context)
+        val parallelEnabled = prefMgr.isParallelStreamingEnabled()
+        ParallelDataSource.setEnabled(parallelEnabled)
+
+        val globalPreferred = prefMgr.getPreferredAudioLanguage()
+        val wantsHindi = candidate.audioInfo.contains("Hindi", true) || candidate.audioLanguages.contains("hi")
+        val targetAudioLang = when {
+            globalPreferred != "auto" -> globalPreferred
+            wantsHindi -> "hi"
+            else -> null
+        }
+
+        val candidatePlayer = try {
+            buildExoPlayerInstance(
+                muted = true,
+                minBufferMs = 15_000,
+                maxBufferMs = 60_000,
+                bufferForPlaybackMs = 1_200,
+                bufferForPlaybackAfterRebufferMs = 2_500
+            )
+        } catch (e: Exception) {
+            Log.w(TAG, "Staging ExoPlayer init failed (${e.message}); falling back to single-player switch")
+            cancelPendingSeamlessSwitch()
+            onSwitchCommitted(candidate)
+            return
+        }
+
+        stagingPlayer = candidatePlayer
+        candidatePlayer.trackSelectionParameters = candidatePlayer.trackSelectionParameters
+            .buildUpon()
+            .clearOverridesOfType(C.TRACK_TYPE_VIDEO)
+            .clearOverridesOfType(C.TRACK_TYPE_AUDIO)
+            .setTrackTypeDisabled(C.TRACK_TYPE_VIDEO, false)
+            .setMaxVideoBitrate(Int.MAX_VALUE)
+            .apply {
+                if (targetAudioLang != null) setPreferredAudioLanguage(targetAudioLang)
+            }
+            .build()
+        candidatePlayer.setPlaybackSpeed(_uiState.value.playbackSpeed)
+
+        val stagingPos = SeamlessSwitchPolicy.computeInitialStagingPositionMs(
+            currentPosMs = currentPlaybackPositionMs(),
+            durationMs = mainPlayer.duration
+        )
+
+        var handledTerminal = false
+        val listener = object : Player.Listener {
+            override fun onPlaybackStateChanged(playbackState: Int) {
+                Log.d(
+                    TAG,
+                    "Staging [${candidate.serverName}] state=$playbackState pos=${candidatePlayer.currentPosition} buf=${candidatePlayer.bufferedPosition}"
+                )
+                if (handledTerminal || candidatePlayer !== stagingPlayer) return
+                if (playbackState == Player.STATE_READY) {
+                    stagingReadyCheckJob?.cancel()
+                    stagingReadyCheckJob = scope.launch {
+                        // Wait briefly until buffered frames cover the live playback position so swap has 0 rebuffer
+                        val deadline = SystemClock.elapsedRealtime() + STAGING_BUFFER_SETTLE_TIMEOUT_MS
+                        while (isActive && candidatePlayer === stagingPlayer && !handledTerminal) {
+                            val livePos = currentPlaybackPositionMs()
+                            val ready = SeamlessSwitchPolicy.isStagingBufferedReady(
+                                playbackState = candidatePlayer.playbackState,
+                                bufferedPosMs = candidatePlayer.bufferedPosition,
+                                liveMainPosMs = livePos,
+                                durationMs = candidatePlayer.duration
+                            )
+                            if (ready || SystemClock.elapsedRealtime() >= deadline) {
+                                handledTerminal = true
+                                commitSeamlessSwap(candidate, candidatePlayer, onSwitchCommitted)
+                                break
+                            }
+                            delay(80)
+                        }
+                    }
+                }
+            }
+
+            override fun onPlayerError(error: PlaybackException) {
+                if (handledTerminal || candidatePlayer !== stagingPlayer) return
+                handledTerminal = true
+                Log.w(TAG, "Staging candidate [${candidate.serverName}] failed: ${error.message}")
+                if (RemoteSourceFailures.isConnectFailure(error)) {
+                    RemoteSourceFailures.recordHostUnreachable(candidate.url)
+                }
+                val isDecoderFailure = SeamlessSwitchPolicy.shouldFallbackToSinglePlayer(error)
+                releaseFailedStagingInstance(candidatePlayer, this)
+                if (isDecoderFailure) {
+                    Log.i(TAG, "Device rejected concurrent decoder; falling back to single-player switch")
+                    cancelPendingSeamlessSwitch()
+                    onSwitchCommitted(candidate)
+                } else {
+                    attemptStagingCandidate(candidates, index + 1, requestedTarget, onSwitchCommitted, onAllCandidatesFailed)
+                }
+            }
+        }
+        stagingListener = listener
+        candidatePlayer.addListener(listener)
+
+        stagingTimeoutJob?.cancel()
+        stagingTimeoutJob = scope.launch {
+            delay(STAGING_TIMEOUT_MS)
+            if (!handledTerminal && candidatePlayer === stagingPlayer) {
+                handledTerminal = true
+                Log.w(TAG, "Staging candidate [${candidate.serverName}] timed out after ${STAGING_TIMEOUT_MS}ms")
+                releaseFailedStagingInstance(candidatePlayer, listener)
+                attemptStagingCandidate(candidates, index + 1, requestedTarget, onSwitchCommitted, onAllCandidatesFailed)
+            }
+        }
+
+        val mediaSource = buildMediaSource(candidate)
+        if (stagingPos > 0L) {
+            candidatePlayer.setMediaSource(mediaSource, stagingPos)
+        } else {
+            candidatePlayer.setMediaSource(mediaSource)
+        }
+        candidatePlayer.playWhenReady = false
+        candidatePlayer.prepare()
+    }
+
+    private fun releaseFailedStagingInstance(instance: ExoPlayer, listener: Player.Listener) {
+        stagingTimeoutJob?.cancel()
+        stagingTimeoutJob = null
+        stagingReadyCheckJob?.cancel()
+        stagingReadyCheckJob = null
+        if (stagingPlayer === instance) {
+            stagingPlayer = null
+            stagingListener = null
+        }
+        runCatching {
+            instance.removeListener(listener)
+            instance.stop()
+            instance.release()
+        }
+    }
+
+    private fun commitSeamlessSwap(
+        candidate: StreamItem,
+        readyStagingPlayer: ExoPlayer,
+        onSwitchCommitted: (StreamItem) -> Unit
+    ) {
+        stagingTimeoutJob?.cancel()
+        stagingTimeoutJob = null
+        stagingReadyCheckJob?.cancel()
+        stagingReadyCheckJob = null
+        val oldListener = stagingListener
+        stagingListener = null
+        stagingPlayer = null
+        pendingStagingStream = null
+
+        val oldPlayer = exoPlayer
+        val livePosMs = currentPlaybackPositionMs()
+        val wasPlaying = oldPlayer?.playWhenReady ?: true
+
+        if (oldListener != null) {
+            runCatching { readyStagingPlayer.removeListener(oldListener) }
+        }
+        oldPlayer?.let {
+            runCatching {
+                it.removeAnalyticsListener(diagnosticAnalyticsListener)
+                it.removeListener(playerListener)
+                it.clearVideoSurface()
+            }
+        }
+
+        if (kotlin.math.abs(readyStagingPlayer.currentPosition - livePosMs) > 350L) {
+            readyStagingPlayer.seekTo(livePosMs)
+        }
+        readyStagingPlayer.setPlaybackSpeed(_uiState.value.playbackSpeed)
+        readyStagingPlayer.volume = 1f
+        readyStagingPlayer.playWhenReady = wasPlaying
+
+        startupWatchdogJob?.cancel()
+        startupWatchdogJob = null
+        midPlaybackStallJob?.cancel()
+        midPlaybackStallJob = null
+        recoveryJob?.cancel()
+        recoveryJob = null
+
+        exoPlayer = readyStagingPlayer
+        currentStream = candidate
+        lastKnownPositionMs = livePosMs
+        pendingSeekTargetMs = -1L
+        pendingSeekDeadlineElapsedMs = 0L
+        hasAttemptedFailover = false
+        hasPlaybackStartedForCurrentStream = true
+        currentStreamErrored = false
+        isExternalRefreshActive = false
+        midPlaybackRecoveryAttempts = 0
+        lastMidPlaybackRecoveryAtMs = 0L
+        selectedVideoQualityIndex = -1
+        selectedAudioIndex = -1
+        bufferingStartedElapsedMs = -1L
+
+        val parallelEnabled = PlaybackServerPreferenceManager.getInstance(context).isParallelStreamingEnabled()
+        val fmt = readyStagingPlayer.videoFormat
+        val res = if (fmt != null && fmt.width > 0 && fmt.height > 0) "${fmt.width}x${fmt.height}" else null
+        val switchElapsedMs = if (pendingQualitySwitchStartedMs > 0L) {
+            (SystemClock.elapsedRealtime() - pendingQualitySwitchStartedMs).coerceAtLeast(0L)
+        } else {
+            0L
+        }
+        pendingQualitySwitchStartedMs = 0L
+        pendingQualitySwitchLabel = null
+
+        activeDiagnosticSessionId = StreamingDiagnostics.startSession(
+            providerId = candidate.providerId,
+            providerName = candidate.providerName,
+            serverName = candidate.serverName,
+            streamUrl = candidate.url,
+            mediaType = candidate.mediaType.name,
+            titleLabel = "${candidate.title} (${candidate.qualityBadge})",
+            parallelStreamingEnabled = parallelEnabled
+        )
+        StreamingDiagnostics.recordPlayerEvent(
+            sessionId = activeDiagnosticSessionId,
+            provider = "${candidate.providerId}/${candidate.serverName}",
+            streamUrl = candidate.url,
+            eventType = "QUALITY_SWITCH_SUCCESS",
+            resolution = res,
+            codecs = fmt?.codecs,
+            qualityLabel = "${candidate.qualityBadge} (${candidate.serverName})",
+            bufferLevelSec = currentBufferLevelSec(),
+            positionSec = livePosMs / 1000.0,
+            detail = "Hot-swapped seamlessly in ${switchElapsedMs}ms"
+        )
+
+        readyStagingPlayer.addListener(playerListener)
+        readyStagingPlayer.addAnalyticsListener(diagnosticAnalyticsListener)
+        _activePlayerState.value = readyStagingPlayer
+        onActivePlayerChanged?.invoke(readyStagingPlayer, oldPlayer)
+
+        if (candidate.subtitles.isNotEmpty()) {
+            availableExternalSubtitles = (candidate.subtitles + availableExternalSubtitles).distinctBy { it.url }
+        }
+        extractTracks(readyStagingPlayer.currentTracks)
+        _uiState.value = _uiState.value.copy(
+            pendingSwitchLabel = null,
+            errorMessage = null,
+            errorInfo = null,
+            isBuffering = readyStagingPlayer.playbackState == Player.STATE_BUFFERING,
+            isPlaying = readyStagingPlayer.isPlaying || wasPlaying
+        )
+
+        onSwitchCommitted(candidate)
+        Log.i(TAG, "Seamless hot-swap complete [${candidate.qualityBadge} / ${candidate.serverName}] in ${switchElapsedMs}ms at ${livePosMs}ms")
+
+        oldPlayer?.let {
+            runCatching {
+                it.stop()
+                it.release()
+            }
+        }
+    }
+
+    fun noteProgressiveQualitySwitch(fromQuality: String, toStream: StreamItem) {
+        pendingQualitySwitchLabel = "${toStream.qualityBadge} (${toStream.serverName})"
+        pendingQualitySwitchStartedMs = SystemClock.elapsedRealtime()
+        StreamingDiagnostics.recordPlayerEvent(
+            sessionId = activeDiagnosticSessionId,
+            provider = "${toStream.providerId}/${toStream.serverName}",
+            streamUrl = toStream.url,
+            eventType = "QUALITY_SWITCH_START",
+            qualityLabel = "${fromQuality} -> ${toStream.qualityBadge}",
+            bufferLevelSec = currentBufferLevelSec(),
+            positionSec = currentPlaybackPositionMs() / 1000.0,
+            detail = "Progressive stream switch to ${toStream.serverName}"
+        )
+    }
+
+    private fun isSameVideoFormat(
+        format: androidx.media3.common.Format?,
+        activeFormat: androidx.media3.common.Format?
+    ): Boolean {
+        if (format == null || activeFormat == null) return false
+        if (format.width > 0 && format.height > 0 && activeFormat.width > 0 && activeFormat.height > 0) {
+            if (format.width == activeFormat.width && format.height == activeFormat.height) {
+                if (format.bitrate > 0 && activeFormat.bitrate > 0) {
+                    return format.bitrate == activeFormat.bitrate
+                }
+                return true
+            }
+        }
+        if (!format.id.isNullOrBlank() && format.id == activeFormat.id) return true
+        return format.height > 0 && format.height == activeFormat.height
     }
 
     fun selectAudioTrack(index: Int) {
@@ -1361,7 +2139,14 @@ class NativePlayerEngine(
 
     fun togglePlayPause() {
         val player = exoPlayer ?: return
-        if (player.playbackState == Player.STATE_IDLE || _uiState.value.errorMessage != null) {
+        if (isExternalRefreshActive) {
+            _uiState.value = _uiState.value.copy(errorMessage = null, errorInfo = null, isBuffering = true)
+            return
+        }
+        if (player.playbackState == Player.STATE_IDLE ||
+            _uiState.value.errorMessage != null ||
+            (currentStreamErrored && !player.isPlaying)
+        ) {
             recoverIfNeeded(autoPlay = true)
             return
         }
@@ -1463,21 +2248,28 @@ class NativePlayerEngine(
     }
 
     fun release() {
+        cancelPendingSeamlessSwitch()
+        recordBufferingEndIfActive()
+        StreamingDiagnostics.endActiveSession()
         startupWatchdogJob?.cancel()
         startupWatchdogJob = null
         midPlaybackStallJob?.cancel()
         midPlaybackStallJob = null
         recoveryJob?.cancel()
         recoveryJob = null
+        exoPlayer?.removeAnalyticsListener(diagnosticAnalyticsListener)
         exoPlayer?.removeListener(playerListener)
         exoPlayer?.release()
         exoPlayer = null
+        _activePlayerState.value = null
     }
 
     companion object {
         private const val TAG = "NativePlayerEngine"
         private const val RECOVERY_WINDOW_RESET_MS = 60_000L
         private const val MID_PLAYBACK_STALL_TIMEOUT_MS = 12_000L
+        private const val STAGING_TIMEOUT_MS = 20_000L
+        private const val STAGING_BUFFER_SETTLE_TIMEOUT_MS = 1_600L
 
         /**
          * Normalizes letterboxed cinema dimensions (e.g. `1920x804` -> `"1080p"`, `3840x1608` -> `"4K"`)
@@ -1565,12 +2357,33 @@ object StreamErrorRecoveryPolicy {
         isRecoverableIoError: Boolean,
         isContainerParsingError: Boolean,
         providerId: String?,
-        isAccessDenied: Boolean = false
+        isAccessDenied: Boolean = false,
+        serverName: String? = null,
+        streamUrl: String? = null
     ): Boolean {
-        if (isContainerParsingError || providerId.equals("local", ignoreCase = true)) {
+        if (isContainerParsingError ||
+            providerId.equals("local", ignoreCase = true) ||
+            isStaticWorkerQuotaStream(serverName, streamUrl)
+        ) {
             return false
         }
         return (hasPlaybackStarted && isRecoverableIoError) || isAccessDenied
+    }
+
+    /**
+     * Identifies static Cloudflare Worker Google Drive proxy links (`*.workers.dev` / `CF Worker`).
+     * Re-scraping providers returns the exact same static URL, so HTTP 403 (`downloadQuotaExceeded`)
+     * must fail over to another server immediately instead of triggering a useless link refresh.
+     */
+    fun isStaticWorkerQuotaStream(serverName: String?, streamUrl: String?): Boolean {
+        val host = streamUrl?.let { extractHostOrNull(it) }.orEmpty()
+        if (host == "workers.dev" || host.endsWith(".workers.dev")) {
+            return true
+        }
+        val url = streamUrl.orEmpty()
+        return serverName.equals("CF Worker", ignoreCase = true) &&
+            !url.contains("r2.cloudflarestorage.com", ignoreCase = true) &&
+            !url.contains(".r2.dev", ignoreCase = true)
     }
 
     fun isAccessDenied(httpStatusCode: Int?, deniedStatusCode: Int?): Boolean {
@@ -1582,6 +2395,21 @@ object StreamErrorRecoveryPolicy {
             .filterIsInstance<HttpDataSource.InvalidResponseCodeException>()
             .firstOrNull()
             ?.responseCode
+    }
+
+    fun selectAlternateUrlForFailedRefresh(
+        failedUrl: String,
+        candidateUrls: List<Pair<String, String>>,
+        failedUrls: Set<String>,
+        urlQualities: Map<String, String> = emptyMap(),
+        preferredQualityBadge: String? = null
+    ): String? {
+        return selectNextFailoverCandidateUrl(
+            availableUrls = candidateUrls,
+            failedUrls = failedUrls + failedUrl,
+            urlQualities = urlQualities,
+            preferredQualityBadge = preferredQualityBadge
+        )
     }
 
     fun selectNextFailoverCandidateUrl(
@@ -1604,6 +2432,11 @@ object StreamErrorRecoveryPolicy {
             val sameQualityHealthy = sameQuality.firstOrNull { (url, server) ->
                 isPlayableNonGDrive(server) &&
                     !server.equals("CF Mirror", ignoreCase = true) &&
+                    !isStaticWorkerQuotaStream(server, url) &&
+                    isDiffHost(url)
+            } ?: sameQuality.firstOrNull { (url, server) ->
+                isPlayableNonGDrive(server) &&
+                    !isStaticWorkerQuotaStream(server, url) &&
                     isDiffHost(url)
             } ?: sameQuality.firstOrNull { (url, server) ->
                 isPlayableNonGDrive(server) && isDiffHost(url)
@@ -1614,6 +2447,10 @@ object StreamErrorRecoveryPolicy {
         }
 
         val differentHostPlayable = nonFailed.firstOrNull { (url, server) ->
+            isPlayableNonGDrive(server) &&
+                !isStaticWorkerQuotaStream(server, url) &&
+                isDiffHost(url)
+        } ?: nonFailed.firstOrNull { (url, server) ->
             isPlayableNonGDrive(server) && isDiffHost(url)
         }
         return differentHostPlayable?.first
@@ -1634,5 +2471,135 @@ object StreamErrorRecoveryPolicy {
         isRecoverableIoError: Boolean
     ): Boolean {
         return !hasPlaybackStarted || isRecoverableIoError
+    }
+}
+
+/**
+ * Pure policy governing dual-player seamless hot-swap transitions.
+ */
+@OptIn(UnstableApi::class)
+object SeamlessSwitchPolicy {
+    private const val READY_AHEAD_BUFFER_MS = 600L
+
+    fun canUseDualPlayerHotSwap(
+        isMainPlayerReady: Boolean,
+        currentUrl: String?,
+        targetUrl: String,
+        isBuffering: Boolean,
+        isCurrentErrored: Boolean
+    ): Boolean {
+        return isMainPlayerReady &&
+            !isBuffering &&
+            !isCurrentErrored &&
+            !currentUrl.isNullOrBlank() &&
+            currentUrl != targetUrl &&
+            !RemoteSourceFailures.isHostUnreachable(targetUrl)
+    }
+
+    fun computeInitialStagingPositionMs(currentPosMs: Long, durationMs: Long): Long {
+        val clamped = currentPosMs.coerceAtLeast(0L)
+        if (durationMs > 2_000L && clamped >= durationMs - 2_000L) {
+            return (durationMs - 2_000L).coerceAtLeast(0L)
+        }
+        return clamped
+    }
+
+    fun isStagingBufferedReady(
+        playbackState: Int,
+        bufferedPosMs: Long,
+        liveMainPosMs: Long,
+        durationMs: Long
+    ): Boolean {
+        if (playbackState != Player.STATE_READY) return false
+        if (durationMs > 0L && bufferedPosMs >= durationMs - 500L) return true
+        return (bufferedPosMs - liveMainPosMs) >= READY_AHEAD_BUFFER_MS
+    }
+
+    fun shouldFallbackToSinglePlayer(error: PlaybackException?): Boolean {
+        if (error == null) return false
+        if (error.errorCode == PlaybackException.ERROR_CODE_DECODER_INIT_FAILED ||
+            error.errorCode == PlaybackException.ERROR_CODE_DECODING_FAILED ||
+            error.errorCode == PlaybackException.ERROR_CODE_DECODING_FORMAT_EXCEEDS_CAPABILITIES ||
+            error.errorCode == PlaybackException.ERROR_CODE_DECODING_FORMAT_UNSUPPORTED
+        ) {
+            return true
+        }
+        return generateSequence<Throwable>(error) { it.cause }.any { cause ->
+            cause is MediaCodecRenderer.DecoderInitializationException ||
+                cause.javaClass.name.contains("MediaCodecDecoderException") ||
+                cause.javaClass.name.contains("DecoderInitializationException")
+        }
+    }
+}
+
+/**
+ * Classifies Media3 playback exceptions and exhausted failover errors into structured user-facing titles,
+ * error codes, and shareable diagnostics summaries (modeled after Vega's `formatPlaybackErrorDetails`).
+ */
+@OptIn(UnstableApi::class)
+object PlaybackErrorClassifier {
+
+    fun classify(
+        error: PlaybackException?,
+        fallbackMessage: String,
+        stream: StreamItem?,
+        httpStatus: Int? = null,
+        isExhausted: Boolean = false
+    ): NativePlayerEngine.PlaybackErrorInfo {
+        val code = error?.errorCode
+        val resolvedHttp = httpStatus ?: StreamErrorRecoveryPolicy.extractHttpStatusCode(error)
+        val isParsing = error != null && StreamErrorRecoveryPolicy.isContainerParsingError(error)
+        val isStaticWorkerQuota = StreamErrorRecoveryPolicy.isStaticWorkerQuotaStream(stream?.serverName, stream?.url)
+        val isAccessDenied = resolvedHttp == 401 || resolvedHttp == 403 || resolvedHttp == 429 ||
+            fallbackMessage.contains("403", ignoreCase = true) ||
+            fallbackMessage.contains("quota", ignoreCase = true)
+        val isNetwork = isAccessDenied ||
+            (code != null && code in 2000..2999) ||
+            fallbackMessage.contains("timed out", ignoreCase = true) ||
+            fallbackMessage.contains("network", ignoreCase = true)
+
+        val title = when {
+            isParsing -> "Unsupported Stream Format"
+            code == PlaybackException.ERROR_CODE_DECODER_INIT_FAILED ||
+                code == PlaybackException.ERROR_CODE_DECODING_FAILED ||
+                code == PlaybackException.ERROR_CODE_DECODING_FORMAT_UNSUPPORTED ||
+                code == PlaybackException.ERROR_CODE_DECODING_FORMAT_EXCEEDS_CAPABILITIES -> "Video Decoding Failed"
+            code == PlaybackException.ERROR_CODE_AUDIO_TRACK_INIT_FAILED ||
+                code == PlaybackException.ERROR_CODE_AUDIO_TRACK_WRITE_FAILED -> "Audio Playback Failed"
+            isStaticWorkerQuota && resolvedHttp == 403 -> "Server Quota Exhausted"
+            resolvedHttp == 401 || resolvedHttp == 403 -> "Link Expired or Blocked"
+            resolvedHttp == 429 -> "Rate Limited by Server"
+            isExhausted -> "All Servers Unavailable"
+            isNetwork -> "Network Connection Error"
+            else -> "Playback Error"
+        }
+
+        val codeParts = ArrayList<String>(2)
+        if (error != null) {
+            codeParts.add("Media3 ${error.errorCode}")
+        }
+        if (resolvedHttp != null) {
+            codeParts.add("HTTP $resolvedHttp")
+        }
+        val codeLabel = codeParts.joinToString(" · ").ifBlank { null }
+
+        val reportLines = ArrayList<String>(5)
+        if (stream != null) {
+            reportLines.add("Provider: ${stream.providerName} (${stream.providerId})")
+            reportLines.add("Server: ${stream.serverName} (${stream.qualityBadge})")
+        }
+        reportLines.add("Title: $title")
+        if (codeLabel != null) {
+            reportLines.add("Code: $codeLabel")
+        }
+        reportLines.add("Details: ${fallbackMessage.ifBlank { error?.localizedMessage ?: "Unknown playback failure" }}")
+
+        return NativePlayerEngine.PlaybackErrorInfo(
+            title = title,
+            summary = fallbackMessage.ifBlank { "Unable to play this video stream." },
+            codeLabel = codeLabel,
+            isNetworkError = isNetwork,
+            copyReportText = reportLines.joinToString("\n")
+        )
     }
 }

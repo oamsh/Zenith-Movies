@@ -12,7 +12,6 @@ import coil.request.CachePolicy
 import com.oam.zenithmovies.core.network.NetworkClient
 import com.oam.zenithmovies.data.remoteconfig.RemoteConfigManager
 import com.oam.zenithmovies.data.update.OtaAndConfigSyncWorker
-import com.oam.zenithmovies.data.update.OtaUpdateManager
 import com.oam.zenithmovies.streaming.download.HlsDownloadService
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -30,17 +29,21 @@ class ZenithApp : Application(), ImageLoaderFactory {
         super.onCreate()
         instance = this
         com.oam.zenithmovies.core.network.AntiCensorshipDns.initFromPreferences(this)
+        com.oam.zenithmovies.core.network.CookieSyncManager.initialize(this)
+        com.oam.zenithmovies.streaming.diagnostics.StreamingDiagnostics.init(this)
+        com.oam.zenithmovies.data.provider.ProviderCloudSupport.init(this)
+        com.oam.zenithmovies.data.repository.CatalogProviderManager.init(this)
+        com.oam.zenithmovies.data.provider.vega.VegaProviderSandbox.init(this)
+        registerNetworkRouteChangeCallback()
         com.oam.zenithmovies.data.repository.ContentRegionManager.init(this)
         createGlobalNotificationChannels()
         com.oam.zenithmovies.data.repository.UserDataSyncManager.getInstance(this)
+        com.oam.zenithmovies.ui.common.ZenithToastManager.init(this)
         val remoteConfigMgr = RemoteConfigManager.getInstance(this)
-        val otaMgr = OtaUpdateManager.getInstance(this)
         OtaAndConfigSyncWorker.schedule(this)
         CoroutineScope(SupervisorJob() + Dispatchers.IO).launch {
-            val cfg = runCatching { remoteConfigMgr.fetchAndApply(force = false) }.getOrNull()
-            if (cfg?.features?.enableAutoUpdateCheck != false) {
-                runCatching { otaMgr.checkForUpdates(force = false, silent = true) }
-            }
+            launch { runCatching { com.oam.zenithmovies.data.provider.ProviderCloudSupport.prefetchDynamicUrls() } }
+            runCatching { remoteConfigMgr.fetchAndApply(force = false) }
         }
     }
 
@@ -83,6 +86,45 @@ class ZenithApp : Application(), ImageLoaderFactory {
             }
 
             notificationManager.createNotificationChannel(downloadChannel)
+        }
+    }
+
+    private fun invalidateNetworkStateOnRouteChange() {
+        com.oam.zenithmovies.core.network.AntiCensorshipDns.clearCache()
+        com.oam.zenithmovies.core.network.RemoteSourceFailures.clearUnreachableHosts()
+        com.oam.zenithmovies.streaming.engine.StreamFastArbiter.clearCache()
+        NetworkClient.evictConnections()
+    }
+
+    private fun registerNetworkRouteChangeCallback() {
+        runCatching {
+            val cm = getSystemService(android.net.ConnectivityManager::class.java) ?: return
+            var lastVpnActive: Boolean? = null
+            var lastNetworkId: String? = null
+            cm.registerDefaultNetworkCallback(object : android.net.ConnectivityManager.NetworkCallback() {
+                override fun onAvailable(network: android.net.Network) {
+                    val netId = network.toString()
+                    if (lastNetworkId != null && lastNetworkId != netId) {
+                        invalidateNetworkStateOnRouteChange()
+                    }
+                    lastNetworkId = netId
+                }
+
+                override fun onCapabilitiesChanged(
+                    network: android.net.Network,
+                    networkCapabilities: android.net.NetworkCapabilities
+                ) {
+                    val vpnActive = networkCapabilities.hasTransport(android.net.NetworkCapabilities.TRANSPORT_VPN)
+                    if (lastVpnActive != null && lastVpnActive != vpnActive) {
+                        invalidateNetworkStateOnRouteChange()
+                    }
+                    lastVpnActive = vpnActive
+                }
+
+                override fun onLost(network: android.net.Network) {
+                    invalidateNetworkStateOnRouteChange()
+                }
+            })
         }
     }
 }

@@ -1,6 +1,6 @@
 package com.oam.zenithmovies.ui.screens.player
 
-import android.widget.Toast
+import com.oam.zenithmovies.ui.common.ZenithToastManager
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.Spring
@@ -584,11 +584,7 @@ private fun DownloadDialogCard(
                                             )
                                             onDismiss()
                                         } catch (e: Exception) {
-                                            Toast.makeText(
-                                                context,
-                                                "Could not launch external app: ${e.message}",
-                                                Toast.LENGTH_SHORT
-                                            ).show()
+                                            ZenithToastManager.show(context, "Could not launch external app: ${e.message}")
                                         } finally {
                                             isResolvingExternal = false
                                         }

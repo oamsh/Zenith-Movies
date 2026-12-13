@@ -11,14 +11,27 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.remember
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
+import com.kyant.backdrop.backdrops.layerBackdrop
+import com.kyant.backdrop.backdrops.rememberLayerBackdrop
 import com.oam.zenithmovies.core.network.CookieSyncManager
+import com.oam.zenithmovies.data.remoteconfig.RemoteConfigManager
+import com.oam.zenithmovies.data.update.ManifestValidationResult
+import com.oam.zenithmovies.data.update.OtaUiState
+import com.oam.zenithmovies.data.update.OtaUpdateManager
+import com.oam.zenithmovies.ui.common.LiquidGlassToastHost
+import com.oam.zenithmovies.ui.common.OtaUpdateModalHost
+import com.oam.zenithmovies.ui.common.ZenithToastManager
 import com.oam.zenithmovies.ui.screens.main.MainScreen
 import com.oam.zenithmovies.ui.screens.player.PipSessionStore
 import com.oam.zenithmovies.ui.screens.player.PlayerActivity
-import androidx.compose.runtime.collectAsState
-import com.oam.zenithmovies.data.remoteconfig.RemoteConfigManager
-import com.oam.zenithmovies.ui.common.OtaUpdateModalHost
 import com.oam.zenithmovies.ui.theme.ZenithMoviesTheme
 
 class MainActivity : ComponentActivity() {
@@ -46,12 +59,54 @@ class MainActivity : ComponentActivity() {
                 .collectAsState()
             val accentColor = remoteConfigState.value.resolvedAccentColor()
             ZenithMoviesTheme(accentColorOverride = accentColor) {
-                MainScreen()
-                com.oam.zenithmovies.ui.common.WafSolverDialog()
-                OtaUpdateModalHost(
-                    accentColor = accentColor,
-                    showUpToDateModal = true
-                )
+                val appBackdrop = rememberLayerBackdrop()
+                val otaManager = remember { OtaUpdateManager.getInstance(this@MainActivity) }
+
+                LaunchedEffect(Unit) {
+                    val activeState = otaManager.uiState.value
+                    if (activeState is OtaUiState.Downloading ||
+                        activeState is OtaUiState.Verifying ||
+                        activeState is OtaUiState.ReadyToInstall
+                    ) {
+                        return@LaunchedEffect
+                    }
+                    val result = runCatching {
+                        otaManager.checkForUpdates(
+                            force = true,
+                            silent = true,
+                            allowCachedFallbackOnError = false
+                        )
+                    }.getOrNull()
+                    when (result) {
+                        is ManifestValidationResult.UpToDate -> {
+                            ZenithToastManager.show(this@MainActivity, "No update available")
+                        }
+                        is ManifestValidationResult.UpdateAvailable -> Unit
+                        is ManifestValidationResult.Invalid, null -> {
+                            ZenithToastManager.show(this@MainActivity, "Check for update failed")
+                        }
+                    }
+                }
+
+                Box(modifier = Modifier.fillMaxSize()) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .layerBackdrop(appBackdrop)
+                    ) {
+                        MainScreen()
+                    }
+                    com.oam.zenithmovies.ui.common.WafSolverDialog()
+                    OtaUpdateModalHost(
+                        backdrop = appBackdrop,
+                        accentColor = accentColor,
+                        showUpToDateModal = false
+                    )
+                    LiquidGlassToastHost(
+                        backdrop = appBackdrop,
+                        bottomPadding = 92.dp
+                    )
+                }
             }
         }
     }

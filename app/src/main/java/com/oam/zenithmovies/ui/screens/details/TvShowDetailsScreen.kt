@@ -50,7 +50,7 @@ import com.oam.zenithmovies.ui.common.LiquidGlassDarkCanvas
 import com.oam.zenithmovies.ui.common.LiquidGlassIconButton
 import com.oam.zenithmovies.ui.common.LiquidGlassPillButton
 import android.util.Log
-import android.widget.Toast
+import com.oam.zenithmovies.ui.common.ZenithToastManager
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.material.icons.filled.Schedule
 import com.oam.zenithmovies.data.api.TmdbReleaseHelper
@@ -274,6 +274,7 @@ fun TvShowDetailsScreen(
                         imdbId = curDetails.imdbId,
                         releaseYear = curDetails.firstAirDate?.take(4),
                         preferredAudio = if (prefersHindi) "Hindi" else "English",
+                        allowWafPrompt = false,
                         onFirstStream = { first ->
                             synchronized(lock) {
                                 if (first.url.startsWith("http", ignoreCase = true) && collected.none { it.url == first.url }) {
@@ -757,7 +758,7 @@ fun TvShowDetailsScreen(
                 backdrop = detailsBackdrop,
                 onClick = {
                     ZenithHaptics.tick(context)
-                    Toast.makeText(context, noticeText, Toast.LENGTH_SHORT).show()
+                    ZenithToastManager.show(context, noticeText)
                 },
                 isPrimaryGlass = false,
                 shape = RoundedCornerShape(24.dp),
@@ -1047,7 +1048,7 @@ fun TvShowDetailsScreen(
                                     } else {
                                         "${details.name} has not been released yet."
                                     }
-                                    Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
+                                    ZenithToastManager.show(context, msg)
                                     return@clickable
                                 }
 
@@ -1123,7 +1124,7 @@ fun TvShowDetailsScreen(
                                     } else {
                                         "${details.name} (S${selectedSeasonNumber}:E${ep.episodeNumber}) has not aired yet."
                                     }
-                                    Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
+                                    ZenithToastManager.show(context, msg)
                                     return@EpisodeSelectorCard
                                 }
 

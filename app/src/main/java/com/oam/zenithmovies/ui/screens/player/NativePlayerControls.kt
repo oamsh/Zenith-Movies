@@ -31,7 +31,9 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.OpenInNew
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.Dns
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.WarningAmber
@@ -134,6 +136,7 @@ fun NativePlayerControls(
     onNextEpisode: () -> Unit = {},
     onToggleAspectRatio: () -> Unit = {},
     onEnterPip: () -> Unit = {},
+    onOpenExternalPlayer: (() -> Unit)? = null,
     onRetry: () -> Unit = {},
     onControlsVisibilityChanged: ((Boolean) -> Unit)? = null
 ) {
@@ -604,6 +607,7 @@ fun NativePlayerControls(
 
         // Error Card Overlay when playback fails
         if (uiState.errorMessage != null) {
+            val errorInfo = uiState.errorInfo
             Box(
                 modifier = Modifier
                     .fillMaxSize()
@@ -640,33 +644,73 @@ fun NativePlayerControls(
                             )
                         }
 
-                        Spacer(modifier = Modifier.height(16.dp))
+                        Spacer(modifier = Modifier.height(14.dp))
 
                         Text(
-                            text = "Playback Unavailable",
+                            text = errorInfo?.title ?: "Playback Unavailable",
                             style = MaterialTheme.typography.titleLarge,
                             fontWeight = FontWeight.Bold,
-                            color = Color.White
+                            color = Color.White,
+                            textAlign = TextAlign.Center
                         )
+
+                        val codeLabel = errorInfo?.codeLabel
+                        if (!codeLabel.isNullOrBlank()) {
+                            Spacer(modifier = Modifier.height(6.dp))
+                            Surface(
+                                shape = RoundedCornerShape(8.dp),
+                                color = Color(0xFFE53935).copy(alpha = 0.18f)
+                            ) {
+                                Text(
+                                    text = codeLabel,
+                                    color = Color(0xFFFFB4AB),
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                                )
+                            }
+                        }
 
                         Spacer(modifier = Modifier.height(8.dp))
 
                         Text(
-                            text = uiState.errorMessage,
+                            text = errorInfo?.summary ?: uiState.errorMessage,
                             style = MaterialTheme.typography.bodyMedium,
                             color = Color(0xFFB0B0C0),
                             textAlign = TextAlign.Center
                         )
 
-                        Spacer(modifier = Modifier.height(24.dp))
+                        Spacer(modifier = Modifier.height(20.dp))
+
+                        if (onOpenExternalPlayer != null) {
+                            Button(
+                                onClick = {
+                                    ZenithHaptics.click(context, isPlayer = true)
+                                    onOpenExternalPlayer()
+                                },
+                                colors = ButtonDefaults.buttonColors(containerColor = PlayerPurpleStart),
+                                modifier = Modifier.fillMaxWidth(),
+                                shape = RoundedCornerShape(12.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.AutoMirrored.Filled.OpenInNew,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                                Spacer(modifier = Modifier.width(8.dp))
+                                Text("Play in External Player (VLC / MX)", fontSize = 13.sp, fontWeight = FontWeight.Bold)
+                            }
+                            Spacer(modifier = Modifier.height(10.dp))
+                        }
 
                         if (serverCount > 1) {
-                            Button(
+                            OutlinedButton(
                                 onClick = {
                                     ZenithHaptics.click(context, isPlayer = true)
                                     onOpenServerDialog()
                                 },
-                                colors = ButtonDefaults.buttonColors(containerColor = PlayerPurpleStart),
+                                colors = ButtonDefaults.outlinedButtonColors(contentColor = Color.White),
+                                border = BorderStroke(1.dp, Color(0xFF5A5A70)),
                                 modifier = Modifier.fillMaxWidth(),
                                 shape = RoundedCornerShape(12.dp)
                             ) {
@@ -676,31 +720,58 @@ fun NativePlayerControls(
                                     modifier = Modifier.size(18.dp)
                                 )
                                 Spacer(modifier = Modifier.width(8.dp))
-                                Text("Switch Server ($serverCount Available)", fontSize = 13.sp, fontWeight = FontWeight.Bold)
+                                Text("Switch Server ($serverCount Available)", fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
                             }
                             Spacer(modifier = Modifier.height(10.dp))
                         }
 
-                        OutlinedButton(
-                            onClick = {
-                                ZenithHaptics.click(context, isPlayer = true)
-                                onRetry()
-                            },
-                            colors = ButtonDefaults.outlinedButtonColors(contentColor = Color.White),
-                            border = BorderStroke(1.dp, Color(0xFF4A4A5A)),
+                        Row(
                             modifier = Modifier.fillMaxWidth(),
-                            shape = RoundedCornerShape(12.dp)
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
                         ) {
-                            Icon(
-                                imageVector = Icons.Default.Refresh,
-                                contentDescription = null,
-                                modifier = Modifier.size(18.dp)
-                            )
-                            Spacer(modifier = Modifier.width(6.dp))
-                            Text("Retry Playback", fontSize = 13.sp)
+                            OutlinedButton(
+                                onClick = {
+                                    ZenithHaptics.click(context, isPlayer = true)
+                                    onRetry()
+                                },
+                                colors = ButtonDefaults.outlinedButtonColors(contentColor = Color.White),
+                                border = BorderStroke(1.dp, Color(0xFF4A4A5A)),
+                                modifier = Modifier.weight(1f),
+                                shape = RoundedCornerShape(12.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.Refresh,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text("Retry", fontSize = 13.sp)
+                            }
+
+                            val reportText = errorInfo?.copyReportText?.takeIf { it.isNotBlank() } ?: uiState.errorMessage
+                            OutlinedButton(
+                                onClick = {
+                                    ZenithHaptics.tick(context)
+                                    val clipboard = context.getSystemService(android.content.Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager
+                                    clipboard.setPrimaryClip(android.content.ClipData.newPlainText("Playback Error", reportText))
+                                    com.oam.zenithmovies.ui.common.ZenithToastManager.show(context, "Error details copied")
+                                },
+                                colors = ButtonDefaults.outlinedButtonColors(contentColor = Color(0xFFD4D4DC)),
+                                border = BorderStroke(1.dp, Color(0xFF4A4A5A)),
+                                modifier = Modifier.weight(1f),
+                                shape = RoundedCornerShape(12.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.ContentCopy,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text("Copy Details", fontSize = 13.sp)
+                            }
                         }
 
-                        Spacer(modifier = Modifier.height(8.dp))
+                        Spacer(modifier = Modifier.height(6.dp))
 
                         TextButton(
                             onClick = {

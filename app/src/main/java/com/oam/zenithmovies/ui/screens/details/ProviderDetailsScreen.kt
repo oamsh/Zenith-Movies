@@ -1,0 +1,635 @@
+package com.oam.zenithmovies.ui.screens.details
+
+import com.oam.zenithmovies.ui.common.ZenithToastManager
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.Star
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.Icon
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import coil.compose.AsyncImage
+import com.kyant.backdrop.backdrops.layerBackdrop
+import com.kyant.backdrop.backdrops.rememberLayerBackdrop
+import com.oam.zenithmovies.core.haptics.ZenithHaptics
+import com.oam.zenithmovies.data.provider.vega.VegaEpisode
+import com.oam.zenithmovies.data.provider.vega.VegaLinkGroup
+import com.oam.zenithmovies.data.provider.vega.VegaMetaInfo
+import com.oam.zenithmovies.data.provider.vega.VegaProviderRepository
+import com.oam.zenithmovies.data.repository.CatalogProviderManager
+import com.oam.zenithmovies.ui.common.DetailsScreenSkeleton
+import com.oam.zenithmovies.ui.common.LiquidGlassIconButton
+import com.oam.zenithmovies.ui.common.LiquidGlassPillButton
+import com.oam.zenithmovies.ui.common.OfficialMovieLogoTitle
+import com.oam.zenithmovies.ui.screens.player.PlayerActivity
+import compose.icons.TablerIcons
+import compose.icons.tablericons.ArrowLeft
+import compose.icons.tablericons.PlayerPlay
+import kotlinx.coroutines.launch
+
+@Composable
+fun ProviderDetailsScreen(
+    providerId: String,
+    postLink: String,
+    initialTitle: String,
+    initialPosterUrl: String,
+    onBackClick: () -> Unit
+) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val scrollState = rememberScrollState()
+    val heroBackdrop = rememberLayerBackdrop()
+    val providerDisplayName = remember(providerId) {
+        CatalogProviderManager.getProviderInfo(providerId)?.displayName ?: providerId
+    }
+
+    var metaInfo by remember(providerId, postLink) { mutableStateOf<VegaMetaInfo?>(null) }
+    var isLoading by remember(providerId, postLink) { mutableStateOf(true) }
+    var errorMessage by remember(providerId, postLink) { mutableStateOf<String?>(null) }
+
+    var selectedGroupIndex by remember(providerId, postLink) { mutableIntStateOf(0) }
+    var episodes by remember(providerId, postLink) { mutableStateOf<List<VegaEpisode>>(emptyList()) }
+    var isLoadingEpisodes by remember(providerId, postLink) { mutableStateOf(false) }
+
+    fun loadMeta() {
+        isLoading = true
+        errorMessage = null
+        scope.launch {
+            val loaded = runCatching {
+                VegaProviderRepository.getMeta(providerId, postLink)
+            }.getOrElse { err ->
+                errorMessage = err.message ?: "Failed to load details from $providerDisplayName"
+                null
+            }
+            metaInfo = loaded
+            selectedGroupIndex = 0
+            isLoading = false
+        }
+    }
+
+    LaunchedEffect(providerId, postLink) {
+        loadMeta()
+    }
+
+    val linkGroups = metaInfo?.linkList.orEmpty()
+    val activeGroup: VegaLinkGroup? = linkGroups.getOrNull(selectedGroupIndex)
+
+    LaunchedEffect(providerId, activeGroup?.episodesLink) {
+        val epLink = activeGroup?.episodesLink.orEmpty()
+        if (epLink.isBlank()) {
+            episodes = emptyList()
+            isLoadingEpisodes = false
+            return@LaunchedEffect
+        }
+        isLoadingEpisodes = true
+        episodes = runCatching {
+            VegaProviderRepository.getEpisodes(providerId, epLink)
+        }.getOrDefault(emptyList())
+        isLoadingEpisodes = false
+    }
+
+    fun launchPlayback(
+        streamLink: String,
+        streamType: String,
+        displayTitle: String,
+        season: Int = 1,
+        episode: Int = 1,
+        epTitle: String? = null
+    ) {
+        if (streamLink.isBlank()) {
+            ZenithToastManager.show(context, "No stream link available")
+            return
+        }
+        val info = metaInfo
+        PlayerActivity.launchProviderOnly(
+            context = context,
+            providerId = providerId,
+            streamLink = streamLink,
+            streamType = streamType,
+            title = displayTitle,
+            cleanTitle = info?.title ?: initialTitle,
+            isTv = info?.isTv == true || streamType.equals("series", ignoreCase = true),
+            season = season,
+            episode = episode,
+            episodeTitle = epTitle,
+            posterUrl = info?.posterUrl?.ifBlank { initialPosterUrl } ?: initialPosterUrl,
+            backdropUrl = info?.backdropUrl?.ifBlank { info.posterUrl } ?: initialPosterUrl
+        )
+    }
+
+    if (isLoading && metaInfo == null) {
+        DetailsScreenSkeleton()
+        return
+    }
+
+    val info = metaInfo
+    val resolvedTitle = info?.title?.ifBlank { initialTitle } ?: initialTitle
+    val resolvedPoster = info?.posterUrl?.ifBlank { initialPosterUrl } ?: initialPosterUrl
+    val resolvedBackdrop = info?.backdropUrl?.ifBlank { resolvedPoster } ?: resolvedPoster
+
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(Color.Black)
+    ) {
+        if (info == null && !errorMessage.isNullOrBlank()) {
+            Column(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .statusBarsPadding()
+                    .padding(24.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.Center
+            ) {
+                Text(
+                    text = errorMessage ?: "Failed to load content",
+                    color = Color(0xFFB8B8C6),
+                    fontSize = 14.sp,
+                    textAlign = TextAlign.Center
+                )
+                Spacer(modifier = Modifier.height(14.dp))
+                Button(
+                    onClick = { loadMeta() },
+                    colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFE50914))
+                ) {
+                    Icon(imageVector = Icons.Default.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text("Retry", color = Color.White, fontWeight = FontWeight.SemiBold)
+                }
+            }
+        } else {
+            Column(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .verticalScroll(scrollState)
+                    .navigationBarsPadding()
+                    .padding(bottom = 48.dp)
+            ) {
+                // Hero Artwork Section
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(430.dp)
+                        .layerBackdrop(heroBackdrop)
+                ) {
+                    AsyncImage(
+                        model = resolvedBackdrop.takeIf { it.isNotBlank() },
+                        contentDescription = resolvedTitle,
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier.fillMaxSize()
+                    )
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(120.dp)
+                            .background(
+                                Brush.verticalGradient(
+                                    colors = listOf(Color.Black.copy(alpha = 0.85f), Color.Transparent)
+                                )
+                            )
+                    )
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .background(
+                                Brush.verticalGradient(
+                                    colors = listOf(
+                                        Color.Transparent,
+                                        Color.Black.copy(alpha = 0.35f),
+                                        Color.Black.copy(alpha = 0.90f),
+                                        Color.Black
+                                    )
+                                )
+                            )
+                    )
+
+                    Column(
+                        modifier = Modifier
+                            .align(Alignment.BottomStart)
+                            .fillMaxWidth()
+                            .padding(horizontal = 20.dp, vertical = 16.dp)
+                    ) {
+                        Surface(
+                            shape = RoundedCornerShape(999.dp),
+                            color = Color(0xFFE50914).copy(alpha = 0.22f),
+                            border = BorderStroke(1.dp, Color(0xFFE50914).copy(alpha = 0.55f))
+                        ) {
+                            Text(
+                                text = providerDisplayName,
+                                color = Color.White,
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+                            )
+                        }
+
+                        Spacer(modifier = Modifier.height(8.dp))
+
+                        OfficialMovieLogoTitle(
+                            title = resolvedTitle,
+                            logoUrl = info?.logoUrl?.takeIf { it.isNotBlank() },
+                            maxLogoHeight = 76.dp,
+                            maxLogoWidth = 260.dp
+                        )
+
+                        Spacer(modifier = Modifier.height(8.dp))
+
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            if (!info?.rating.isNullOrBlank()) {
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    Icon(
+                                        imageVector = Icons.Default.Star,
+                                        contentDescription = null,
+                                        tint = Color(0xFFFFD700),
+                                        modifier = Modifier.size(14.dp)
+                                    )
+                                    Spacer(modifier = Modifier.width(3.dp))
+                                    Text(
+                                        text = info?.rating.orEmpty(),
+                                        color = Color.White,
+                                        fontSize = 12.sp,
+                                        fontWeight = FontWeight.SemiBold
+                                    )
+                                }
+                            }
+                            if (info?.tags?.isNotEmpty() == true) {
+                                Text(
+                                    text = info.tags.take(3).joinToString(" • "),
+                                    color = Color(0xFFC8C8D4),
+                                    fontSize = 12.sp,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                        }
+                    }
+                }
+
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 18.dp)
+                ) {
+                    // Primary Play Button
+                    val primaryDirect = activeGroup?.directLinks?.firstOrNull()
+                    val firstEp = episodes.firstOrNull()
+                    val canPlayPrimary = firstEp != null || primaryDirect != null
+
+                    if (canPlayPrimary) {
+                        LiquidGlassPillButton(
+                            backdrop = heroBackdrop,
+                            onClick = {
+                                ZenithHaptics.click(context)
+                                if (firstEp != null) {
+                                    launchPlayback(
+                                        streamLink = firstEp.link,
+                                        streamType = "series",
+                                        displayTitle = "$resolvedTitle - ${firstEp.title}",
+                                        season = selectedGroupIndex + 1,
+                                        episode = 1,
+                                        epTitle = firstEp.title
+                                    )
+                                } else if (primaryDirect != null) {
+                                    launchPlayback(
+                                        streamLink = primaryDirect.link,
+                                        streamType = primaryDirect.type,
+                                        displayTitle = resolvedTitle
+                                    )
+                                }
+                            },
+                            isPrimaryGlass = true,
+                            shape = RoundedCornerShape(24.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(48.dp)
+                        ) {
+                            Icon(
+                                imageVector = TablerIcons.PlayerPlay,
+                                contentDescription = null,
+                                tint = Color.White,
+                                modifier = Modifier.size(20.dp)
+                            )
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Text(
+                                text = if (firstEp != null) "Play ${firstEp.title}" else "Play Now",
+                                color = Color.White,
+                                fontSize = 15.sp,
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
+                        Spacer(modifier = Modifier.height(16.dp))
+                    }
+
+                    // Synopsis
+                    if (!info?.synopsis.isNullOrBlank()) {
+                        Text(
+                            text = info?.synopsis.orEmpty(),
+                            color = Color(0xFFB8B8C6),
+                            fontSize = 13.5.sp,
+                            lineHeight = 19.sp
+                        )
+                        Spacer(modifier = Modifier.height(16.dp))
+                    }
+
+                    // Cast
+                    if (info?.cast?.isNotEmpty() == true) {
+                        Text(
+                            text = "Cast",
+                            color = Color.White,
+                            fontSize = 15.sp,
+                            fontWeight = FontWeight.Bold
+                        )
+                        Spacer(modifier = Modifier.height(8.dp))
+                        LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            itemsIndexed(info.cast.take(12)) { _, member ->
+                                Surface(
+                                    shape = RoundedCornerShape(999.dp),
+                                    color = Color(0xFF1A1A22),
+                                    border = BorderStroke(1.dp, Color(0xFF2B2B36))
+                                ) {
+                                    Text(
+                                        text = member,
+                                        color = Color(0xFFE0E0EA),
+                                        fontSize = 12.sp,
+                                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
+                                    )
+                                }
+                            }
+                        }
+                        Spacer(modifier = Modifier.height(18.dp))
+                    }
+
+                    // Group / Season Selector (if multiple groups)
+                    if (linkGroups.size > 1) {
+                        Text(
+                            text = if (info?.isTv == true) "Seasons & Feeds" else "Available Feeds",
+                            color = Color.White,
+                            fontSize = 15.sp,
+                            fontWeight = FontWeight.Bold
+                        )
+                        Spacer(modifier = Modifier.height(8.dp))
+                        LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            itemsIndexed(linkGroups) { idx, group ->
+                                val selected = idx == selectedGroupIndex
+                                Surface(
+                                    shape = RoundedCornerShape(999.dp),
+                                    color = if (selected) Color(0xFFE50914) else Color(0xFF1B1B24),
+                                    border = BorderStroke(
+                                        1.dp,
+                                        if (selected) Color(0xFFE50914) else Color(0xFF2D2D3A)
+                                    ),
+                                    modifier = Modifier.clickable {
+                                        ZenithHaptics.tick(context)
+                                        selectedGroupIndex = idx
+                                    }
+                                ) {
+                                    Text(
+                                        text = group.title,
+                                        color = Color.White,
+                                        fontSize = 12.5.sp,
+                                        fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 7.dp)
+                                    )
+                                }
+                            }
+                        }
+                        Spacer(modifier = Modifier.height(16.dp))
+                    }
+
+                    // Episodes or Direct Links List
+                    if (isLoadingEpisodes) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier.padding(vertical = 14.dp)
+                        ) {
+                            CircularProgressIndicator(
+                                color = Color(0xFFE50914),
+                                modifier = Modifier.size(18.dp),
+                                strokeWidth = 2.dp
+                            )
+                            Spacer(modifier = Modifier.width(10.dp))
+                            Text(
+                                text = "Loading episodes from $providerDisplayName...",
+                                color = Color(0xFFA0A0B0),
+                                fontSize = 13.sp
+                            )
+                        }
+                    } else if (episodes.isNotEmpty()) {
+                        Text(
+                            text = "${activeGroup?.title ?: "Episodes"} (${episodes.size})",
+                            color = Color.White,
+                            fontSize = 15.sp,
+                            fontWeight = FontWeight.Bold
+                        )
+                        Spacer(modifier = Modifier.height(10.dp))
+                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            episodes.forEachIndexed { epIdx, ep ->
+                                Surface(
+                                    shape = RoundedCornerShape(12.dp),
+                                    color = Color(0xFF15151E),
+                                    border = BorderStroke(1.dp, Color(0xFF252532)),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clickable {
+                                            ZenithHaptics.click(context)
+                                            launchPlayback(
+                                                streamLink = ep.link,
+                                                streamType = "series",
+                                                displayTitle = "$resolvedTitle - ${ep.title}",
+                                                season = selectedGroupIndex + 1,
+                                                episode = epIdx + 1,
+                                                epTitle = ep.title
+                                            )
+                                        }
+                                ) {
+                                    Row(
+                                        modifier = Modifier.padding(12.dp),
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        if (ep.imageUrl.isNotBlank()) {
+                                            AsyncImage(
+                                                model = ep.imageUrl,
+                                                contentDescription = ep.title,
+                                                contentScale = ContentScale.Crop,
+                                                modifier = Modifier
+                                                    .size(width = 96.dp, height = 56.dp)
+                                                    .clip(RoundedCornerShape(8.dp))
+                                                    .background(Color(0xFF22222C))
+                                            )
+                                            Spacer(modifier = Modifier.width(12.dp))
+                                        }
+                                        Column(modifier = Modifier.weight(1f)) {
+                                            Text(
+                                                text = ep.title,
+                                                color = Color.White,
+                                                fontSize = 14.sp,
+                                                fontWeight = FontWeight.SemiBold,
+                                                maxLines = 2,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                            if (ep.description.isNotBlank()) {
+                                                Spacer(modifier = Modifier.height(3.dp))
+                                                Text(
+                                                    text = ep.description,
+                                                    color = Color(0xFF9C9CAD),
+                                                    fontSize = 12.sp,
+                                                    maxLines = 2,
+                                                    overflow = TextOverflow.Ellipsis
+                                                )
+                                            }
+                                        }
+                                        Spacer(modifier = Modifier.width(8.dp))
+                                        Box(
+                                            modifier = Modifier
+                                                .size(34.dp)
+                                                .clip(CircleShape)
+                                                .background(Color(0xFFE50914).copy(alpha = 0.2f)),
+                                            contentAlignment = Alignment.Center
+                                        ) {
+                                            Icon(
+                                                imageVector = TablerIcons.PlayerPlay,
+                                                contentDescription = "Play",
+                                                tint = Color(0xFFE50914),
+                                                modifier = Modifier.size(17.dp)
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    } else if (activeGroup != null && activeGroup.directLinks.isNotEmpty()) {
+                        Text(
+                            text = if (activeGroup.directLinks.size > 1) "Sources & Qualities" else "Stream",
+                            color = Color.White,
+                            fontSize = 15.sp,
+                            fontWeight = FontWeight.Bold
+                        )
+                        Spacer(modifier = Modifier.height(10.dp))
+                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            activeGroup.directLinks.forEachIndexed { idx, dl ->
+                                Surface(
+                                    shape = RoundedCornerShape(12.dp),
+                                    color = Color(0xFF15151E),
+                                    border = BorderStroke(1.dp, Color(0xFF252532)),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clickable {
+                                            ZenithHaptics.click(context)
+                                            launchPlayback(
+                                                streamLink = dl.link,
+                                                streamType = dl.type,
+                                                displayTitle = resolvedTitle,
+                                                episode = idx + 1,
+                                                epTitle = dl.title
+                                            )
+                                        }
+                                ) {
+                                    Row(
+                                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Column(modifier = Modifier.weight(1f)) {
+                                            Text(
+                                                text = dl.title,
+                                                color = Color.White,
+                                                fontSize = 14.sp,
+                                                fontWeight = FontWeight.Medium
+                                            )
+                                            if (activeGroup.quality.isNotBlank()) {
+                                                Text(
+                                                    text = activeGroup.quality,
+                                                    color = Color(0xFF9C9CAD),
+                                                    fontSize = 12.sp
+                                                )
+                                            }
+                                        }
+                                        Icon(
+                                            imageVector = TablerIcons.PlayerPlay,
+                                            contentDescription = "Play",
+                                            tint = Color(0xFFE50914),
+                                            modifier = Modifier.size(18.dp)
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    } else {
+                        Text(
+                            text = "No playable links listed on $providerDisplayName for this title.",
+                            color = Color(0xFFA0A0B0),
+                            fontSize = 13.sp,
+                            modifier = Modifier.padding(vertical = 12.dp)
+                        )
+                    }
+                }
+            }
+        }
+
+        // Floating Liquid Glass Back Button
+        Box(
+            modifier = Modifier
+                .statusBarsPadding()
+                .padding(horizontal = 14.dp, vertical = 10.dp)
+        ) {
+            LiquidGlassIconButton(
+                icon = TablerIcons.ArrowLeft,
+                contentDescription = "Back",
+                backdrop = heroBackdrop,
+                onClick = {
+                    ZenithHaptics.tick(context, isNav = true)
+                    onBackClick()
+                },
+                size = 42.dp,
+                iconSize = 22.dp
+            )
+        }
+    }
+}
