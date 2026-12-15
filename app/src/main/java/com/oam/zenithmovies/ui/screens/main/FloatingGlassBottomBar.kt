@@ -78,6 +78,7 @@ import com.kyant.backdrop.highlight.HighlightStyle
 import com.kyant.backdrop.shadow.InnerShadow
 import com.kyant.backdrop.shadow.Shadow
 import com.oam.zenithmovies.core.haptics.ZenithHaptics
+import com.oam.zenithmovies.ui.theme.ZenithTheme
 import kotlinx.coroutines.launch
 import kotlin.math.abs
 import kotlin.math.roundToInt
@@ -85,11 +86,10 @@ import kotlin.math.roundToInt
 private val FloatingBarOuterShape = RoundedCornerShape(34.dp)
 private val FloatingBarInnerPillShape = RoundedCornerShape(29.dp)
 
-private val GlassDockSurfaceTint = Color(0xFF14151E).copy(alpha = 0.44f)
-private val GlassDockFallbackTint = Color(0xFF14151C).copy(alpha = 0.88f)
-
-private val ActiveTabTint = Color.White
-private val InactiveTabTint = Color(0xBAE5E7F0)
+private val GlassDockDarkSurfaceTint = Color(0xFF14151E).copy(alpha = 0.44f)
+private val GlassDockDarkFallbackTint = Color(0xFF14151C).copy(alpha = 0.88f)
+private val GlassDockLightSurfaceTint = Color.White.copy(alpha = 0.70f)
+private val GlassDockLightFallbackTint = Color(0xFFFDFEFE).copy(alpha = 0.94f)
 
 /**
  * Bottom content clearance so scrollable lists clear the floating glass pill bar cleanly.
@@ -147,24 +147,44 @@ fun FloatingGlassBottomBar(
 
     val isApi33Plus = Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU
     val isApi31Plus = Build.VERSION.SDK_INT >= Build.VERSION_CODES.S
+    val zenithColors = ZenithTheme.colors
+    val isDark = zenithColors.isDark
 
-    val fallbackOuterBorderBrush = remember {
-        Brush.verticalGradient(
-            colors = listOf(
-                Color.White.copy(alpha = 0.34f),
-                Color.White.copy(alpha = 0.09f),
-                Color.White.copy(alpha = 0.20f)
+    val fallbackOuterBorderBrush = remember(isDark) {
+        if (isDark) {
+            Brush.verticalGradient(
+                colors = listOf(
+                    Color.White.copy(alpha = 0.34f),
+                    Color.White.copy(alpha = 0.09f),
+                    Color.White.copy(alpha = 0.20f)
+                )
             )
-        )
+        } else {
+            Brush.verticalGradient(
+                colors = listOf(
+                    Color.Black.copy(alpha = 0.08f),
+                    Color.Black.copy(alpha = 0.14f)
+                )
+            )
+        }
     }
-    val fallbackDropletBorderBrush = remember {
-        Brush.verticalGradient(
-            colors = listOf(
-                Color.White.copy(alpha = 0.44f),
-                Color.White.copy(alpha = 0.10f),
-                Color.White.copy(alpha = 0.24f)
+    val fallbackDropletBorderBrush = remember(isDark) {
+        if (isDark) {
+            Brush.verticalGradient(
+                colors = listOf(
+                    Color.White.copy(alpha = 0.44f),
+                    Color.White.copy(alpha = 0.10f),
+                    Color.White.copy(alpha = 0.24f)
+                )
             )
-        )
+        } else {
+            Brush.verticalGradient(
+                colors = listOf(
+                    Color.Black.copy(alpha = 0.10f),
+                    Color.Black.copy(alpha = 0.16f)
+                )
+            )
+        }
     }
 
     Box(
@@ -214,15 +234,16 @@ fun FloatingGlassBottomBar(
                             Shadow(
                                 radius = 20.dp,
                                 offset = DpOffset(0.dp, 6.dp),
-                                color = Color.Black.copy(alpha = 0.58f)
+                                color = if (isDark) Color.Black.copy(alpha = 0.58f) else Color(0xFF101320).copy(alpha = 0.16f)
                             )
                         },
                         onDrawSurface = {
                             drawRect(
-                                color = if (isApi31Plus) {
-                                    GlassDockSurfaceTint
-                                } else {
-                                    GlassDockFallbackTint
+                                color = when {
+                                    isDark && isApi31Plus -> GlassDockDarkSurfaceTint
+                                    isDark -> GlassDockDarkFallbackTint
+                                    isApi31Plus -> GlassDockLightSurfaceTint
+                                    else -> GlassDockLightFallbackTint
                                 }
                             )
                         }
@@ -453,6 +474,7 @@ private fun LiquidGlassDropletOverlay(
     isApi31Plus: Boolean,
     fallbackBorderBrush: Brush
 ) {
+    val isDark = ZenithTheme.colors.isDark
     Box(
         modifier = Modifier
             .offset { IntOffset(offsetXPx, 0) }
@@ -488,7 +510,11 @@ private fun LiquidGlassDropletOverlay(
                     InnerShadow(
                         radius = 12.dp,
                         offset = DpOffset.Zero,
-                        color = Color.White.copy(alpha = lerp(0.14f, 0.28f, dropletActivity))
+                        color = if (isDark) {
+                            Color.White.copy(alpha = lerp(0.14f, 0.28f, dropletActivity))
+                        } else {
+                            Color(0xFF101218).copy(alpha = lerp(0.06f, 0.14f, dropletActivity))
+                        }
                     )
                 },
                 layerBlock = {
@@ -497,12 +523,21 @@ private fun LiquidGlassDropletOverlay(
                     scaleY = baseScale - stretchFactor * 0.04f
                 },
                 onDrawSurface = {
-                    val tintAlpha = when {
-                        isApi33Plus -> lerp(0.14f, 0.04f, dropletActivity)
-                        isApi31Plus -> lerp(0.18f, 0.10f, dropletActivity)
-                        else -> lerp(0.20f, 0.14f, dropletActivity)
+                    if (isDark) {
+                        val tintAlpha = when {
+                            isApi33Plus -> lerp(0.14f, 0.04f, dropletActivity)
+                            isApi31Plus -> lerp(0.18f, 0.10f, dropletActivity)
+                            else -> lerp(0.20f, 0.14f, dropletActivity)
+                        }
+                        drawRect(Color.White.copy(alpha = tintAlpha))
+                    } else {
+                        val tintAlpha = when {
+                            isApi33Plus -> lerp(0.08f, 0.04f, dropletActivity)
+                            isApi31Plus -> lerp(0.11f, 0.06f, dropletActivity)
+                            else -> lerp(0.12f, 0.08f, dropletActivity)
+                        }
+                        drawRect(Color(0xFF111319).copy(alpha = tintAlpha))
                     }
-                    drawRect(Color.White.copy(alpha = tintAlpha))
                 }
             )
             .then(
@@ -549,8 +584,9 @@ private fun FloatingGlassNavItem(
         animationSpec = spring(dampingRatio = 0.65f, stiffness = 420f),
         label = "NavItemLift"
     )
+    val zenithColors = ZenithTheme.colors
     val contentTint by animateColorAsState(
-        targetValue = if (isSelected) ActiveTabTint else InactiveTabTint,
+        targetValue = if (isSelected) zenithColors.navActive else zenithColors.navInactive,
         animationSpec = tween(durationMillis = 200),
         label = "NavItemTint"
     )

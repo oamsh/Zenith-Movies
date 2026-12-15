@@ -51,8 +51,10 @@ import com.oam.zenithmovies.data.repository.ContentRegionManager
 import com.oam.zenithmovies.data.repository.MovieRepository
 import com.oam.zenithmovies.ui.common.TvPosterCard
 import com.oam.zenithmovies.ui.common.VegaProviderBrowseContent
+import com.oam.zenithmovies.ui.common.ZenithToastManager
 import com.oam.zenithmovies.ui.screens.movies.PaginationBar
 import com.oam.zenithmovies.ui.screens.player.PlayerActivity
+import com.oam.zenithmovies.ui.theme.ZenithTheme
 import kotlinx.coroutines.launch
 
 private data class TvGenre(val name: String, val id: Int)
@@ -73,6 +75,7 @@ private val TV_GENRES = listOf(
 object TvShowsScreenStateHolder {
     var selectedGenreIndex by mutableIntStateOf(0)
     var currentPage by mutableIntStateOf(1)
+    var maxKnownPage by mutableStateOf<Int?>(null)
     var tvList by mutableStateOf<List<TvDto>>(emptyList())
     var searchResults by mutableStateOf<List<TvDto>>(emptyList())
     var searchQuery by mutableStateOf("")
@@ -84,6 +87,7 @@ object TvShowsScreenStateHolder {
     fun resetForRegionChange(newRegion: String) {
         loadedRegion = newRegion
         currentPage = 1
+        maxKnownPage = null
         scrollIndex = 0
         scrollOffset = 0
         tvList = emptyList()
@@ -127,9 +131,29 @@ fun TvShowsScreen(
         isLoading = true
         coroutineScope.launch {
             repository.getTvPaged(genreId = genre.id, page = page, pageSize = 30)
-                .onSuccess {
-                    TvShowsScreenStateHolder.tvList = it
-                    TvShowsScreenStateHolder.isLoaded = true
+                .onSuccess { fetched ->
+                    if (fetched.isNotEmpty()) {
+                        TvShowsScreenStateHolder.tvList = fetched
+                        TvShowsScreenStateHolder.isLoaded = true
+                    } else if (page > 1 && TvShowsScreenStateHolder.tvList.isNotEmpty()) {
+                        val lastValid = (page - 1).coerceAtLeast(1)
+                        TvShowsScreenStateHolder.maxKnownPage = lastValid
+                        TvShowsScreenStateHolder.currentPage = lastValid
+                        TvShowsScreenStateHolder.isLoaded = true
+                        ZenithToastManager.show(context, "Reached the last page (Page $lastValid)")
+                    } else {
+                        TvShowsScreenStateHolder.tvList = emptyList()
+                        TvShowsScreenStateHolder.maxKnownPage = page
+                        TvShowsScreenStateHolder.isLoaded = true
+                    }
+                }
+                .onFailure {
+                    if (page > 1 && TvShowsScreenStateHolder.tvList.isNotEmpty()) {
+                        val prev = (page - 1).coerceAtLeast(1)
+                        TvShowsScreenStateHolder.currentPage = prev
+                        TvShowsScreenStateHolder.isLoaded = true
+                        ZenithToastManager.show(context, "Unable to load page $page")
+                    }
                 }
             isLoading = false
             if (TvShowsScreenStateHolder.scrollIndex == 0 && TvShowsScreenStateHolder.scrollOffset == 0) {
@@ -163,10 +187,11 @@ fun TvShowsScreen(
         TvShowsScreenStateHolder.tvList
     }
 
+    val zenithColors = ZenithTheme.colors
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .background(Color.Black)
+            .background(zenithColors.background)
     ) {
         if (isLoading && displayList.isEmpty()) {
             Box(
@@ -211,6 +236,7 @@ fun TvShowsScreen(
                     item(span = { GridItemSpan(3) }) {
                         PaginationBar(
                             currentPage = TvShowsScreenStateHolder.currentPage,
+                            maxPages = TvShowsScreenStateHolder.maxKnownPage,
                             onPageSelected = { page ->
                                 if (TvShowsScreenStateHolder.currentPage != page) {
                                     TvShowsScreenStateHolder.currentPage = page
@@ -233,8 +259,8 @@ fun TvShowsScreen(
                 .background(
                     Brush.verticalGradient(
                         colors = listOf(
-                            Color.Black.copy(alpha = 0.88f),
-                            Color.Black.copy(alpha = 0.62f),
+                            zenithColors.headerScrim.copy(alpha = 0.90f),
+                            zenithColors.headerScrim.copy(alpha = 0.65f),
                             Color.Transparent
                         )
                     )
@@ -247,7 +273,7 @@ fun TvShowsScreen(
         ) {
             Text(
                 text = "TV Shows",
-                color = Color.White,
+                color = zenithColors.textPrimary,
                 fontSize = 24.sp,
                 fontWeight = FontWeight.Bold,
                 modifier = Modifier.padding(start = 16.dp, top = 12.dp, bottom = 6.dp)
@@ -279,6 +305,7 @@ fun TvShowsScreen(
                         if (TvShowsScreenStateHolder.selectedGenreIndex != index) {
                             TvShowsScreenStateHolder.selectedGenreIndex = index
                             TvShowsScreenStateHolder.currentPage = 1
+                            TvShowsScreenStateHolder.maxKnownPage = null
                             TvShowsScreenStateHolder.scrollIndex = 0
                             TvShowsScreenStateHolder.scrollOffset = 0
                             TvShowsScreenStateHolder.isLoaded = false

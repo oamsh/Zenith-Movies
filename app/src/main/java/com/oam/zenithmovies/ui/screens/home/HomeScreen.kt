@@ -1,5 +1,6 @@
 package com.oam.zenithmovies.ui.screens.home
 
+import android.os.Build
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.animateDpAsState
@@ -66,6 +67,7 @@ import com.oam.zenithmovies.ui.screens.main.floatingBottomBarClearance
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -75,11 +77,15 @@ import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.util.lerp
+import androidx.compose.ui.zIndex
 import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
 import androidx.compose.ui.input.nestedscroll.NestedScrollSource
 import androidx.compose.ui.input.nestedscroll.nestedScroll
@@ -102,10 +108,16 @@ import com.oam.zenithmovies.data.provider.vega.VegaPost
 import com.oam.zenithmovies.data.remoteconfig.RemoteConfigManager
 import com.oam.zenithmovies.data.remoteconfig.RemotePromoBanner
 import com.oam.zenithmovies.data.remoteconfig.RemoteUiConfig
+import com.oam.zenithmovies.data.repository.AmbientBackdropPreferenceManager
+import com.oam.zenithmovies.data.repository.AppearancePreferencesManager
 import com.oam.zenithmovies.data.repository.CatalogProviderManager
 import com.oam.zenithmovies.data.repository.WatchProgressItem
 import com.oam.zenithmovies.data.repository.WatchProgressRepository
+import com.oam.zenithmovies.ui.common.AmbientPosterBackdropLayer
+import com.oam.zenithmovies.ui.common.HeroBottomAmbientScrim
 import com.oam.zenithmovies.ui.common.HomeMediaPosterCard
+import com.oam.zenithmovies.ui.common.heroAmbientEdgeFade
+import com.oam.zenithmovies.ui.theme.ZenithTheme
 import com.oam.zenithmovies.ui.common.HomeScreenSkeleton
 import com.oam.zenithmovies.ui.common.LiquidGlassCircleBadge
 import com.oam.zenithmovies.ui.common.LiquidGlassDarkCanvas
@@ -155,6 +167,36 @@ fun HomeScreen(
     var isSearchBarVisible by remember { mutableStateOf(true) }
 
     val context = LocalContext.current
+    val zenithColors = ZenithTheme.colors
+    val density = androidx.compose.ui.platform.LocalDensity.current
+    val ambientPrefManager = remember(context) { AmbientBackdropPreferenceManager.getInstance(context) }
+    val ambientConfig by ambientPrefManager.configFlow.collectAsState()
+    val appearanceManager = remember(context) { AppearancePreferencesManager.getInstance(context) }
+    val appearanceConfig by appearanceManager.configFlow.collectAsState()
+    val immersiveStickyScroll = appearanceConfig.immersiveStickyScroll
+
+    var activeHeroImageUrl by remember { mutableStateOf<String?>(null) }
+    val homeHeroHeight = if (isSingleProviderMode) 500.dp else 510.dp
+    val homeHeroHeightPx = remember(homeHeroHeight, density) { with(density) { homeHeroHeight.toPx() } }
+    val firstVisibleScrollPx by remember {
+        derivedStateOf {
+            if (lazyListState.firstVisibleItemIndex == 0) lazyListState.firstVisibleItemScrollOffset else 2400
+        }
+    }
+    val heroScrollOffsetFloat by remember(homeHeroHeightPx) {
+        derivedStateOf {
+            if (lazyListState.firstVisibleItemIndex == 0) {
+                lazyListState.firstVisibleItemScrollOffset.toFloat().coerceAtMost(homeHeroHeightPx)
+            } else {
+                homeHeroHeightPx
+            }
+        }
+    }
+    val stickyCollapseProgress by remember(homeHeroHeightPx) {
+        derivedStateOf {
+            (heroScrollOffsetFloat / (homeHeroHeightPx * 0.78f)).coerceIn(0f, 1f)
+        }
+    }
     val remoteConfigManager = remember(context) { RemoteConfigManager.getInstance(context) }
     val remoteConfig by remoteConfigManager.config.collectAsState()
     val accentColor = remember(remoteConfig.accentColorHex) { remoteConfig.resolvedAccentColor() }
@@ -187,8 +229,12 @@ fun HomeScreen(
         }
     }
 
-    // Always restore search bar when user scrolls back to the very top
-    LaunchedEffect(lazyListState) {
+    // Always restore search bar when user scrolls back to top or enables Immersive Sticky Scroll
+    LaunchedEffect(lazyListState, immersiveStickyScroll) {
+        if (immersiveStickyScroll) {
+            isSearchBarVisible = true
+            return@LaunchedEffect
+        }
         snapshotFlow { lazyListState.firstVisibleItemIndex == 0 && lazyListState.firstVisibleItemScrollOffset <= 15 }
             .collect { atTop ->
                 if (atTop) {
@@ -197,13 +243,14 @@ fun HomeScreen(
             }
     }
 
+    val effectiveSearchVisible = immersiveStickyScroll || isSearchBarVisible || searchQuery.isNotBlank()
     val searchBarOffset by animateDpAsState(
-        targetValue = if (isSearchBarVisible || searchQuery.isNotBlank()) 0.dp else (-140).dp,
+        targetValue = if (effectiveSearchVisible) 0.dp else (-140).dp,
         animationSpec = tween(durationMillis = 350, easing = FastOutSlowInEasing),
         label = "searchBarOffset"
     )
     val searchBarAlpha by animateFloatAsState(
-        targetValue = if (isSearchBarVisible || searchQuery.isNotBlank()) 1f else 0f,
+        targetValue = if (effectiveSearchVisible) 1f else 0f,
         animationSpec = tween(durationMillis = 300, easing = FastOutSlowInEasing),
         label = "searchBarAlpha"
     )
@@ -255,10 +302,48 @@ fun HomeScreen(
 
     val homeContentBackdrop = rememberLayerBackdrop()
 
+    LaunchedEffect(isSingleProviderMode, featuredItems, providerHeroPosts) {
+        if (activeHeroImageUrl.isNullOrBlank()) {
+            activeHeroImageUrl = if (isSingleProviderMode) {
+                providerHeroPosts.firstOrNull()?.imageUrl?.takeIf { it.isNotBlank() }
+            } else {
+                featuredItems.firstOrNull()?.let { it.fullBackdropUrl ?: it.fullPosterUrl }
+            }
+        }
+    }
+
+    val stickyHeroModifier = if (immersiveStickyScroll) {
+        Modifier
+            .zIndex(-1f)
+            .graphicsLayer {
+                translationY = heroScrollOffsetFloat
+                val shrink = lerp(1f, 0.93f, stickyCollapseProgress)
+                scaleX = shrink
+                scaleY = shrink
+                alpha = lerp(1f, 0.14f, stickyCollapseProgress)
+            }
+            .then(
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && stickyCollapseProgress > 0.02f) {
+                    Modifier.blur((stickyCollapseProgress * 10f).dp)
+                } else {
+                    Modifier
+                }
+            )
+    } else {
+        Modifier
+    }
+
+    val sheetSurfaceAlpha = if (!immersiveStickyScroll) {
+        if (ambientConfig.enabled) 0f else 1f
+    } else {
+        val base = if (ambientConfig.enabled) 0f else 1f
+        lerp(base, 1f, (stickyCollapseProgress * 3.2f).coerceIn(0f, 1f))
+    }
+
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .background(Color.Black)
+            .background(zenithColors.background)
     ) {
         // Pull to refresh container for entire Home screen
         PullToRefreshBox(
@@ -268,25 +353,37 @@ fun HomeScreen(
                 .fillMaxSize()
                 .layerBackdrop(homeContentBackdrop)
         ) {
+            AmbientPosterBackdropLayer(
+                imageUrl = activeHeroImageUrl,
+                config = ambientConfig,
+                heroHeight = homeHeroHeight,
+                scrollOffsetPx = { firstVisibleScrollPx },
+                modifier = Modifier.matchParentSize()
+            )
             LazyColumn(
                 state = lazyListState,
                 modifier = Modifier
                     .fillMaxSize()
                     .nestedScroll(nestedScrollConnection)
-                    .background(Color.Black),
+                    .background(if (ambientConfig.enabled) Color.Transparent else zenithColors.background),
                 contentPadding = PaddingValues(bottom = floatingBottomBarClearance())
             ) {
                 if (isSingleProviderMode) {
-                    if (providerHeroPosts.isNotEmpty()) {
+                    val hasProviderHero = providerHeroPosts.isNotEmpty()
+                    if (hasProviderHero) {
                         item(key = "vega_hero_$activeProviderId") {
-                            VegaProviderHeroSection(
-                                posts = providerHeroPosts,
-                                providerName = activeProviderName,
-                                accentColor = accentColor,
-                                showPlayButton = remoteConfig.features.showHeroPlayButton,
-                                playLabel = heroPlayLabel,
-                                onPlayClick = onVegaPostClick
-                            )
+                            Box(modifier = stickyHeroModifier) {
+                                VegaProviderHeroSection(
+                                    posts = providerHeroPosts,
+                                    providerName = activeProviderName,
+                                    accentColor = accentColor,
+                                    showPlayButton = remoteConfig.features.showHeroPlayButton,
+                                    playLabel = heroPlayLabel,
+                                    ambientEnabled = ambientConfig.enabled,
+                                    onActiveImageChanged = { activeHeroImageUrl = it },
+                                    onPlayClick = onVegaPostClick
+                                )
+                            }
                         }
                     } else {
                         item(key = "vega_hero_spacer_$activeProviderId") {
@@ -299,54 +396,68 @@ fun HomeScreen(
                     }
 
                     item(key = "vega_provider_badge_$activeProviderId") {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = 16.dp, vertical = 6.dp),
-                            verticalAlignment = Alignment.CenterVertically
+                        StickySheetRowContainer(
+                            immersiveStickyScroll = immersiveStickyScroll && hasProviderHero,
+                            sheetSurfaceAlpha = sheetSurfaceAlpha,
+                            collapseProgress = stickyCollapseProgress,
+                            showFeatherCap = hasProviderHero
                         ) {
-                            Surface(
-                                shape = RoundedCornerShape(999.dp),
-                                color = accentColor.copy(alpha = 0.16f),
-                                border = androidx.compose.foundation.BorderStroke(1.dp, accentColor.copy(alpha = 0.45f))
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 16.dp, vertical = 6.dp),
+                                verticalAlignment = Alignment.CenterVertically
                             ) {
-                                Text(
-                                    text = "Provider Mode · $activeProviderName only",
-                                    color = Color.White,
-                                    fontSize = 11.sp,
-                                    fontWeight = FontWeight.SemiBold,
-                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 5.dp)
-                                )
+                                Surface(
+                                    shape = RoundedCornerShape(999.dp),
+                                    color = accentColor.copy(alpha = 0.16f),
+                                    border = androidx.compose.foundation.BorderStroke(1.dp, accentColor.copy(alpha = 0.45f))
+                                ) {
+                                    Text(
+                                        text = "Provider Mode · $activeProviderName only",
+                                        color = zenithColors.textPrimary,
+                                        fontSize = 11.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 5.dp)
+                                    )
+                                }
                             }
                         }
                     }
 
                     if (!providerError.isNullOrBlank() && providerRows.all { it.posts.isEmpty() }) {
                         item(key = "vega_provider_error_$activeProviderId") {
-                            Column(
-                                horizontalAlignment = Alignment.CenterHorizontally,
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(horizontal = 24.dp, vertical = 48.dp)
+                            StickySheetRowContainer(
+                                immersiveStickyScroll = immersiveStickyScroll && hasProviderHero,
+                                sheetSurfaceAlpha = sheetSurfaceAlpha,
+                                collapseProgress = stickyCollapseProgress,
+                                showFeatherCap = false
                             ) {
-                                Text(
-                                    text = providerError ?: "Unable to load $activeProviderName",
-                                    color = Color(0xFFB8B8C6),
-                                    fontSize = 13.sp,
-                                    textAlign = TextAlign.Center
-                                )
-                                Spacer(modifier = Modifier.height(14.dp))
-                                Button(
-                                    onClick = { viewModel.loadHomeFeed(forceRefresh = true) },
-                                    colors = ButtonDefaults.buttonColors(containerColor = accentColor)
+                                Column(
+                                    horizontalAlignment = Alignment.CenterHorizontally,
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 24.dp, vertical = 48.dp)
                                 ) {
-                                    Icon(
-                                        imageVector = TablerIcons.Refresh,
-                                        contentDescription = null,
-                                        modifier = Modifier.size(16.dp)
+                                    Text(
+                                        text = providerError ?: "Unable to load $activeProviderName",
+                                        color = zenithColors.textSecondary,
+                                        fontSize = 13.sp,
+                                        textAlign = TextAlign.Center
                                     )
-                                    Spacer(modifier = Modifier.width(6.dp))
-                                    Text("Retry", color = Color.White, fontWeight = FontWeight.SemiBold)
+                                    Spacer(modifier = Modifier.height(14.dp))
+                                    Button(
+                                        onClick = { viewModel.loadHomeFeed(forceRefresh = true) },
+                                        colors = ButtonDefaults.buttonColors(containerColor = accentColor)
+                                    ) {
+                                        Icon(
+                                            imageVector = TablerIcons.Refresh,
+                                            contentDescription = null,
+                                            modifier = Modifier.size(16.dp)
+                                        )
+                                        Spacer(modifier = Modifier.width(6.dp))
+                                        Text("Retry", color = Color.White, fontWeight = FontWeight.SemiBold)
+                                    }
                                 }
                             }
                         }
@@ -355,18 +466,25 @@ fun HomeScreen(
                             items = providerRows,
                             key = { row -> "${activeProviderId}_${row.filter}_${row.title}" }
                         ) { row ->
-                            if (row.isLoading && row.posts.isEmpty()) {
-                                VegaCategoryLoadingRow(title = row.title)
-                            } else if (row.posts.isNotEmpty()) {
-                                VegaCategoryRow(
-                                    title = row.title,
-                                    posts = row.posts,
-                                    accentColor = accentColor,
-                                    onSeeAllClick = {
-                                        onOpenVegaCategory(activeProviderId, row.title, row.filter, row.posts)
-                                    },
-                                    onPostClick = onVegaPostClick
-                                )
+                            StickySheetRowContainer(
+                                immersiveStickyScroll = immersiveStickyScroll && hasProviderHero,
+                                sheetSurfaceAlpha = sheetSurfaceAlpha,
+                                collapseProgress = stickyCollapseProgress,
+                                showFeatherCap = false
+                            ) {
+                                if (row.isLoading && row.posts.isEmpty()) {
+                                    VegaCategoryLoadingRow(title = row.title)
+                                } else if (row.posts.isNotEmpty()) {
+                                    VegaCategoryRow(
+                                        title = row.title,
+                                        posts = row.posts,
+                                        accentColor = accentColor,
+                                        onSeeAllClick = {
+                                            onOpenVegaCategory(activeProviderId, row.title, row.filter, row.posts)
+                                        },
+                                        onPostClick = onVegaPostClick
+                                    )
+                                }
                             }
                         }
                     }
@@ -394,78 +512,119 @@ fun HomeScreen(
                     }
                 }
 
+                var isFirstSheetCapRendered = false
                 effectiveSectionOrder.forEach { sectionId ->
                     if (!remoteConfig.isSectionVisible(sectionId)) return@forEach
 
                     when (sectionId) {
                         RemoteUiConfig.SECTION_HERO -> {
                             item(key = "section_hero") {
-                                HeroBannerSection(
-                                    items = featuredItems,
-                                    accentColor = accentColor,
-                                    showPlayButton = remoteConfig.features.showHeroPlayButton,
-                                    playLabel = heroPlayLabel,
-                                    onPlayClick = { item ->
-                                        if (item.isTv) onTvClick(item.id) else onMovieClick(item.id)
-                                    }
-                                )
-                            }
-                            if (promoEnabled) {
-                                item(key = "remote_promo_banner") {
-                                    RemotePromoBannerCard(
-                                        banner = remoteConfig.promoBanner,
-                                        defaultAccent = accentColor,
-                                        onClick = { tmdbId, isTv ->
-                                            if (isTv) onTvClick(tmdbId) else onMovieClick(tmdbId)
+                                Box(modifier = stickyHeroModifier) {
+                                    HeroBannerSection(
+                                        items = featuredItems,
+                                        accentColor = accentColor,
+                                        showPlayButton = remoteConfig.features.showHeroPlayButton,
+                                        playLabel = heroPlayLabel,
+                                        ambientEnabled = ambientConfig.enabled,
+                                        onActiveImageChanged = { activeHeroImageUrl = it },
+                                        onPlayClick = { item ->
+                                            if (item.isTv) onTvClick(item.id) else onMovieClick(item.id)
                                         }
                                     )
+                                }
+                            }
+                            if (promoEnabled) {
+                                val showFeatherCap = !isFirstSheetCapRendered && heroVisibleInOrder
+                                isFirstSheetCapRendered = true
+                                item(key = "remote_promo_banner") {
+                                    StickySheetRowContainer(
+                                        immersiveStickyScroll = immersiveStickyScroll && heroVisibleInOrder,
+                                        sheetSurfaceAlpha = sheetSurfaceAlpha,
+                                        collapseProgress = stickyCollapseProgress,
+                                        showFeatherCap = showFeatherCap
+                                    ) {
+                                        RemotePromoBannerCard(
+                                            banner = remoteConfig.promoBanner,
+                                            defaultAccent = accentColor,
+                                            onClick = { tmdbId, isTv ->
+                                                if (isTv) onTvClick(tmdbId) else onMovieClick(tmdbId)
+                                            }
+                                        )
+                                    }
                                 }
                             }
                         }
 
                         RemoteUiConfig.SECTION_TRENDING -> {
                             if (trendingNow.isNotEmpty()) {
+                                val showFeatherCap = !isFirstSheetCapRendered && heroVisibleInOrder
+                                isFirstSheetCapRendered = true
                                 val title = remoteConfig.categoryTitle(sectionId, "Trending Now")
                                 item(key = "section_trending") {
-                                    MediaCategoryRow(
-                                        title = title,
-                                        items = trendingNow,
-                                        showTop10Badges = remoteConfig.features.showTop10Badges,
-                                        accentColor = accentColor,
-                                        onSeeAllClick = { onOpenCategory(title, trendingNow) },
-                                        onItemClick = openMediaItem
-                                    )
+                                    StickySheetRowContainer(
+                                        immersiveStickyScroll = immersiveStickyScroll && heroVisibleInOrder,
+                                        sheetSurfaceAlpha = sheetSurfaceAlpha,
+                                        collapseProgress = stickyCollapseProgress,
+                                        showFeatherCap = showFeatherCap
+                                    ) {
+                                        MediaCategoryRow(
+                                            title = title,
+                                            items = trendingNow,
+                                            showTop10Badges = remoteConfig.features.showTop10Badges,
+                                            accentColor = accentColor,
+                                            onSeeAllClick = { onOpenCategory(title, trendingNow) },
+                                            onItemClick = openMediaItem
+                                        )
+                                    }
                                 }
                             }
                         }
 
                         RemoteUiConfig.SECTION_CONTINUE_WATCHING -> {
                             if (continueWatchingList.isNotEmpty()) {
+                                val showFeatherCap = !isFirstSheetCapRendered && heroVisibleInOrder
+                                isFirstSheetCapRendered = true
                                 item(key = "section_continue_watching") {
-                                    ContinueWatchingRow(
-                                        items = continueWatchingList,
-                                        onInfoClick = { item ->
-                                            if (item.isTv) onTvClick(item.tmdbId) else onMovieClick(item.tmdbId)
-                                        },
-                                        onCardClick = { item ->
-                                            resumeTargetItem = item
-                                        }
-                                    )
+                                    StickySheetRowContainer(
+                                        immersiveStickyScroll = immersiveStickyScroll && heroVisibleInOrder,
+                                        sheetSurfaceAlpha = sheetSurfaceAlpha,
+                                        collapseProgress = stickyCollapseProgress,
+                                        showFeatherCap = showFeatherCap
+                                    ) {
+                                        ContinueWatchingRow(
+                                            items = continueWatchingList,
+                                            onInfoClick = { item ->
+                                                if (item.isTv) onTvClick(item.tmdbId) else onMovieClick(item.tmdbId)
+                                            },
+                                            onCardClick = { item ->
+                                                resumeTargetItem = item
+                                            }
+                                        )
+                                    }
                                 }
                             }
                         }
 
                         RemoteUiConfig.SECTION_POPULAR -> {
                             if (popularItems.isNotEmpty()) {
+                                val showFeatherCap = !isFirstSheetCapRendered && heroVisibleInOrder
+                                isFirstSheetCapRendered = true
                                 val title = remoteConfig.categoryTitle(sectionId, "Popular")
                                 item(key = "section_popular") {
-                                    MediaCategoryRow(
-                                        title = title,
-                                        items = popularItems,
-                                        accentColor = accentColor,
-                                        onSeeAllClick = { onOpenCategory(title, popularItems) },
-                                        onItemClick = openMediaItem
-                                    )
+                                    StickySheetRowContainer(
+                                        immersiveStickyScroll = immersiveStickyScroll && heroVisibleInOrder,
+                                        sheetSurfaceAlpha = sheetSurfaceAlpha,
+                                        collapseProgress = stickyCollapseProgress,
+                                        showFeatherCap = showFeatherCap
+                                    ) {
+                                        MediaCategoryRow(
+                                            title = title,
+                                            items = popularItems,
+                                            accentColor = accentColor,
+                                            onSeeAllClick = { onOpenCategory(title, popularItems) },
+                                            onItemClick = openMediaItem
+                                        )
+                                    }
                                 }
                             }
                         }
@@ -476,16 +635,25 @@ fun HomeScreen(
                                 val (genreId, defaultTitle, defaultSeeAll) = builtIn
                                 val items = genreItems[genreId].orEmpty()
                                 if (items.isNotEmpty()) {
+                                    val showFeatherCap = !isFirstSheetCapRendered && heroVisibleInOrder
+                                    isFirstSheetCapRendered = true
                                     val title = remoteConfig.categoryTitle(sectionId, defaultTitle)
                                     val seeAllTitle = remoteConfig.categoryTitles[sectionId]?.takeIf { it.isNotBlank() } ?: defaultSeeAll
                                     item(key = "section_$sectionId") {
-                                        MediaCategoryRow(
-                                            title = title,
-                                            items = items,
-                                            accentColor = accentColor,
-                                            onSeeAllClick = { onOpenCategory(seeAllTitle, items) },
-                                            onItemClick = openMediaItem
-                                        )
+                                        StickySheetRowContainer(
+                                            immersiveStickyScroll = immersiveStickyScroll && heroVisibleInOrder,
+                                            sheetSurfaceAlpha = sheetSurfaceAlpha,
+                                            collapseProgress = stickyCollapseProgress,
+                                            showFeatherCap = showFeatherCap
+                                        ) {
+                                            MediaCategoryRow(
+                                                title = title,
+                                                items = items,
+                                                accentColor = accentColor,
+                                                onSeeAllClick = { onOpenCategory(seeAllTitle, items) },
+                                                onItemClick = openMediaItem
+                                            )
+                                        }
                                     }
                                 }
                             } else {
@@ -493,15 +661,24 @@ fun HomeScreen(
                                 if (customCat != null) {
                                     val items = genreItems[customCat.genreId].orEmpty()
                                     if (items.isNotEmpty()) {
+                                        val showFeatherCap = !isFirstSheetCapRendered && heroVisibleInOrder
+                                        isFirstSheetCapRendered = true
                                         val title = remoteConfig.categoryTitle(customCat.id, customCat.title)
                                         item(key = "section_custom_${customCat.id}") {
-                                            MediaCategoryRow(
-                                                title = title,
-                                                items = items,
-                                                accentColor = accentColor,
-                                                onSeeAllClick = { onOpenCategory(title, items) },
-                                                onItemClick = openMediaItem
-                                            )
+                                            StickySheetRowContainer(
+                                                immersiveStickyScroll = immersiveStickyScroll && heroVisibleInOrder,
+                                                sheetSurfaceAlpha = sheetSurfaceAlpha,
+                                                collapseProgress = stickyCollapseProgress,
+                                                showFeatherCap = showFeatherCap
+                                            ) {
+                                                MediaCategoryRow(
+                                                    title = title,
+                                                    items = items,
+                                                    accentColor = accentColor,
+                                                    onSeeAllClick = { onOpenCategory(title, items) },
+                                                    onItemClick = openMediaItem
+                                                )
+                                            }
                                         }
                                     }
                                 }
@@ -511,6 +688,25 @@ fun HomeScreen(
                 }
                 }
             }
+        }
+
+        // Subtle feathered header backing beneath fixed search bar as scrolled rows pass underneath
+        if (immersiveStickyScroll && remoteConfig.features.showSearchBar && stickyCollapseProgress > 0.02f) {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .statusBarsPadding()
+                    .height(74.dp)
+                    .background(
+                        Brush.verticalGradient(
+                            colors = listOf(
+                                zenithColors.background.copy(alpha = 0.88f * stickyCollapseProgress),
+                                zenithColors.background.copy(alpha = 0.48f * stickyCollapseProgress),
+                                Color.Transparent
+                            )
+                        )
+                    )
+            )
         }
 
         // Floating Liquid Glass Global Search Bar over Hero Banner
@@ -533,12 +729,12 @@ fun HomeScreen(
                         blurRadius = 16.dp,
                         refractionHeight = 10.dp,
                         refractionAmount = 22.dp,
-                        surfaceTint = Color(0xFF14151E).copy(alpha = 0.54f),
-                        fallbackTint = Color(0xFF14151E).copy(alpha = 0.88f),
-                        highlightAlpha = 0.65f,
+                        surfaceTint = zenithColors.glassSurfaceTint,
+                        fallbackTint = zenithColors.glassFallbackTint,
+                        highlightAlpha = if (zenithColors.isDark) 0.65f else 0.45f,
                         shadowRadius = 16.dp,
                         shadowAlpha = 0.45f,
-                        innerShadowColor = Color.White.copy(alpha = 0.14f)
+                        innerShadowColor = if (zenithColors.isDark) Color.White.copy(alpha = 0.14f) else Color.Black.copy(alpha = 0.04f)
                     )
             ) {
                 Row(
@@ -550,7 +746,7 @@ fun HomeScreen(
                     Icon(
                         imageVector = TablerIcons.Search,
                         contentDescription = "Search",
-                        tint = Color.White.copy(alpha = 0.85f),
+                        tint = zenithColors.textPrimary.copy(alpha = 0.85f),
                         modifier = Modifier.size(20.dp)
                     )
 
@@ -564,7 +760,7 @@ fun HomeScreen(
                                 } else {
                                     remoteConfig.label("search_hint", "Search movies, TV series, genres, artist...")
                                 },
-                                color = Color.White.copy(alpha = 0.5f),
+                                color = zenithColors.textSecondary,
                                 fontSize = 13.sp,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis
@@ -575,7 +771,7 @@ fun HomeScreen(
                             onValueChange = { viewModel.onSearchQueryChanged(it) },
                             singleLine = true,
                             textStyle = TextStyle(
-                                color = Color.White,
+                                color = zenithColors.textPrimary,
                                 fontSize = 14.sp,
                                 fontWeight = FontWeight.Medium
                             ),
@@ -601,7 +797,7 @@ fun HomeScreen(
                             Icon(
                                 imageVector = TablerIcons.X,
                                 contentDescription = "Clear",
-                                tint = Color.White.copy(alpha = 0.8f),
+                                tint = zenithColors.textPrimary.copy(alpha = 0.8f),
                                 modifier = Modifier.size(16.dp)
                             )
                         }
@@ -626,12 +822,12 @@ fun HomeScreen(
                             blurRadius = 20.dp,
                             refractionHeight = 12.dp,
                             refractionAmount = 24.dp,
-                            surfaceTint = Color(0xFF12131C).copy(alpha = 0.68f),
-                            fallbackTint = Color(0xEC14141E),
-                            highlightAlpha = 0.56f,
+                            surfaceTint = zenithColors.glassModalTint,
+                            fallbackTint = zenithColors.glassModalFallbackTint,
+                            highlightAlpha = if (zenithColors.isDark) 0.56f else 0.40f,
                             shadowRadius = 20.dp,
                             shadowAlpha = 0.55f,
-                            innerShadowColor = Color.White.copy(alpha = 0.10f)
+                            innerShadowColor = if (zenithColors.isDark) Color.White.copy(alpha = 0.10f) else Color.Black.copy(alpha = 0.04f)
                         )
                         .clip(RoundedCornerShape(20.dp))
                 ) {
@@ -803,7 +999,7 @@ private fun SearchResultRow(
         Column(modifier = Modifier.weight(1f)) {
             Text(
                 text = title,
-                color = Color.White,
+                color = ZenithTheme.colors.textPrimary,
                 fontSize = 14.sp,
                 fontWeight = FontWeight.Bold,
                 maxLines = 1,
@@ -811,7 +1007,7 @@ private fun SearchResultRow(
             )
             Text(
                 text = subtitle,
-                color = Color(0xFFA0A0B0),
+                color = ZenithTheme.colors.textSecondary,
                 fontSize = 12.sp
             )
         }
@@ -834,6 +1030,54 @@ private fun SearchResultRow(
 /**
  * 1. Hero Section — Top Trending Movies & TV Series Banner
  */
+@Composable
+private fun StickySheetRowContainer(
+    immersiveStickyScroll: Boolean,
+    sheetSurfaceAlpha: Float,
+    collapseProgress: Float,
+    showFeatherCap: Boolean,
+    content: @Composable () -> Unit
+) {
+    if (!immersiveStickyScroll) {
+        content()
+        return
+    }
+    val zenithColors = ZenithTheme.colors
+    val sheetCorner = (22f * (1f - (collapseProgress * 0.5f).coerceIn(0f, 1f))).dp
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .zIndex(2f)
+            .let { mod ->
+                if (showFeatherCap) {
+                    val shape = RoundedCornerShape(topStart = sheetCorner, topEnd = sheetCorner)
+                    mod
+                        .clip(shape)
+                        .background(zenithColors.background.copy(alpha = sheetSurfaceAlpha), shape)
+                } else {
+                    mod.background(zenithColors.background.copy(alpha = sheetSurfaceAlpha))
+                }
+            }
+    ) {
+        if (showFeatherCap && sheetSurfaceAlpha > 0.05f) {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(10.dp)
+                    .background(
+                        Brush.verticalGradient(
+                            colors = listOf(
+                                zenithColors.textPrimary.copy(alpha = 0.06f * sheetSurfaceAlpha),
+                                Color.Transparent
+                            )
+                        )
+                    )
+            )
+        }
+        content()
+    }
+}
+
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun HeroBannerSection(
@@ -841,12 +1085,19 @@ private fun HeroBannerSection(
     accentColor: Color = Color(0xFFE50914),
     showPlayButton: Boolean = true,
     playLabel: String = "Play",
+    ambientEnabled: Boolean = false,
+    onActiveImageChanged: (String?) -> Unit = {},
     onPlayClick: (HeroBannerItem) -> Unit
 ) {
     if (items.isEmpty()) return
 
     val context = androidx.compose.ui.platform.LocalContext.current
     val pagerState = rememberPagerState(pageCount = { items.size })
+
+    LaunchedEffect(pagerState.currentPage, items) {
+        val current = items.getOrNull(pagerState.currentPage)
+        onActiveImageChanged(current?.fullBackdropUrl ?: current?.fullPosterUrl)
+    }
 
     // Auto-advance every 5 seconds
     LaunchedEffect(pagerState.pageCount) {
@@ -887,7 +1138,9 @@ private fun HeroBannerSection(
                         model = item.fullBackdropUrl ?: item.fullPosterUrl,
                         contentDescription = item.title,
                         contentScale = ContentScale.Crop,
-                        modifier = Modifier.fillMaxSize()
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .heroAmbientEdgeFade(ambientEnabled)
                     )
 
                     // Top Status Bar Gradient Scrim
@@ -906,22 +1159,8 @@ private fun HeroBannerSection(
                             )
                     )
 
-                    // Bottom Cinematic Fade-to-Black Scrim
-                    Box(
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .background(
-                                Brush.verticalGradient(
-                                    colors = listOf(
-                                        Color.Transparent,
-                                        Color.Transparent,
-                                        Color.Black.copy(alpha = 0.4f),
-                                        Color.Black.copy(alpha = 0.85f),
-                                        Color.Black
-                                    )
-                                )
-                            )
-                    )
+                    // Bottom Cinematic Fade-to-Black / Ambient Melt Scrim
+                    HeroBottomAmbientScrim(ambientEnabled = ambientEnabled)
                 }
 
                 // Title Information Overlay
@@ -1082,6 +1321,7 @@ private fun RemotePromoBannerCard(
     }
     val hasActionTarget = banner.tmdbId != null && banner.tmdbId > 0
 
+    val zenithColors = ZenithTheme.colors
     Surface(
         modifier = Modifier
             .fillMaxWidth()
@@ -1095,7 +1335,7 @@ private fun RemotePromoBannerCard(
                 }
             ),
         shape = RoundedCornerShape(16.dp),
-        color = Color(0xFF14151E),
+        color = zenithColors.surface,
         border = androidx.compose.foundation.BorderStroke(1.dp, bannerAccent.copy(alpha = 0.45f))
     ) {
         Row(
@@ -1105,7 +1345,7 @@ private fun RemotePromoBannerCard(
                     Brush.horizontalGradient(
                         colors = listOf(
                             bannerAccent.copy(alpha = 0.16f),
-                            Color(0xFF14151E)
+                            zenithColors.surface
                         )
                     )
                 )
@@ -1116,7 +1356,7 @@ private fun RemotePromoBannerCard(
                 if (banner.title.isNotBlank()) {
                     Text(
                         text = banner.title,
-                        color = Color.White,
+                        color = zenithColors.textPrimary,
                         fontSize = 15.sp,
                         fontWeight = FontWeight.Bold
                     )
@@ -1125,7 +1365,7 @@ private fun RemotePromoBannerCard(
                     Spacer(modifier = Modifier.height(3.dp))
                     Text(
                         text = banner.message,
-                        color = Color(0xFFC2C6D2),
+                        color = zenithColors.textSecondary,
                         fontSize = 12.sp,
                         lineHeight = 16.sp
                     )
@@ -1183,7 +1423,7 @@ private fun MediaCategoryRow(
         ) {
             Text(
                 text = title,
-                color = Color.White,
+                color = ZenithTheme.colors.textPrimary,
                 fontSize = 18.sp,
                 fontWeight = FontWeight.Bold,
                 letterSpacing = 0.2.sp
@@ -1246,7 +1486,7 @@ private fun ContinueWatchingRow(
         ) {
             Text(
                 text = "Continue Watching",
-                color = Color.White,
+                color = ZenithTheme.colors.textPrimary,
                 fontSize = 18.sp,
                 fontWeight = FontWeight.Bold,
                 letterSpacing = 0.2.sp
@@ -1371,7 +1611,7 @@ private fun ContinueWatchingCard(
         // Title
         Text(
             text = item.title,
-            color = Color.White,
+            color = ZenithTheme.colors.textPrimary,
             fontSize = 12.5.sp,
             fontWeight = FontWeight.SemiBold,
             maxLines = 1,
@@ -1382,7 +1622,7 @@ private fun ContinueWatchingCard(
         val subtitle = if (item.isTv) "S${item.season}:E${item.episode} • ${item.formattedRemainingTime}" else item.formattedRemainingTime
         Text(
             text = subtitle,
-            color = Color(0xFFA0A0B0),
+            color = ZenithTheme.colors.textSecondary,
             fontSize = 11.sp,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis
@@ -1398,13 +1638,14 @@ private fun ResumeOrStartOverDialog(
     onStartOver: () -> Unit
 ) {
     val context = androidx.compose.ui.platform.LocalContext.current
+    val zenithColors = ZenithTheme.colors
     androidx.compose.ui.window.Dialog(
         onDismissRequest = onDismiss
     ) {
         Surface(
             shape = RoundedCornerShape(16.dp),
-            color = Color(0xFF161622),
-            border = androidx.compose.foundation.BorderStroke(1.dp, Color(0xFF2E2E3E)),
+            color = zenithColors.surface,
+            border = androidx.compose.foundation.BorderStroke(1.dp, zenithColors.cardBorder),
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(horizontal = 8.dp)
@@ -1421,7 +1662,7 @@ private fun ResumeOrStartOverDialog(
                 ) {
                     Text(
                         text = if (item.isTv) "CONTINUE TV SHOW" else "CONTINUE MOVIE",
-                        color = Color(0xFFB0B0C0),
+                        color = zenithColors.textSecondary,
                         fontSize = 11.5.sp,
                         fontWeight = FontWeight.Bold,
                         letterSpacing = 0.8.sp
@@ -1436,7 +1677,7 @@ private fun ResumeOrStartOverDialog(
                         Icon(
                             imageVector = Icons.Default.Close,
                             contentDescription = "Close",
-                            tint = Color(0xFF9090A0),
+                            tint = zenithColors.textSecondary,
                             modifier = Modifier.size(18.dp)
                         )
                     }
@@ -1447,7 +1688,7 @@ private fun ResumeOrStartOverDialog(
                 // Title
                 Text(
                     text = item.title,
-                    color = Color.White,
+                    color = zenithColors.textPrimary,
                     fontSize = 18.sp,
                     fontWeight = FontWeight.Bold,
                     textAlign = TextAlign.Center,
@@ -1471,7 +1712,7 @@ private fun ResumeOrStartOverDialog(
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .background(Color(0xFF0F0F18), RoundedCornerShape(10.dp))
+                        .background(zenithColors.surfaceElevated, RoundedCornerShape(10.dp))
                         .padding(12.dp)
                 ) {
                     Row(
@@ -1480,13 +1721,13 @@ private fun ResumeOrStartOverDialog(
                     ) {
                         Text(
                             text = "Stopped at ${item.formattedPosition}",
-                            color = Color(0xFFD0D0E0),
+                            color = zenithColors.textPrimary,
                             fontSize = 12.5.sp,
                             fontWeight = FontWeight.Medium
                         )
                         Text(
                             text = item.formattedRemainingTime,
-                            color = Color(0xFF888898),
+                            color = zenithColors.textSecondary,
                             fontSize = 12.sp
                         )
                     }
@@ -1498,7 +1739,7 @@ private fun ResumeOrStartOverDialog(
                             .fillMaxWidth()
                             .height(5.dp)
                             .clip(RoundedCornerShape(3.dp))
-                            .background(Color(0xFF282836))
+                            .background(zenithColors.divider)
                     ) {
                         Box(
                             modifier = Modifier
@@ -1512,7 +1753,7 @@ private fun ResumeOrStartOverDialog(
                 Spacer(modifier = Modifier.height(20.dp))
 
                 LiquidGlassDarkCanvas(
-                    color = Color(0xFF161622),
+                    color = zenithColors.surface,
                     modifier = Modifier.fillMaxWidth()
                 ) { dialogGlassBackdrop ->
                     Column(modifier = Modifier.fillMaxWidth()) {
@@ -1562,13 +1803,13 @@ private fun ResumeOrStartOverDialog(
                             Icon(
                                 imageVector = TablerIcons.Refresh,
                                 contentDescription = "Start Over",
-                                tint = Color(0xFFD0D0E0),
+                                tint = zenithColors.textSecondary,
                                 modifier = Modifier.size(18.dp)
                             )
                             Spacer(modifier = Modifier.width(6.dp))
                             Text(
                                 text = "Start Over from Beginning",
-                                color = Color.White,
+                                color = zenithColors.textPrimary,
                                 fontSize = 14.sp,
                                 fontWeight = FontWeight.SemiBold
                             )
@@ -1588,11 +1829,17 @@ private fun VegaProviderHeroSection(
     accentColor: Color = Color(0xFFE50914),
     showPlayButton: Boolean = true,
     playLabel: String = "Play",
+    ambientEnabled: Boolean = false,
+    onActiveImageChanged: (String?) -> Unit = {},
     onPlayClick: (VegaPost) -> Unit
 ) {
     if (posts.isEmpty()) return
     val context = LocalContext.current
     val pagerState = rememberPagerState(pageCount = { posts.size })
+
+    LaunchedEffect(pagerState.currentPage, posts) {
+        onActiveImageChanged(posts.getOrNull(pagerState.currentPage)?.imageUrl?.takeIf { it.isNotBlank() })
+    }
 
     LaunchedEffect(pagerState.pageCount) {
         if (pagerState.pageCount > 1) {
@@ -1630,7 +1877,9 @@ private fun VegaProviderHeroSection(
                         model = post.imageUrl.takeIf { it.isNotBlank() },
                         contentDescription = post.title,
                         contentScale = ContentScale.Crop,
-                        modifier = Modifier.fillMaxSize()
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .heroAmbientEdgeFade(ambientEnabled)
                     )
                     Box(
                         modifier = Modifier
@@ -1646,21 +1895,7 @@ private fun VegaProviderHeroSection(
                                 )
                             )
                     )
-                    Box(
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .background(
-                                Brush.verticalGradient(
-                                    colors = listOf(
-                                        Color.Transparent,
-                                        Color.Transparent,
-                                        Color.Black.copy(alpha = 0.45f),
-                                        Color.Black.copy(alpha = 0.88f),
-                                        Color.Black
-                                    )
-                                )
-                            )
-                    )
+                    HeroBottomAmbientScrim(ambientEnabled = ambientEnabled)
                 }
 
                 Column(
@@ -1788,7 +2023,7 @@ private fun VegaCategoryRow(
         ) {
             Text(
                 text = title,
-                color = Color.White,
+                color = ZenithTheme.colors.textPrimary,
                 fontSize = 18.sp,
                 fontWeight = FontWeight.Bold,
                 letterSpacing = 0.2.sp
@@ -1831,7 +2066,7 @@ private fun VegaCategoryLoadingRow(title: String) {
     ) {
         Text(
             text = title,
-            color = Color.White,
+            color = ZenithTheme.colors.textPrimary,
             fontSize = 18.sp,
             fontWeight = FontWeight.Bold,
             modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp)
@@ -1846,7 +2081,7 @@ private fun VegaCategoryLoadingRow(title: String) {
                     modifier = Modifier
                         .size(width = 114.dp, height = 171.dp)
                         .clip(RoundedCornerShape(8.dp))
-                        .background(Color(0xFF171720))
+                        .background(ZenithTheme.colors.shimmerBase)
                 )
             }
         }

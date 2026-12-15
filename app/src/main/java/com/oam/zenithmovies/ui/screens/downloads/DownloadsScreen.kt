@@ -73,6 +73,7 @@ import com.oam.zenithmovies.streaming.download.DownloadTracker
 import com.oam.zenithmovies.streaming.model.StreamItem
 import com.oam.zenithmovies.ui.screens.player.PlayerActivity
 import com.oam.zenithmovies.streaming.download.DownloadTracker.DownloadItemState
+import com.oam.zenithmovies.ui.theme.ZenithTheme
 import java.io.File
 import java.util.Locale
 
@@ -138,10 +139,11 @@ fun DownloadsScreen(
         refreshCompletedFiles()
     }
 
+    val zenithColors = ZenithTheme.colors
     Column(
         modifier = Modifier
             .fillMaxSize()
-            .background(Color.Black)
+            .background(zenithColors.background)
             .statusBarsPadding()
     ) {
         // Top Header
@@ -154,7 +156,7 @@ fun DownloadsScreen(
         ) {
             Text(
                 text = "Downloads",
-                color = Color.White,
+                color = zenithColors.textPrimary,
                 fontSize = 24.sp,
                 fontWeight = FontWeight.Bold
             )
@@ -166,7 +168,7 @@ fun DownloadsScreen(
                 Icon(
                     imageVector = TablerIcons.Refresh,
                     contentDescription = "Refresh",
-                    tint = Color(0xFFA0A0A0)
+                    tint = zenithColors.textSecondary
                 )
             }
         }
@@ -203,7 +205,7 @@ fun DownloadsScreen(
                 item {
                     Text(
                         text = "READY FOR OFFLINE WATCHING (${completedFiles.size})",
-                        color = Color(0xFFA0A0B0),
+                        color = zenithColors.textSecondary,
                         fontSize = 12.sp,
                         fontWeight = FontWeight.Bold,
                         letterSpacing = 0.8.sp,
@@ -214,7 +216,8 @@ fun DownloadsScreen(
                 items(completedFiles, key = { it.path }) { movie ->
                     Card(
                         shape = RoundedCornerShape(12.dp),
-                        colors = CardDefaults.cardColors(containerColor = Color(0xFF14141A)),
+                        colors = CardDefaults.cardColors(containerColor = zenithColors.surface),
+                        border = androidx.compose.foundation.BorderStroke(0.75.dp, zenithColors.cardBorder),
                         modifier = Modifier.fillMaxWidth()
                     ) {
                         Row(
@@ -225,14 +228,14 @@ fun DownloadsScreen(
                         ) {
                             Surface(
                                 shape = CircleShape,
-                                color = Color(0xFF1B2B1E),
+                                color = Color(0xFF4CAF50).copy(alpha = 0.16f),
                                 modifier = Modifier.size(36.dp)
                             ) {
                                 Box(contentAlignment = Alignment.Center) {
                                     Icon(
                                         imageVector = Icons.Default.CheckCircle,
                                         contentDescription = "Completed",
-                                        tint = Color(0xFF4CAF50),
+                                        tint = Color(0xFF2E9E44),
                                         modifier = Modifier.size(20.dp)
                                     )
                                 }
@@ -243,7 +246,7 @@ fun DownloadsScreen(
                             Column(modifier = Modifier.weight(1f)) {
                                 Text(
                                     text = movie.name,
-                                    color = Color.White,
+                                    color = zenithColors.textPrimary,
                                     fontSize = 14.sp,
                                     fontWeight = FontWeight.Bold,
                                     maxLines = 1,
@@ -253,7 +256,7 @@ fun DownloadsScreen(
                                 Row(verticalAlignment = Alignment.CenterVertically) {
                                     Text(
                                         text = "${movie.sizeText} • MP4 Video",
-                                        color = Color(0xFF888899),
+                                        color = zenithColors.textSecondary,
                                         fontSize = 12.sp
                                     )
                                     if (movie.audioInfo.isNotBlank()) {
@@ -305,7 +308,7 @@ fun DownloadsScreen(
                                 Icon(
                                     imageVector = TablerIcons.PlayerPlay,
                                     contentDescription = "Play",
-                                    tint = Color.White,
+                                    tint = zenithColors.textPrimary,
                                     modifier = Modifier.size(22.dp)
                                 )
                             }
@@ -347,7 +350,7 @@ fun DownloadsScreen(
                         ) {
                             Surface(
                                 shape = CircleShape,
-                                color = Color(0xFF1C1C24),
+                                color = zenithColors.surfaceElevated,
                                 modifier = Modifier.size(90.dp)
                             ) {
                                 Box(contentAlignment = Alignment.Center) {
@@ -364,7 +367,7 @@ fun DownloadsScreen(
 
                             Text(
                                 text = "Never Be Without Entertainment",
-                                color = Color.White,
+                                color = zenithColors.textPrimary,
                                 fontSize = 18.sp,
                                 fontWeight = FontWeight.Bold,
                                 textAlign = TextAlign.Center
@@ -374,7 +377,7 @@ fun DownloadsScreen(
 
                             Text(
                                 text = "Download movies and TV shows so you can watch offline anytime, anywhere without buffering.",
-                                color = Color(0xFF888888),
+                                color = zenithColors.textSecondary,
                                 fontSize = 13.sp,
                                 textAlign = TextAlign.Center,
                                 lineHeight = 18.sp
@@ -384,7 +387,9 @@ fun DownloadsScreen(
 
                             Button(
                                 onClick = onExploreClick,
-                                colors = ButtonDefaults.buttonColors(containerColor = Color.White),
+                                colors = ButtonDefaults.buttonColors(
+                                    containerColor = if (zenithColors.isDark) Color.White else Color(0xFF111319)
+                                ),
                                 shape = RoundedCornerShape(8.dp),
                                 modifier = Modifier
                                     .fillMaxWidth(0.7f)
@@ -392,7 +397,7 @@ fun DownloadsScreen(
                             ) {
                                 Text(
                                     text = "Find Something to Watch",
-                                    color = Color.Black,
+                                    color = if (zenithColors.isDark) Color.Black else Color.White,
                                     fontSize = 14.sp,
                                     fontWeight = FontWeight.Bold
                                 )
@@ -416,9 +421,11 @@ private fun ActiveDownloadCard(
     onCancel: () -> Unit
 ) {
     val context = LocalContext.current
+    val zenithColors = ZenithTheme.colors
     Card(
         shape = RoundedCornerShape(14.dp),
-        colors = CardDefaults.cardColors(containerColor = Color(0xFF171722)),
+        colors = CardDefaults.cardColors(containerColor = zenithColors.surface),
+        border = androidx.compose.foundation.BorderStroke(0.75.dp, zenithColors.cardBorder),
         modifier = Modifier.fillMaxWidth()
     ) {
         Column(modifier = Modifier.padding(14.dp)) {
@@ -431,7 +438,7 @@ private fun ActiveDownloadCard(
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
                         text = download.movieTitle,
-                        color = Color.White,
+                        color = zenithColors.textPrimary,
                         fontSize = 15.sp,
                         fontWeight = FontWeight.Bold,
                         maxLines = 1,
@@ -483,8 +490,8 @@ private fun ActiveDownloadCard(
             val progressFraction = (download.percent / 100f).coerceIn(0f, 1f)
             LinearProgressIndicator(
                 progress = { progressFraction },
-                color = if (download.isPaused) Color(0xFFFFD700) else Color(0xFFE50914),
-                trackColor = Color(0xFF282838),
+                color = if (download.isPaused) Color(0xFFD99A00) else Color(0xFFE50914),
+                trackColor = zenithColors.divider,
                 modifier = Modifier
                     .fillMaxWidth()
                     .height(8.dp)
@@ -502,14 +509,14 @@ private fun ActiveDownloadCard(
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Text(
                         text = "${download.percent}%",
-                        color = Color.White,
+                        color = zenithColors.textPrimary,
                         fontSize = 13.5.sp,
                         fontWeight = FontWeight.Bold
                     )
                     Spacer(modifier = Modifier.width(6.dp))
                     Text(
                         text = "• ${download.formattedDownloaded} / ${download.formattedTotal}",
-                        color = Color(0xFFA0A0B0),
+                        color = zenithColors.textSecondary,
                         fontSize = 12.sp
                     )
                 }
@@ -517,11 +524,11 @@ private fun ActiveDownloadCard(
                 if (download.totalSegments > 16) {
                     Surface(
                         shape = RoundedCornerShape(4.dp),
-                        color = Color(0xFF222232)
+                        color = zenithColors.surfaceElevated
                     ) {
                         Text(
                             text = "Seg ${download.currentSegment}/${download.totalSegments}",
-                            color = Color(0xFF94A3B8),
+                            color = zenithColors.textSecondary,
                             fontSize = 11.sp,
                             fontWeight = FontWeight.Medium,
                             modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
@@ -584,13 +591,13 @@ private fun ActiveDownloadCard(
                         Icon(
                             imageVector = Icons.Default.Timer,
                             contentDescription = null,
-                            tint = Color(0xFFA0A0B0),
+                            tint = zenithColors.textSecondary,
                             modifier = Modifier.size(13.dp)
                         )
                         Spacer(modifier = Modifier.width(4.dp))
                         Text(
                             text = "${download.formattedEta} left",
-                            color = Color(0xFFA0A0B0),
+                            color = zenithColors.textSecondary,
                             fontSize = 12.sp,
                             maxLines = 1
                         )
@@ -613,7 +620,7 @@ private fun ActiveDownloadCard(
                         onTogglePause()
                     },
                     shape = RoundedCornerShape(8.dp),
-                    color = Color(0xFF262636)
+                    color = zenithColors.surfaceElevated
                 ) {
                     Row(
                         modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
@@ -622,13 +629,13 @@ private fun ActiveDownloadCard(
                         Icon(
                             imageVector = if (download.isPaused) Icons.Default.PlayArrow else Icons.Default.Pause,
                             contentDescription = null,
-                            tint = Color.White,
+                            tint = zenithColors.textPrimary,
                             modifier = Modifier.size(14.dp)
                         )
                         Spacer(modifier = Modifier.width(6.dp))
                         Text(
                             text = if (download.isPaused) "Resume" else "Pause",
-                            color = Color.White,
+                            color = zenithColors.textPrimary,
                             fontSize = 12.sp,
                             fontWeight = FontWeight.SemiBold
                         )
@@ -644,7 +651,7 @@ private fun ActiveDownloadCard(
                         onCancel()
                     },
                     shape = RoundedCornerShape(8.dp),
-                    color = Color(0xFF321A1D)
+                    color = Color(0xFFE50914).copy(alpha = 0.14f)
                 ) {
                     Row(
                         modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),

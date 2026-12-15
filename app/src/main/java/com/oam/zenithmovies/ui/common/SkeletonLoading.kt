@@ -35,6 +35,7 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.unit.dp
+import com.oam.zenithmovies.ui.theme.ZenithTheme
 
 /**
  * Animated Shimmer Modifier that renders a fluid, premium cinematic ghost shimmer.
@@ -54,10 +55,11 @@ fun Modifier.shimmerEffect(
         label = "shimmerTranslate"
     )
 
+    val zenithColors = ZenithTheme.colors
     val shimmerColors = listOf(
-        Color(0xFF13131A),
-        Color(0xFF282836),
-        Color(0xFF13131A)
+        zenithColors.shimmerBase,
+        zenithColors.shimmerHighlight,
+        zenithColors.shimmerBase
     )
 
     val brush = Brush.linearGradient(
@@ -79,7 +81,7 @@ fun HomeScreenSkeleton() {
     Column(
         modifier = Modifier
             .fillMaxSize()
-            .background(Color.Black)
+            .background(ZenithTheme.colors.background)
     ) {
         // Hero Banner Skeleton
         Box(
@@ -190,7 +192,7 @@ fun DetailsScreenSkeleton() {
     Column(
         modifier = Modifier
             .fillMaxSize()
-            .background(Color.Black)
+            .background(ZenithTheme.colors.background)
     ) {
         // Hero backdrop placeholder
         Box(
@@ -358,7 +360,7 @@ fun GridPageSkeleton(
     Column(
         modifier = Modifier
             .fillMaxSize()
-            .background(Color.Black)
+            .background(ZenithTheme.colors.background)
             .statusBarsPadding()
     ) {
         // Header title

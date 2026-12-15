@@ -23,7 +23,8 @@ data class HapticConfig(
     val level: HapticLevel = HapticLevel.MEDIUM,
     val duration: HapticDuration = HapticDuration.NORMAL,
     val navigationHaptics: Boolean = true,
-    val playerHaptics: Boolean = true
+    val playerHaptics: Boolean = true,
+    val scrollHaptics: Boolean = true
 )
 
 class HapticPreferencesManager private constructor(context: Context) {
@@ -45,6 +46,7 @@ class HapticPreferencesManager private constructor(context: Context) {
         val durationName = prefs.getString(KEY_DURATION, HapticDuration.NORMAL.name) ?: HapticDuration.NORMAL.name
         val navHaptics = prefs.getBoolean(KEY_NAV_HAPTICS, true)
         val playerHaptics = prefs.getBoolean(KEY_PLAYER_HAPTICS, true)
+        val scrollHaptics = prefs.getBoolean(KEY_SCROLL_HAPTICS, true)
 
         val level = try {
             HapticLevel.valueOf(levelName)
@@ -63,7 +65,8 @@ class HapticPreferencesManager private constructor(context: Context) {
             level = level,
             duration = duration,
             navigationHaptics = navHaptics,
-            playerHaptics = playerHaptics
+            playerHaptics = playerHaptics,
+            scrollHaptics = scrollHaptics
         )
     }
 
@@ -92,6 +95,11 @@ class HapticPreferencesManager private constructor(context: Context) {
         _configFlow.value = _configFlow.value.copy(playerHaptics = enabled)
     }
 
+    fun setScrollHaptics(enabled: Boolean) {
+        prefs.edit().putBoolean(KEY_SCROLL_HAPTICS, enabled).apply()
+        _configFlow.value = _configFlow.value.copy(scrollHaptics = enabled)
+    }
+
     companion object {
         private const val PREFS_NAME = "zenith_haptic_preferences"
         private const val KEY_ENABLED = "haptic_enabled"
@@ -99,6 +107,7 @@ class HapticPreferencesManager private constructor(context: Context) {
         private const val KEY_DURATION = "haptic_duration"
         private const val KEY_NAV_HAPTICS = "haptic_nav"
         private const val KEY_PLAYER_HAPTICS = "haptic_player"
+        private const val KEY_SCROLL_HAPTICS = "haptic_scroll"
 
         @Volatile
         private var INSTANCE: HapticPreferencesManager? = null

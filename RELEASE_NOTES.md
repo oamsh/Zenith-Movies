@@ -1,13 +1,12 @@
 ### What's New
-- **Content Provider Switcher (42 Providers + Unified Mode)**: Browse and stream strictly from any individual catalog provider with search and Global / India / English / Anime filters, or use `All Providers (Default)` for Zenith's unified TMDB catalog with regional discovery.
-- **Liquid Glass UI System-Wide**: Upgraded Settings popups, OTA update modals, the player connecting screen (blurred artwork backdrop + live search status), and all in-app toast notifications to frosted Liquid Glass blur & refraction.
-- **Seamless Instant Quality Hot-Swap**: Dual-player preparation in ExoPlayer pre-buffers selected quality streams and hot-swaps smoothly without interrupting active playback.
-- **Smart Server Labels & Provider Preferences**: Clear server labels showing audio language, source provider, and media format, plus new Settings to **Hide Bad Qualities** (360p/480p/CAM) and customize **Stream Providers & Priority**.
-- **External Player Launch & Detailed Error Recovery**: Added one-tap external player support (VLC / MX Player) forwarding headers & cookies, alongside clear playback error cards.
-- **Automatic Startup OTA Update Checks**: Automatically checks for updates on every app launch — displaying a frosted glass toast (`No update available` / `Check for update failed`) or launching the Liquid Glass update downloader when a new build is available.
+- **Watch Trailer on Movies & TV Shows**: Added a dedicated Watch Trailer action on Movie and TV Show details screens powered by direct YouTube trailer resolution, automatically matching the currently selected TV season.
+- **Adaptive Poster Ambient Glow & Blur Reflection**: Added poster-sampled ambient color aura and frosted artwork reflection across Home and Details screens, with **Blur Reflection Only (`Reflection`)** and **`Vivid`** pre-selected by default under Appearance & Behavior.
+- **Immersive Sticky Scroll & Scroll Haptics**: Added an optional Immersive Sticky Scroll mode (pins Hero & search bar while feeds scroll smoothly and hides the floating bottom bar during real scroll gestures) plus configurable Scroll Haptics under Haptics & Vibration.
+- **Local Backup & Restore**: Replaced cloud/Google Drive sync with a full offline JSON backup & restore system (`Create Backup` / `Restore Backup`) preserving watch progress, server preferences, reliability stats, and all app settings.
+- **Clean About Footer**: Updated the Settings About section with version/build details and an animated *"Made with ❤️ By Oam"* footer.
 
 ### What's Fixed
-- **MovieBox Web & Stream Extraction**: Fixed MovieBox Web `X-Play-Fingerprint` request signing and improved multi-provider stream discovery, parallel probing speed, and HTTP range resilience.
-- **Cloudflare WAF & Anti-Censorship DNS**: Added an automated Cloudflare clearance cookie bridge and strengthened DoH / NAT64 / retry handling across mirror servers.
-- **MKV Seeking & Stall Watchdog**: Fixed chained Matroska seeking edge cases and improved stall recovery during playback.
-- **UI & Stability Cleanup**: Removed Streaming Diagnostics clutter from Settings and Player menus, cleaned up loading/error copy, and unified toast notifications across every screen.
+- **Accurate Trailer Resolution**: Restricted trailer lookup to YouTube to prevent non-matching short clips and fixed TV series trailer selection to match the active season.
+- **Unlimited Catalog Pagination**: Removed the 10-page cap in the Movies and TV Shows tabs so catalog grids load completely to the end of available pages.
+- **Smart Scroll & Navigation Behavior**: Fixed the floating bottom bar so taps never trigger auto-hide, restoring it immediately when scrolling stops, and cleaned up theme settings for consistent dark mode rendering.
+- **Backup & Permission Cleanup**: Removed Google Drive dependencies, the `GET_ACCOUNTS` permission, and unused cloud key config for a leaner, privacy-first build.

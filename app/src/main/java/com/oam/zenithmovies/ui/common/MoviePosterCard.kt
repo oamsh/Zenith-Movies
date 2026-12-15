@@ -37,6 +37,7 @@ import com.oam.zenithmovies.data.api.HomeMediaItem
 import com.oam.zenithmovies.data.api.MovieDto
 import com.oam.zenithmovies.data.api.TvDto
 import com.oam.zenithmovies.data.provider.vega.VegaPost
+import com.oam.zenithmovies.ui.theme.ZenithTheme
 
 /**
  * Shared internal poster card renderer to keep Movie, TV, and mixed Home cards visually consistent
@@ -53,6 +54,7 @@ private fun PosterCardContent(
     onClick: () -> Unit
 ) {
     val context = LocalContext.current
+    val zenithColors = ZenithTheme.colors
     Column(
         modifier = Modifier
             .width(cardWidth)
@@ -63,7 +65,7 @@ private fun PosterCardContent(
     ) {
         Card(
             shape = RoundedCornerShape(8.dp),
-            colors = CardDefaults.cardColors(containerColor = Color(0xFF14141A)),
+            colors = CardDefaults.cardColors(containerColor = zenithColors.surface),
             modifier = Modifier
                 .fillMaxWidth()
                 .aspectRatio(2f / 3f)
@@ -137,7 +139,7 @@ private fun PosterCardContent(
 
         Text(
             text = title,
-            color = Color(0xFFE0E0E0),
+            color = zenithColors.textPrimary,
             fontSize = 12.sp,
             fontWeight = FontWeight.Medium,
             maxLines = 1,
@@ -146,7 +148,7 @@ private fun PosterCardContent(
 
         Text(
             text = subtitle,
-            color = Color(0xFF757575),
+            color = zenithColors.textSecondary,
             fontSize = 11.sp,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis

@@ -56,6 +56,7 @@ import com.oam.zenithmovies.BuildConfig
 import com.oam.zenithmovies.data.update.OtaUiState
 import com.oam.zenithmovies.data.update.OtaUpdateManager
 import com.oam.zenithmovies.data.update.UpdateManifest
+import com.oam.zenithmovies.ui.theme.ZenithTheme
 import java.io.File
 import java.util.Locale
 
@@ -139,7 +140,7 @@ fun OtaUpdateModalHost(
             Spacer(modifier = Modifier.height(12.dp))
             Text(
                 text = "Android requires your permission to let Zenith Movies install verified APK updates. Tap below to open App Install Settings, enable 'Allow from this source', then return.",
-                color = Color(0xFFD0D2DC),
+                color = ZenithTheme.colors.textSecondary,
                 fontSize = 13.sp,
                 lineHeight = 19.sp
             )
@@ -153,10 +154,10 @@ fun OtaUpdateModalHost(
                         showUnknownSourcePrompt = false
                         pendingInstallFile = null
                     },
-                    border = BorderStroke(1.dp, Color.White.copy(alpha = 0.2f)),
+                    border = BorderStroke(1.dp, ZenithTheme.colors.cardBorder),
                     modifier = Modifier.weight(1f)
                 ) {
-                    Text("Not Now", color = Color.White)
+                    Text("Not Now", color = ZenithTheme.colors.textPrimary)
                 }
                 Button(
                     onClick = {
@@ -218,13 +219,13 @@ fun OtaUpdateModalHost(
                     val pct = (cur.progressFraction * 100f).toInt().coerceIn(0, 100)
                     Text(
                         text = "${formatMb(cur.downloadedBytes)} / ${formatMb(cur.totalBytes)} ($pct%)",
-                        color = Color(0xFFC5C7D4),
+                        color = ZenithTheme.colors.textSecondary,
                         fontSize = 12.sp
                     )
                 } else {
                     LinearProgressIndicator(
                         color = accentColor,
-                        trackColor = Color.White.copy(alpha = 0.14f),
+                        trackColor = ZenithTheme.colors.divider,
                         modifier = Modifier
                             .fillMaxWidth()
                             .height(6.dp)
@@ -233,7 +234,7 @@ fun OtaUpdateModalHost(
                     Spacer(modifier = Modifier.height(8.dp))
                     Text(
                         text = "${formatMb(cur.downloadedBytes)} downloaded...",
-                        color = Color(0xFFC5C7D4),
+                        color = ZenithTheme.colors.textSecondary,
                         fontSize = 12.sp
                     )
                 }
@@ -241,10 +242,10 @@ fun OtaUpdateModalHost(
                     Spacer(modifier = Modifier.height(14.dp))
                     OutlinedButton(
                         onClick = { otaManager.cancelDownload() },
-                        border = BorderStroke(1.dp, Color.White.copy(alpha = 0.2f)),
+                        border = BorderStroke(1.dp, ZenithTheme.colors.cardBorder),
                         modifier = Modifier.fillMaxWidth()
                     ) {
-                        Text("Cancel Download", color = Color.White)
+                        Text("Cancel Download", color = ZenithTheme.colors.textPrimary)
                     }
                 }
             }
@@ -265,13 +266,13 @@ fun OtaUpdateModalHost(
                     Column {
                         Text(
                             text = "Verifying APK Security...",
-                            color = Color.White,
+                            color = ZenithTheme.colors.textPrimary,
                             fontSize = 15.sp,
                             fontWeight = FontWeight.Bold
                         )
                         Text(
                             text = "Checking SHA-256 checksum & signing certificate",
-                            color = Color(0xFFB8BBCB),
+                            color = ZenithTheme.colors.textSecondary,
                             fontSize = 12.sp
                         )
                     }
@@ -293,7 +294,7 @@ fun OtaUpdateModalHost(
                 Spacer(modifier = Modifier.height(10.dp))
                 Text(
                     text = "SHA-256 checksum and app signature verified. Installing preserves all your watch history, servers, and downloads.",
-                    color = Color(0xFFD0D2DC),
+                    color = ZenithTheme.colors.textSecondary,
                     fontSize = 13.sp,
                     lineHeight = 18.sp
                 )
@@ -305,10 +306,10 @@ fun OtaUpdateModalHost(
                     if (!cur.isMandatory) {
                         OutlinedButton(
                             onClick = { otaManager.dismissOptionalUpdate() },
-                            border = BorderStroke(1.dp, Color.White.copy(alpha = 0.2f)),
+                            border = BorderStroke(1.dp, ZenithTheme.colors.cardBorder),
                             modifier = Modifier.weight(1f)
                         ) {
-                            Text("Later", color = Color.White)
+                            Text("Later", color = ZenithTheme.colors.textPrimary)
                         }
                     }
                     Button(
@@ -339,7 +340,7 @@ fun OtaUpdateModalHost(
                     Spacer(modifier = Modifier.height(10.dp))
                     Text(
                         text = cur.message,
-                        color = Color(0xFFD0D2DC),
+                        color = ZenithTheme.colors.textSecondary,
                         fontSize = 13.sp,
                         lineHeight = 18.sp
                     )
@@ -351,10 +352,10 @@ fun OtaUpdateModalHost(
                         if (!cur.isMandatory) {
                             OutlinedButton(
                                 onClick = { otaManager.resetErrorOrUpToDateState() },
-                                border = BorderStroke(1.dp, Color.White.copy(alpha = 0.2f)),
+                                border = BorderStroke(1.dp, ZenithTheme.colors.cardBorder),
                                 modifier = Modifier.weight(1f)
                             ) {
-                                Text("Close", color = Color.White)
+                                Text("Close", color = ZenithTheme.colors.textPrimary)
                             }
                         }
                         if (cur.canRetry && manifest != null) {
@@ -389,7 +390,7 @@ fun OtaUpdateModalHost(
                     Spacer(modifier = Modifier.height(10.dp))
                     Text(
                         text = "Zenith Movies v${cur.currentVersionName} (build ${cur.currentVersionCode}) is already the latest version available.",
-                        color = Color(0xFFD0D2DC),
+                        color = ZenithTheme.colors.textSecondary,
                         fontSize = 13.sp,
                         lineHeight = 18.sp
                     )
@@ -434,7 +435,7 @@ private fun UpdatePromptDialog(
         Spacer(modifier = Modifier.height(8.dp))
         Text(
             text = "Current: v${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE})  →  Latest: v${manifest.versionName} (${manifest.versionCode})",
-            color = Color(0xFFB4B7C8),
+            color = ZenithTheme.colors.textSecondary,
             fontSize = 12.sp
         )
         if (isMandatory) {
@@ -450,8 +451,8 @@ private fun UpdatePromptDialog(
             Spacer(modifier = Modifier.height(12.dp))
             Surface(
                 shape = RoundedCornerShape(12.dp),
-                color = Color.White.copy(alpha = 0.06f),
-                border = BorderStroke(0.75.dp, Color.White.copy(alpha = 0.14f)),
+                color = ZenithTheme.colors.surfaceElevated.copy(alpha = 0.65f),
+                border = BorderStroke(0.75.dp, ZenithTheme.colors.cardBorder),
                 modifier = Modifier
                     .fillMaxWidth()
                     .heightIn(max = 180.dp)
@@ -463,14 +464,14 @@ private fun UpdatePromptDialog(
                 ) {
                     Text(
                         text = "What's New",
-                        color = Color.White,
+                        color = ZenithTheme.colors.textPrimary,
                         fontSize = 12.sp,
                         fontWeight = FontWeight.Bold
                     )
                     Spacer(modifier = Modifier.height(4.dp))
                     Text(
                         text = manifest.releaseNotes,
-                        color = Color(0xFFD0D2DC),
+                        color = ZenithTheme.colors.textSecondary,
                         fontSize = 12.sp,
                         lineHeight = 17.sp
                     )
@@ -487,7 +488,7 @@ private fun UpdatePromptDialog(
                     onClick = onLater,
                     modifier = Modifier.weight(1f)
                 ) {
-                    Text("Update Later", color = Color(0xFFC5C7D4), fontWeight = FontWeight.Medium)
+                    Text("Update Later", color = ZenithTheme.colors.textSecondary, fontWeight = FontWeight.Medium)
                 }
             }
             Button(
@@ -515,8 +516,8 @@ private fun OtaGlassCardModal(
         blurRadius = 24.dp,
         refractionHeight = 14.dp,
         refractionAmount = 28.dp,
-        surfaceTint = Color(0xFF13141E).copy(alpha = 0.56f),
-        fallbackTint = Color(0xEE141520),
+        surfaceTint = ZenithTheme.colors.glassModalTint,
+        fallbackTint = ZenithTheme.colors.glassModalFallbackTint,
         highlightAlpha = 0.70f,
         shadowRadius = 28.dp,
         shadowAlpha = 0.64f,
@@ -559,7 +560,7 @@ private fun IconHeaderRow(
         Spacer(modifier = Modifier.width(12.dp))
         Text(
             text = title,
-            color = Color.White,
+            color = ZenithTheme.colors.textPrimary,
             fontSize = 17.sp,
             fontWeight = FontWeight.ExtraBold,
             modifier = Modifier.weight(1f)

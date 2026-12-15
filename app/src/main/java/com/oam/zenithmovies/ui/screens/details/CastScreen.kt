@@ -48,6 +48,7 @@ import androidx.compose.ui.platform.LocalContext
 import com.oam.zenithmovies.core.haptics.ZenithHaptics
 import com.oam.zenithmovies.ui.screens.main.floatingBottomBarClearance
 import com.oam.zenithmovies.data.api.CastMemberDto
+import com.oam.zenithmovies.ui.theme.ZenithTheme
 
 @Composable
 fun CastScreen(
@@ -59,10 +60,11 @@ fun CastScreen(
     val castBackdrop = rememberLayerBackdrop()
     val statusBarTop = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
 
+    val zenithColors = ZenithTheme.colors
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .background(Color.Black)
+            .background(zenithColors.background)
     ) {
         if (cast.isEmpty()) {
             Box(
@@ -74,7 +76,7 @@ fun CastScreen(
             ) {
                 Text(
                     text = "No cast information available.",
-                    color = Color(0xFF8E8E93),
+                    color = zenithColors.textSecondary,
                     fontSize = 14.sp
                 )
             }
@@ -108,8 +110,8 @@ fun CastScreen(
                 .background(
                     Brush.verticalGradient(
                         colors = listOf(
-                            Color.Black.copy(alpha = 0.88f),
-                            Color.Black.copy(alpha = 0.56f),
+                            zenithColors.headerScrim.copy(alpha = 0.88f),
+                            zenithColors.headerScrim.copy(alpha = 0.56f),
                             Color.Transparent
                         )
                     )
@@ -139,13 +141,13 @@ fun CastScreen(
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
                         text = "Cast",
-                        color = Color.White,
+                        color = zenithColors.textPrimary,
                         fontSize = 20.sp,
                         fontWeight = FontWeight.Bold
                     )
                     Text(
                         text = "$contentTitle • ${cast.size} Cast Members",
-                        color = Color(0xFFB0B0BC),
+                        color = zenithColors.textSecondary,
                         fontSize = 12.5.sp,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
@@ -161,10 +163,11 @@ private fun CastMemberRowItem(
     member: CastMemberDto,
     rank: Int
 ) {
+    val zenithColors = ZenithTheme.colors
     Surface(
-        color = Color(0xFF121218),
+        color = zenithColors.surface,
         shape = RoundedCornerShape(14.dp),
-        border = androidx.compose.foundation.BorderStroke(1.dp, Color(0xFF1F1F29)),
+        border = androidx.compose.foundation.BorderStroke(1.dp, zenithColors.cardBorder),
         modifier = Modifier.fillMaxWidth()
     ) {
         Row(
@@ -177,8 +180,8 @@ private fun CastMemberRowItem(
                 modifier = Modifier
                     .size(62.dp)
                     .clip(CircleShape)
-                    .background(Color(0xFF22222C))
-                    .border(1.dp, Color(0xFF323240), CircleShape),
+                    .background(zenithColors.surfaceElevated)
+                    .border(1.dp, zenithColors.cardBorder, CircleShape),
                 contentAlignment = Alignment.Center
             ) {
                 if (!member.fullProfileUrl.isNullOrBlank()) {
@@ -192,7 +195,7 @@ private fun CastMemberRowItem(
                     Icon(
                         imageVector = Icons.Default.Person,
                         contentDescription = member.name,
-                        tint = Color(0xFF707080),
+                        tint = zenithColors.textSecondary,
                         modifier = Modifier.size(30.dp)
                     )
                 }
@@ -203,7 +206,7 @@ private fun CastMemberRowItem(
             Column(modifier = Modifier.weight(1f)) {
                 Text(
                     text = member.name,
-                    color = Color.White,
+                    color = zenithColors.textPrimary,
                     fontSize = 15.5.sp,
                     fontWeight = FontWeight.Bold,
                     maxLines = 1,
@@ -218,7 +221,7 @@ private fun CastMemberRowItem(
                     } else {
                         member.knownForDepartment ?: "Actor"
                     },
-                    color = Color(0xFF9E9EA8),
+                    color = zenithColors.textSecondary,
                     fontSize = 13.sp,
                     maxLines = 2,
                     overflow = TextOverflow.Ellipsis
@@ -226,12 +229,12 @@ private fun CastMemberRowItem(
             }
 
             Surface(
-                color = Color(0xFF1E1E28),
+                color = zenithColors.surfaceElevated,
                 shape = RoundedCornerShape(6.dp)
             ) {
                 Text(
                     text = "#$rank",
-                    color = Color(0xFF8E8E93),
+                    color = zenithColors.textSecondary,
                     fontSize = 11.sp,
                     fontWeight = FontWeight.SemiBold,
                     modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)

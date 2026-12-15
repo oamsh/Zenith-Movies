@@ -2,12 +2,17 @@ package com.oam.zenithmovies.core.haptics
 
 import android.content.Context
 import android.os.Build
+import android.os.SystemClock
 import android.os.VibrationEffect
 import android.os.Vibrator
 import android.os.VibratorManager
 import kotlin.math.roundToLong
 
 object ZenithHaptics {
+
+    @Volatile
+    private var lastScrollTickAtMs: Long = 0L
+    private const val SCROLL_TICK_COOLDOWN_MS = 38L
 
     private fun getVibrator(context: Context): Vibrator? {
         return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
@@ -34,6 +39,7 @@ object ZenithHaptics {
     private fun vibrateOneShot(
         context: Context,
         baseDurationMs: Long,
+        amplitudeScale: Float = 1.0f,
         overrideLevel: HapticLevel? = null,
         overrideDuration: HapticDuration? = null
     ) {
@@ -48,7 +54,7 @@ object ZenithHaptics {
         val duration = overrideDuration ?: config.duration
 
         val durationMs = scaleDuration(baseDurationMs, duration)
-        val amplitude = getAmplitude(level)
+        val amplitude = (getAmplitude(level) * amplitudeScale).toInt().coerceIn(1, 255)
 
         try {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
@@ -109,6 +115,21 @@ object ZenithHaptics {
                 vibrator.vibrate(scaledTimings, -1)
             }
         } catch (_: Exception) {}
+    }
+
+    /**
+     * Crisp micro-detent tick while scrolling lists and carousels, rate-limited to avoid buzz.
+     */
+    fun scrollTick(context: Context) {
+        val prefs = HapticPreferencesManager.getInstance(context)
+        val config = prefs.currentConfig
+        if (!config.isEnabled || !config.scrollHaptics) return
+
+        val now = SystemClock.elapsedRealtime()
+        if (now - lastScrollTickAtMs < SCROLL_TICK_COOLDOWN_MS) return
+        lastScrollTickAtMs = now
+
+        vibrateOneShot(context, baseDurationMs = 5L, amplitudeScale = 0.60f)
     }
 
     /**

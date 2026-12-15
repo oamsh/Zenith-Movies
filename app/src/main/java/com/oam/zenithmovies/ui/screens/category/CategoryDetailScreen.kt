@@ -32,6 +32,7 @@ import kotlinx.coroutines.launch
 import com.oam.zenithmovies.data.provider.vega.VegaPost
 import com.oam.zenithmovies.data.provider.vega.VegaProviderRepository
 import com.oam.zenithmovies.ui.common.VegaPostCard
+import com.oam.zenithmovies.ui.common.ZenithToastManager
 import com.oam.zenithmovies.ui.screens.movies.PaginationBar
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -48,6 +49,7 @@ import com.oam.zenithmovies.data.api.HomeMediaItem
 import com.oam.zenithmovies.ui.common.HomeMediaPosterCard
 import com.oam.zenithmovies.ui.common.LiquidGlassIconButton
 import com.oam.zenithmovies.ui.screens.main.floatingBottomBarClearance
+import com.oam.zenithmovies.ui.theme.ZenithTheme
 import compose.icons.TablerIcons
 import compose.icons.tablericons.ArrowLeft
 
@@ -63,10 +65,11 @@ fun CategoryDetailScreen(
     val gridBackdrop = rememberLayerBackdrop()
     val statusBarTop = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
 
+    val zenithColors = ZenithTheme.colors
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .background(Color.Black)
+            .background(zenithColors.background)
     ) {
         // Full Vertical Scrolling Grid (3 Columns) captured for floating Liquid Glass Back button
         LazyVerticalGrid(
@@ -107,8 +110,8 @@ fun CategoryDetailScreen(
                 .background(
                     Brush.verticalGradient(
                         colors = listOf(
-                            Color.Black.copy(alpha = 0.88f),
-                            Color.Black.copy(alpha = 0.56f),
+                            zenithColors.headerScrim.copy(alpha = 0.88f),
+                            zenithColors.headerScrim.copy(alpha = 0.56f),
                             Color.Transparent
                         )
                     )
@@ -138,13 +141,13 @@ fun CategoryDetailScreen(
                 Column {
                     Text(
                         text = title,
-                        color = Color.White,
+                        color = zenithColors.textPrimary,
                         fontSize = 20.sp,
                         fontWeight = FontWeight.Bold
                     )
                     Text(
                         text = "${items.size} Titles • Full Collection",
-                        color = Color(0xFFB0B0BC),
+                        color = zenithColors.textSecondary,
                         fontSize = 12.sp
                     )
                 }
@@ -167,43 +170,54 @@ fun VegaCategoryDetailScreen(
     val statusBarTop = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
     val scope = rememberCoroutineScope()
     var currentPage by remember(providerId, filter) { mutableIntStateOf(1) }
+    var maxKnownPage by remember(providerId, filter) { mutableStateOf<Int?>(null) }
+    var lastLoadedPage by remember(providerId, filter) { mutableIntStateOf(if (initialPosts.isNotEmpty()) 1 else 0) }
     var posts by remember(providerId, filter) { mutableStateOf(initialPosts) }
     var isLoading by remember(providerId, filter) { mutableStateOf(initialPosts.isEmpty()) }
 
-    fun loadPage(page: Int) {
-        if (page == 1 && initialPosts.isNotEmpty() && currentPage == 1 && posts == initialPosts) {
-            return
-        }
-        isLoading = true
-        scope.launch {
+    LaunchedEffect(providerId, filter, currentPage) {
+        if (currentPage == 1 && initialPosts.isNotEmpty()) {
+            posts = initialPosts
+            lastLoadedPage = 1
+            isLoading = false
+        } else if (lastLoadedPage == currentPage && posts.isNotEmpty()) {
+            isLoading = false
+        } else {
+            isLoading = true
+            var fetchFailed = false
             val fetched = runCatching {
-                VegaProviderRepository.getPosts(providerId, filter, page)
-            }.getOrDefault(emptyList())
-            if (fetched.isNotEmpty() || page > 1) {
+                VegaProviderRepository.getPosts(providerId, filter, currentPage)
+            }.getOrElse {
+                fetchFailed = true
+                emptyList()
+            }
+            if (fetched.isNotEmpty()) {
                 posts = fetched
+                lastLoadedPage = currentPage
+            } else if (!fetchFailed && currentPage > 1 && posts.isNotEmpty()) {
+                val lastValid = (currentPage - 1).coerceAtLeast(1)
+                maxKnownPage = lastValid
+                lastLoadedPage = lastValid
+                currentPage = lastValid
+                ZenithToastManager.show(context, "Reached the last page (Page $lastValid)")
+            } else if (fetchFailed && currentPage > 1 && posts.isNotEmpty()) {
+                val prev = (currentPage - 1).coerceAtLeast(1)
+                lastLoadedPage = prev
+                currentPage = prev
+                ZenithToastManager.show(context, "Unable to load page $currentPage")
+            } else {
+                posts = fetched
+                lastLoadedPage = currentPage
             }
             isLoading = false
         }
     }
 
-    LaunchedEffect(providerId, filter, currentPage) {
-        if (currentPage == 1 && initialPosts.isNotEmpty()) {
-            posts = initialPosts
-            isLoading = false
-        } else {
-            isLoading = true
-            val fetched = runCatching {
-                VegaProviderRepository.getPosts(providerId, filter, currentPage)
-            }.getOrDefault(emptyList())
-            posts = fetched
-            isLoading = false
-        }
-    }
-
+    val zenithColors = ZenithTheme.colors
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .background(Color.Black)
+            .background(zenithColors.background)
     ) {
         if (isLoading && posts.isEmpty()) {
             Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
@@ -239,10 +253,10 @@ fun VegaCategoryDetailScreen(
                     item(span = { GridItemSpan(3) }) {
                         PaginationBar(
                             currentPage = currentPage,
+                            maxPages = maxKnownPage,
                             onPageSelected = { page ->
                                 if (currentPage != page) {
                                     currentPage = page
-                                    loadPage(page)
                                 }
                             }
                         )
@@ -258,8 +272,8 @@ fun VegaCategoryDetailScreen(
                 .background(
                     Brush.verticalGradient(
                         colors = listOf(
-                            Color.Black.copy(alpha = 0.88f),
-                            Color.Black.copy(alpha = 0.56f),
+                            zenithColors.headerScrim.copy(alpha = 0.88f),
+                            zenithColors.headerScrim.copy(alpha = 0.56f),
                             Color.Transparent
                         )
                     )
@@ -289,13 +303,13 @@ fun VegaCategoryDetailScreen(
                 Column {
                     Text(
                         text = title,
-                        color = Color.White,
+                        color = zenithColors.textPrimary,
                         fontSize = 20.sp,
                         fontWeight = FontWeight.Bold
                     )
                     Text(
                         text = "Page $currentPage · ${posts.size} Titles",
-                        color = Color(0xFFB0B0BC),
+                        color = zenithColors.textSecondary,
                         fontSize = 12.sp
                     )
                 }

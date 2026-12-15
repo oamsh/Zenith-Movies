@@ -44,6 +44,7 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.kyant.backdrop.backdrops.LayerBackdrop
+import com.oam.zenithmovies.ui.theme.ZenithTheme
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -171,7 +172,9 @@ fun LiquidGlassToastHost(
             exit = fadeOut(animationSpec = tween(durationMillis = 170)) +
                 scaleOut(targetScale = 0.94f, animationSpec = tween(durationMillis = 160))
         ) {
+            val zenithColors = ZenithTheme.colors
             val active = renderedToast ?: return@AnimatedVisibility
+            val isDark = zenithColors.isDark
             val glassModifier = if (backdrop != null) {
                 Modifier.liquidGlassSurface(
                     backdrop = backdrop,
@@ -179,26 +182,33 @@ fun LiquidGlassToastHost(
                     blurRadius = 22.dp,
                     refractionHeight = 10.dp,
                     refractionAmount = 22.dp,
-                    surfaceTint = Color(0xFF141622).copy(alpha = 0.56f),
-                    fallbackTint = Color(0xEC161826),
-                    highlightAlpha = 0.72f,
+                    surfaceTint = zenithColors.glassModalTint,
+                    fallbackTint = zenithColors.glassModalFallbackTint,
+                    highlightAlpha = if (isDark) 0.72f else 0.45f,
                     shadowRadius = 22.dp,
-                    shadowAlpha = 0.56f,
-                    innerShadowColor = Color.White.copy(alpha = 0.14f),
+                    shadowAlpha = if (isDark) 0.56f else 0.18f,
+                    innerShadowColor = if (isDark) Color.White.copy(alpha = 0.14f) else Color.Black.copy(alpha = 0.06f),
                     borderWidth = 0.85.dp
                 )
             } else {
                 Modifier
                     .clip(pillShape)
-                    .background(Color(0xEC161826), pillShape)
+                    .background(zenithColors.glassModalFallbackTint, pillShape)
                     .border(
                         width = 0.85.dp,
                         brush = Brush.verticalGradient(
-                            colors = listOf(
-                                Color.White.copy(alpha = 0.34f),
-                                Color.White.copy(alpha = 0.10f),
-                                Color.White.copy(alpha = 0.20f)
-                            )
+                            colors = if (isDark) {
+                                listOf(
+                                    Color.White.copy(alpha = 0.34f),
+                                    Color.White.copy(alpha = 0.10f),
+                                    Color.White.copy(alpha = 0.20f)
+                                )
+                            } else {
+                                listOf(
+                                    Color.Black.copy(alpha = 0.08f),
+                                    Color.Black.copy(alpha = 0.14f)
+                                )
+                            }
                         ),
                         shape = pillShape
                     )
@@ -219,7 +229,7 @@ fun LiquidGlassToastHost(
                 )
                 Text(
                     text = active.text,
-                    color = Color.White,
+                    color = zenithColors.textPrimary,
                     fontSize = 13.sp,
                     fontWeight = FontWeight.Medium,
                     lineHeight = 18.sp,

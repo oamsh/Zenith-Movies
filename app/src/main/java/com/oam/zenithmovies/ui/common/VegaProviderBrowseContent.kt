@@ -35,6 +35,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -48,6 +49,7 @@ import com.oam.zenithmovies.data.provider.vega.VegaProviderRepository
 import com.oam.zenithmovies.data.repository.CatalogProviderManager
 import com.oam.zenithmovies.ui.screens.main.floatingBottomBarClearance
 import com.oam.zenithmovies.ui.screens.movies.PaginationBar
+import com.oam.zenithmovies.ui.theme.ZenithTheme
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -63,6 +65,7 @@ fun VegaProviderBrowseContent(
     preferTvSections: Boolean,
     onPostClick: (VegaPost) -> Unit
 ) {
+    val context = LocalContext.current
     val providerName = remember(providerId) {
         CatalogProviderManager.getProviderInfo(providerId)?.displayName ?: providerId
     }
@@ -76,6 +79,8 @@ fun VegaProviderBrowseContent(
     var sections by remember(providerId, preferTvSections) { mutableStateOf<List<VegaCatalogSection>>(emptyList()) }
     var selectedSectionIndex by remember(providerId, preferTvSections) { mutableIntStateOf(0) }
     var currentPage by remember(providerId, preferTvSections) { mutableIntStateOf(1) }
+    var maxKnownPage by remember(providerId, preferTvSections) { mutableStateOf<Int?>(null) }
+    var lastLoadedKey by remember(providerId, preferTvSections) { mutableStateOf<Triple<String, Int, Int>?>(null) }
     var posts by remember(providerId, preferTvSections) { mutableStateOf<List<VegaPost>>(emptyList()) }
     var searchQuery by remember(providerId, preferTvSections) { mutableStateOf("") }
     var searchResults by remember(providerId, preferTvSections) { mutableStateOf<List<VegaPost>>(emptyList()) }
@@ -119,6 +124,8 @@ fun VegaProviderBrowseContent(
         sections = ordered
         selectedSectionIndex = 0
         currentPage = 1
+        maxKnownPage = null
+        lastLoadedKey = null
         if (ordered.isEmpty() && errorMessage == null) {
             isLoading = false
         }
@@ -127,27 +134,53 @@ fun VegaProviderBrowseContent(
     LaunchedEffect(providerId, sections, selectedSectionIndex, currentPage) {
         val activeSection = sections.getOrNull(selectedSectionIndex) ?: return@LaunchedEffect
         if (searchQuery.isNotBlank()) return@LaunchedEffect
+        val key = Triple(providerId, selectedSectionIndex, currentPage)
+        if (lastLoadedKey == key && posts.isNotEmpty()) return@LaunchedEffect
+
         isLoading = true
         errorMessage = null
+        var fetchFailed = false
         val fetched = runCatching {
             VegaProviderRepository.getPosts(providerId, activeSection.filter, currentPage)
         }.getOrElse { err ->
+            fetchFailed = true
             errorMessage = err.message ?: "Unable to fetch $providerName catalog"
             emptyList()
         }
-        posts = fetched
-        isLoading = false
-        gridState.scrollToItem(0)
+        if (fetched.isNotEmpty()) {
+            posts = fetched
+            lastLoadedKey = key
+            isLoading = false
+            gridState.scrollToItem(0)
+        } else if (!fetchFailed && currentPage > 1 && posts.isNotEmpty()) {
+            val lastValid = (currentPage - 1).coerceAtLeast(1)
+            maxKnownPage = lastValid
+            lastLoadedKey = Triple(providerId, selectedSectionIndex, lastValid)
+            currentPage = lastValid
+            isLoading = false
+            ZenithToastManager.show(context, "Reached the last page (Page $lastValid)")
+        } else if (fetchFailed && currentPage > 1 && posts.isNotEmpty()) {
+            val prev = (currentPage - 1).coerceAtLeast(1)
+            lastLoadedKey = Triple(providerId, selectedSectionIndex, prev)
+            currentPage = prev
+            isLoading = false
+            ZenithToastManager.show(context, "Unable to load page $currentPage")
+        } else {
+            posts = emptyList()
+            lastLoadedKey = key
+            isLoading = false
+        }
     }
 
     val isInSearch = searchQuery.isNotBlank()
     val displayPosts = if (isInSearch) searchResults else posts
     val chipLabels = remember(sections) { sections.map { it.title } }
 
+    val zenithColors = ZenithTheme.colors
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .background(Color.Black)
+            .background(zenithColors.background)
     ) {
         when {
             (isLoading || (isInSearch && isSearching)) && displayPosts.isEmpty() -> {
@@ -176,7 +209,7 @@ fun VegaProviderBrowseContent(
                             } else {
                                 errorMessage ?: "No items available in $providerName"
                             },
-                            color = Color(0xFFA8A8B8),
+                            color = zenithColors.textSecondary,
                             fontSize = 14.sp,
                             textAlign = TextAlign.Center
                         )
@@ -235,6 +268,7 @@ fun VegaProviderBrowseContent(
                         item(span = { GridItemSpan(3) }) {
                             PaginationBar(
                                 currentPage = currentPage,
+                                maxPages = maxKnownPage,
                                 onPageSelected = { page ->
                                     if (currentPage != page) {
                                         currentPage = page
@@ -254,8 +288,8 @@ fun VegaProviderBrowseContent(
                 .background(
                     Brush.verticalGradient(
                         colors = listOf(
-                            Color.Black.copy(alpha = 0.88f),
-                            Color.Black.copy(alpha = 0.62f),
+                            zenithColors.headerScrim.copy(alpha = 0.90f),
+                            zenithColors.headerScrim.copy(alpha = 0.65f),
                             Color.Transparent
                         )
                     )
@@ -268,7 +302,7 @@ fun VegaProviderBrowseContent(
         ) {
             Text(
                 text = "$screenTitle · $providerName",
-                color = Color.White,
+                color = zenithColors.textPrimary,
                 fontSize = 22.sp,
                 fontWeight = FontWeight.Bold,
                 modifier = Modifier.padding(start = 16.dp, top = 12.dp, bottom = 6.dp)
@@ -307,6 +341,8 @@ fun VegaProviderBrowseContent(
                         if (selectedSectionIndex != idx) {
                             selectedSectionIndex = idx
                             currentPage = 1
+                            maxKnownPage = null
+                            lastLoadedKey = null
                         }
                     },
                     modifier = Modifier.padding(top = 4.dp)

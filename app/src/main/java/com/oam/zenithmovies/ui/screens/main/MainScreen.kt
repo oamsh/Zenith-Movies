@@ -18,16 +18,30 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
+import androidx.compose.ui.input.nestedscroll.NestedScrollSource
+import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.unit.Velocity
+import androidx.compose.ui.unit.dp
+import com.oam.zenithmovies.data.repository.AppearancePreferencesManager
+import com.oam.zenithmovies.ui.theme.ZenithTheme
+import kotlin.math.abs
+import kotlinx.coroutines.delay
 import com.oam.zenithmovies.core.haptics.ZenithHaptics
 import com.oam.zenithmovies.data.api.CastMemberDto
 import com.oam.zenithmovies.data.api.HomeMediaItem
@@ -87,6 +101,65 @@ private sealed class ScreenUiState {
     data class DetailScreen(val route: DetailRoute, val depth: Int) : ScreenUiState()
 }
 
+internal data class ScrollReaction(
+    val shouldHideBar: Boolean,
+    val shouldTriggerHaptic: Boolean,
+    val hasVerticalMovement: Boolean
+)
+
+/**
+ * Pure Kotlin scroll-threshold and detent tracker.
+ * Prevents accidental taps or sub-threshold finger wobble from hiding the bottom navigation bar,
+ * ignores automated horizontal pager advances for haptics, and emits crisp spaced haptic ticks
+ * only on genuine consumed scroll travel.
+ */
+internal class SmartScrollBehaviorTracker(
+    private val hideThresholdPx: Float,
+    private val hapticStepPx: Float
+) {
+    private var verticalHideAccumPx: Float = 0f
+    private var hapticAccumPx: Float = 0f
+
+    fun onScrollConsumed(
+        consumedX: Float,
+        consumedY: Float,
+        isUserInput: Boolean,
+        isAlreadyHidden: Boolean
+    ): ScrollReaction {
+        val absY = abs(consumedY)
+        val absX = abs(consumedX)
+        val hasVerticalMovement = absY > 1.2f
+
+        if (hasVerticalMovement) {
+            verticalHideAccumPx += absY
+        }
+
+        val shouldHide = isAlreadyHidden || (hasVerticalMovement && verticalHideAccumPx >= hideThresholdPx)
+
+        val hapticDelta = (if (absY > 1.5f) absY else 0f) +
+            (if (isUserInput && absX > 1.5f) absX else 0f)
+        var triggerHaptic = false
+        if (hapticDelta > 0f) {
+            hapticAccumPx += hapticDelta
+            if (hapticAccumPx >= hapticStepPx) {
+                hapticAccumPx %= hapticStepPx
+                triggerHaptic = true
+            }
+        }
+
+        return ScrollReaction(
+            shouldHideBar = shouldHide,
+            shouldTriggerHaptic = triggerHaptic,
+            hasVerticalMovement = hasVerticalMovement
+        )
+    }
+
+    fun onScrollStopped() {
+        verticalHideAccumPx = 0f
+        hapticAccumPx = 0f
+    }
+}
+
 @Composable
 fun MainScreen() {
     val mainContext = androidx.compose.ui.platform.LocalContext.current
@@ -120,6 +193,76 @@ fun MainScreen() {
     }
 
     val context = LocalContext.current
+    val density = LocalDensity.current
+    val appearanceManager = remember(context) { AppearancePreferencesManager.getInstance(context) }
+    val appearanceConfig by appearanceManager.configFlow.collectAsState()
+
+    val hideThresholdPx = remember(density) { with(density) { 24.dp.toPx() } }
+    val hapticStepPx = remember(density) { with(density) { 56.dp.toPx() } }
+    val scrollTracker = remember(hideThresholdPx, hapticStepPx) {
+        SmartScrollBehaviorTracker(
+            hideThresholdPx = hideThresholdPx,
+            hapticStepPx = hapticStepPx
+        )
+    }
+
+    var isBottomBarScrollHidden by remember { mutableStateOf(false) }
+    var scrollActivityTick by remember { mutableIntStateOf(0) }
+
+    LaunchedEffect(selectedTab, currentDetailRoute, appearanceConfig.immersiveStickyScroll) {
+        isBottomBarScrollHidden = false
+        scrollTracker.onScrollStopped()
+        if (!appearanceConfig.immersiveStickyScroll || currentDetailRoute != null) {
+            scrollActivityTick = 0
+        }
+    }
+
+    LaunchedEffect(scrollActivityTick, appearanceConfig.immersiveStickyScroll) {
+        if (!appearanceConfig.immersiveStickyScroll || !isBottomBarScrollHidden) {
+            return@LaunchedEffect
+        }
+        delay(140L)
+        scrollTracker.onScrollStopped()
+        isBottomBarScrollHidden = false
+    }
+
+    val bottomBarScrollConnection = remember(appearanceConfig.immersiveStickyScroll, scrollTracker, context) {
+        object : NestedScrollConnection {
+            override fun onPostScroll(
+                consumed: Offset,
+                available: Offset,
+                source: NestedScrollSource
+            ): Offset {
+                val reaction = scrollTracker.onScrollConsumed(
+                    consumedX = consumed.x,
+                    consumedY = consumed.y,
+                    isUserInput = source == NestedScrollSource.UserInput,
+                    isAlreadyHidden = isBottomBarScrollHidden
+                )
+                if (reaction.shouldTriggerHaptic) {
+                    ZenithHaptics.scrollTick(context)
+                }
+                if (appearanceConfig.immersiveStickyScroll) {
+                    if (reaction.shouldHideBar) {
+                        isBottomBarScrollHidden = true
+                        if (reaction.hasVerticalMovement) {
+                            scrollActivityTick++
+                        }
+                    }
+                }
+                return Offset.Zero
+            }
+
+            override suspend fun onPostFling(consumed: Velocity, available: Velocity): Velocity {
+                scrollTracker.onScrollStopped()
+                if (appearanceConfig.immersiveStickyScroll) {
+                    isBottomBarScrollHidden = false
+                }
+                return Velocity.Zero
+            }
+        }
+    }
+
     BackHandler(enabled = detailStack.isNotEmpty()) {
         if (detailStack.isNotEmpty()) {
             ZenithHaptics.tick(context, isNav = true)
@@ -132,11 +275,12 @@ fun MainScreen() {
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .background(Color.Black)
+            .background(ZenithTheme.colors.background)
     ) {
         Box(
             modifier = Modifier
                 .fillMaxSize()
+                .nestedScroll(bottomBarScrollConnection)
                 .layerBackdrop(backdrop)
         ) {
             AnimatedContent(
@@ -366,20 +510,22 @@ fun MainScreen() {
                 }
         }
 
-        val showBottomNavBar = currentDetailRoute !is DetailRoute.MovieDetails &&
-            currentDetailRoute !is DetailRoute.TvShowDetails &&
-            currentDetailRoute !is DetailRoute.ProviderDetails
+        val isOnDetailBottomHiddenRoute = currentDetailRoute is DetailRoute.MovieDetails ||
+            currentDetailRoute is DetailRoute.TvShowDetails ||
+            currentDetailRoute is DetailRoute.ProviderDetails
+        val showBottomNavBar = !isOnDetailBottomHiddenRoute &&
+            (!appearanceConfig.immersiveStickyScroll || !isBottomBarScrollHidden)
 
         AnimatedVisibility(
             visible = showBottomNavBar,
             enter = slideInVertically(
-                animationSpec = tween(durationMillis = 320, easing = FastOutSlowInEasing),
+                animationSpec = tween(durationMillis = 220, easing = FastOutSlowInEasing),
                 initialOffsetY = { fullHeight -> fullHeight }
-            ) + fadeIn(animationSpec = tween(durationMillis = 240)),
+            ) + fadeIn(animationSpec = tween(durationMillis = 180)),
             exit = slideOutVertically(
-                animationSpec = tween(durationMillis = 260, easing = FastOutSlowInEasing),
+                animationSpec = tween(durationMillis = 180, easing = FastOutSlowInEasing),
                 targetOffsetY = { fullHeight -> fullHeight }
-            ) + fadeOut(animationSpec = tween(durationMillis = 200)),
+            ) + fadeOut(animationSpec = tween(durationMillis = 150)),
             modifier = Modifier.align(Alignment.BottomCenter)
         ) {
             FloatingGlassBottomBar(

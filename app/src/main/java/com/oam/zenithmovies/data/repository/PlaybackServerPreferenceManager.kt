@@ -228,6 +228,16 @@ class PlaybackServerPreferenceManager private constructor(context: Context) {
     }
 
     @Synchronized
+    fun getAllPreferencesSnapshot(): Map<String, ServerPreference> {
+        return serverPreferences.toMap()
+    }
+
+    @Synchronized
+    fun getServerReliabilitySnapshot(): Map<String, ServerReliability> {
+        return serverReliabilityMap.toMap()
+    }
+
+    @Synchronized
     fun restorePreferencesFromJson(json: String) {
         try {
             val type = object : TypeToken<Map<String, ServerPreference>>() {}.type
@@ -237,6 +247,67 @@ class PlaybackServerPreferenceManager private constructor(context: Context) {
         } catch (e: Exception) {
             Log.e(TAG, "Error restoring server preferences", e)
         }
+    }
+
+    /**
+     * Restores all persisted playback server preferences, reliability stats,
+     * quality exclusions, provider ordering/toggles, and streaming flags synchronously.
+     */
+    @Synchronized
+    fun restoreBackupData(
+        preferencesMap: Map<String, ServerPreference>?,
+        reliabilityMap: Map<String, ServerReliability>?,
+        preferredAudioLang: String? = null,
+        parallelStreaming: Boolean? = null,
+        excludedQualities: Collection<String>? = null,
+        disabledProviders: Collection<String>? = null,
+        providerOrder: List<String>? = null
+    ) {
+        if (preferencesMap != null) {
+            serverPreferences.clear()
+            serverPreferences.putAll(preferencesMap)
+        }
+        if (reliabilityMap != null) {
+            serverReliabilityMap.clear()
+            serverReliabilityMap.putAll(reliabilityMap)
+        }
+
+        val editor = prefs.edit()
+            .putString(KEY_SERVER_PREFS, gson.toJson(serverPreferences))
+            .putString(KEY_SERVER_RELIABILITY, gson.toJson(serverReliabilityMap))
+
+        if (!preferredAudioLang.isNullOrBlank()) {
+            editor.putString(KEY_PREFERRED_AUDIO_LANG, preferredAudioLang.trim().lowercase())
+        }
+        if (parallelStreaming != null) {
+            editor.putBoolean(KEY_PARALLEL_STREAMING, parallelStreaming)
+            com.oam.zenithmovies.streaming.player.ParallelDataSource.setEnabled(parallelStreaming)
+        }
+        if (excludedQualities != null) {
+            val normalizedQualities = excludedQualities
+                .map { StreamPreferencePolicy.normalizeQualityTag(it) }
+                .filter { it.isNotBlank() }
+                .toSet()
+            _excludedQualitiesFlow.value = normalizedQualities
+            editor.putStringSet(KEY_EXCLUDED_QUALITIES, normalizedQualities)
+        }
+        if (disabledProviders != null) {
+            val normalizedDisabled = disabledProviders
+                .map { it.trim().lowercase() }
+                .filter { it.isNotBlank() }
+                .toSet()
+            val allIds = StreamPreferencePolicy.ALL_PROVIDERS.map { it.id }.toSet()
+            val safeDisabled = if (normalizedDisabled.containsAll(allIds)) emptySet() else normalizedDisabled
+            _disabledProvidersFlow.value = safeDisabled
+            editor.putStringSet(KEY_DISABLED_PROVIDERS, safeDisabled)
+        }
+        if (providerOrder != null) {
+            val sanitizedOrder = StreamPreferencePolicy.sanitizeProviderOrder(providerOrder)
+            _providerOrderFlow.value = sanitizedOrder
+            editor.putString(KEY_PROVIDER_ORDER, sanitizedOrder.joinToString(","))
+        }
+
+        editor.commit()
     }
 
     @Synchronized

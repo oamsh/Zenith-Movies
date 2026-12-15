@@ -34,6 +34,8 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.OndemandVideo
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.Text
@@ -80,6 +82,7 @@ import com.kyant.backdrop.highlight.HighlightStyle
 import com.kyant.backdrop.shadow.InnerShadow
 import com.kyant.backdrop.shadow.Shadow
 import com.oam.zenithmovies.core.haptics.ZenithHaptics
+import com.oam.zenithmovies.ui.theme.ZenithTheme
 import compose.icons.TablerIcons
 import compose.icons.tablericons.Search
 import compose.icons.tablericons.X
@@ -87,11 +90,18 @@ import kotlinx.coroutines.launch
 import kotlin.math.abs
 import kotlin.math.roundToInt
 
-private val DefaultFallbackBorderBrush = Brush.verticalGradient(
+private val DefaultDarkFallbackBorderBrush = Brush.verticalGradient(
     colors = listOf(
         Color.White.copy(alpha = 0.36f),
         Color.White.copy(alpha = 0.10f),
         Color.White.copy(alpha = 0.22f)
+    )
+)
+
+private val DefaultLightFallbackBorderBrush = Brush.verticalGradient(
+    colors = listOf(
+        Color.Black.copy(alpha = 0.08f),
+        Color.Black.copy(alpha = 0.14f)
     )
 )
 
@@ -121,6 +131,9 @@ fun Modifier.liquidGlassSurface(
 ): Modifier {
     val isApi33Plus = Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU
     val isApi31Plus = Build.VERSION.SDK_INT >= Build.VERSION_CODES.S
+    val isDark = ZenithTheme.colors.isDark
+    val effectiveShadowAlpha = if (isDark) shadowAlpha else (shadowAlpha * 0.36f)
+    val effectiveHighlightAlpha = if (isDark) highlightAlpha else (highlightAlpha * 0.75f)
 
     return this
         .drawBackdrop(
@@ -139,11 +152,11 @@ fun Modifier.liquidGlassSurface(
                 )
             },
             highlight = {
-                if (isApi33Plus && highlightAlpha > 0f) {
+                if (isApi33Plus && effectiveHighlightAlpha > 0f) {
                     Highlight(
                         width = borderWidth,
                         blurRadius = 1.dp,
-                        alpha = highlightAlpha,
+                        alpha = effectiveHighlightAlpha,
                         style = HighlightStyle.Default
                     )
                 } else {
@@ -151,11 +164,11 @@ fun Modifier.liquidGlassSurface(
                 }
             },
             shadow = {
-                if (shadowRadius > 0.dp && shadowAlpha > 0f) {
+                if (shadowRadius > 0.dp && effectiveShadowAlpha > 0f) {
                     Shadow(
                         radius = shadowRadius,
                         offset = DpOffset(0.dp, 4.dp),
-                        color = Color.Black.copy(alpha = shadowAlpha)
+                        color = Color.Black.copy(alpha = effectiveShadowAlpha)
                     )
                 } else {
                     null
@@ -178,7 +191,13 @@ fun Modifier.liquidGlassSurface(
         )
         .then(
             if (!isApi33Plus && borderWidth > 0.dp) {
-                Modifier.border(borderWidth, DefaultFallbackBorderBrush, shape)
+                Modifier.border(
+                    borderWidth,
+                    if (isDark) DefaultDarkFallbackBorderBrush else DefaultLightFallbackBorderBrush,
+                    shape
+                )
+            } else if (!isDark && borderWidth > 0.dp) {
+                Modifier.border(0.65.dp, Color.Black.copy(alpha = 0.08f), shape)
             } else {
                 Modifier
             }
@@ -197,10 +216,11 @@ fun LiquidGlassIconButton(
     modifier: Modifier = Modifier,
     size: Dp = 42.dp,
     iconSize: Dp = 22.dp,
-    tint: Color = Color.White,
-    surfaceTint: Color = Color(0xFF14151E).copy(alpha = 0.42f),
-    fallbackTint: Color = Color(0xFF14151E).copy(alpha = 0.84f)
+    tint: Color = ZenithTheme.colors.textPrimary,
+    surfaceTint: Color = ZenithTheme.colors.glassSurfaceTint,
+    fallbackTint: Color = ZenithTheme.colors.glassFallbackTint
 ) {
+    val isDark = ZenithTheme.colors.isDark
     val interactionSource = remember { MutableInteractionSource() }
     val isPressed by interactionSource.collectIsPressedAsState()
     val pressScale by animateFloatAsState(
@@ -228,7 +248,7 @@ fun LiquidGlassIconButton(
                 highlightAlpha = 0.65f,
                 shadowRadius = 12.dp,
                 shadowAlpha = 0.45f,
-                innerShadowColor = Color.White.copy(alpha = 0.14f)
+                innerShadowColor = if (isDark) Color.White.copy(alpha = 0.14f) else Color.Black.copy(alpha = 0.05f)
             )
             .clip(CircleShape)
             .clickable(
@@ -296,8 +316,18 @@ fun LiquidGlassPillButton(
     modifier: Modifier = Modifier,
     shape: Shape = RoundedCornerShape(24.dp),
     isPrimaryGlass: Boolean = true,
-    surfaceTint: Color = if (isPrimaryGlass) Color.White.copy(alpha = 0.24f) else Color(0xFF1C1E2B).copy(alpha = 0.56f),
-    fallbackTint: Color = if (isPrimaryGlass) Color.White.copy(alpha = 0.26f) else Color(0xFF1E202C).copy(alpha = 0.90f),
+    surfaceTint: Color = when {
+        ZenithTheme.colors.isDark && isPrimaryGlass -> Color.White.copy(alpha = 0.24f)
+        ZenithTheme.colors.isDark -> Color(0xFF1C1E2B).copy(alpha = 0.56f)
+        isPrimaryGlass -> Color(0xFF13151F).copy(alpha = 0.82f)
+        else -> ZenithTheme.colors.glassSurfaceTint
+    },
+    fallbackTint: Color = when {
+        ZenithTheme.colors.isDark && isPrimaryGlass -> Color.White.copy(alpha = 0.26f)
+        ZenithTheme.colors.isDark -> Color(0xFF1E202C).copy(alpha = 0.90f)
+        isPrimaryGlass -> Color(0xFF13151F).copy(alpha = 0.94f)
+        else -> ZenithTheme.colors.glassFallbackTint
+    },
     contentPadding: PaddingValues = PaddingValues(horizontal = 20.dp, vertical = 11.dp),
     content: @Composable RowScope.() -> Unit
 ) {
@@ -353,6 +383,8 @@ fun LiquidGlassSearchField(
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
+    val zenithColors = ZenithTheme.colors
+    val isDark = zenithColors.isDark
     val searchShape = remember { RoundedCornerShape(24.dp) }
 
     Row(
@@ -366,19 +398,19 @@ fun LiquidGlassSearchField(
                 blurRadius = 14.dp,
                 refractionHeight = 10.dp,
                 refractionAmount = 22.dp,
-                surfaceTint = Color(0xFF14151E).copy(alpha = 0.44f),
-                fallbackTint = Color(0xFF151620).copy(alpha = 0.88f),
-                highlightAlpha = 0.62f,
+                surfaceTint = zenithColors.glassSurfaceTint,
+                fallbackTint = zenithColors.glassFallbackTint,
+                highlightAlpha = if (isDark) 0.62f else 0.45f,
                 shadowRadius = 14.dp,
                 shadowAlpha = 0.45f,
-                innerShadowColor = Color.White.copy(alpha = 0.12f)
+                innerShadowColor = if (isDark) Color.White.copy(alpha = 0.12f) else Color.Black.copy(alpha = 0.04f)
             )
             .padding(horizontal = 14.dp)
     ) {
         Icon(
             imageVector = TablerIcons.Search,
             contentDescription = "Search",
-            tint = Color.White.copy(alpha = 0.85f),
+            tint = zenithColors.textPrimary.copy(alpha = 0.85f),
             modifier = Modifier.size(19.dp)
         )
 
@@ -388,7 +420,7 @@ fun LiquidGlassSearchField(
             if (query.isEmpty()) {
                 Text(
                     text = placeholder,
-                    color = Color.White.copy(alpha = 0.52f),
+                    color = zenithColors.textSecondary,
                     fontSize = 13.5.sp,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
@@ -399,7 +431,7 @@ fun LiquidGlassSearchField(
                 onValueChange = onQueryChange,
                 singleLine = true,
                 textStyle = TextStyle(
-                    color = Color.White,
+                    color = zenithColors.textPrimary,
                     fontSize = 14.sp,
                     fontWeight = FontWeight.Medium
                 ),
@@ -419,7 +451,7 @@ fun LiquidGlassSearchField(
                 Icon(
                     imageVector = TablerIcons.X,
                     contentDescription = "Clear search",
-                    tint = Color.White.copy(alpha = 0.82f),
+                    tint = zenithColors.textPrimary.copy(alpha = 0.82f),
                     modifier = Modifier.size(16.dp)
                 )
             }
@@ -505,6 +537,7 @@ fun LiquidGlassFilterChipBar(
         )
     }
 
+    val zenithColors = ZenithTheme.colors
     Box(
         modifier = modifier
             .fillMaxWidth()
@@ -522,8 +555,8 @@ fun LiquidGlassFilterChipBar(
                     blurRadius = 12.dp,
                     refractionHeight = 8.dp,
                     refractionAmount = 18.dp,
-                    surfaceTint = Color(0xFF14151E).copy(alpha = 0.42f),
-                    fallbackTint = Color(0xFF161620).copy(alpha = 0.86f),
+                    surfaceTint = zenithColors.glassSurfaceTint,
+                    fallbackTint = zenithColors.glassFallbackTint,
                     highlightAlpha = 0.52f,
                     shadowRadius = 10.dp,
                     shadowAlpha = 0.40f
@@ -552,7 +585,7 @@ fun LiquidGlassFilterChipBar(
                 labels.forEachIndexed { index, label ->
                     val isSelected = index == safeSelected
                     val textColor by animateColorAsState(
-                        targetValue = if (isSelected) Color.White else Color(0xC4DFDFE8),
+                        targetValue = if (isSelected) Color.White else zenithColors.textSecondary,
                         animationSpec = tween(durationMillis = 180),
                         label = "FilterChipTextColor"
                     )
@@ -657,7 +690,7 @@ fun LiquidGlassFilterChipBar(
 @Composable
 fun LiquidGlassDarkCanvas(
     modifier: Modifier = Modifier,
-    color: Color = Color.Black,
+    color: Color = ZenithTheme.colors.background,
     content: @Composable (backdrop: LayerBackdrop) -> Unit
 ) {
     val backdrop = rememberLayerBackdrop()
@@ -688,15 +721,16 @@ fun LiquidGlassModalOverlay(
     blurRadius: Dp = 24.dp,
     refractionHeight: Dp = 14.dp,
     refractionAmount: Dp = 28.dp,
-    surfaceTint: Color = Color(0xFF13141E).copy(alpha = 0.56f),
-    fallbackTint: Color = Color(0xEE141520),
+    surfaceTint: Color = ZenithTheme.colors.glassModalTint,
+    fallbackTint: Color = ZenithTheme.colors.glassModalFallbackTint,
     highlightAlpha: Float = 0.68f,
     shadowRadius: Dp = 28.dp,
     shadowAlpha: Float = 0.64f,
-    innerShadowColor: Color = Color.White.copy(alpha = 0.14f),
+    innerShadowColor: Color = if (ZenithTheme.colors.isDark) Color.White.copy(alpha = 0.14f) else Color.Black.copy(alpha = 0.05f),
     cardModifier: Modifier = Modifier,
     content: @Composable (innerBackdrop: LayerBackdrop) -> Unit
 ) {
+    val zenithColors = ZenithTheme.colors
     if (backdrop != null) {
         BackHandler(enabled = true, onBack = onDismiss)
 
@@ -720,7 +754,13 @@ fun LiquidGlassModalOverlay(
         Box(
             modifier = modifier
                 .fillMaxSize()
-                .background(Color.Black.copy(alpha = scrimAlpha * enterAlpha.value))
+                .background(
+                    if (zenithColors.isDark) {
+                        Color.Black.copy(alpha = scrimAlpha * enterAlpha.value)
+                    } else {
+                        zenithColors.dialogScrim.copy(alpha = (scrimAlpha * 0.62f) * enterAlpha.value)
+                    }
+                )
                 .clickable(
                     interactionSource = remember { MutableInteractionSource() },
                     indication = null,
@@ -762,7 +802,7 @@ fun LiquidGlassModalOverlay(
             properties = DialogProperties(usePlatformDefaultWidth = false)
         ) {
             LiquidGlassDarkCanvas(
-                color = Color(0xFF0E0F16),
+                color = if (zenithColors.isDark) Color(0xFF0E0F16) else zenithColors.surface,
                 modifier = cardModifier.clip(shape)
             ) { fallbackBackdrop ->
                 GlassModalCardBody(
@@ -892,4 +932,39 @@ fun LiquidGlassCardItem(
             ),
         content = content
     )
+}
+
+@Composable
+fun WatchTrailerPillButton(
+    backdrop: Backdrop,
+    onClick: () -> Unit,
+    label: String = "Watch Trailer",
+    modifier: Modifier = Modifier
+) {
+    val contentTint = ZenithTheme.colors.textPrimary
+    LiquidGlassPillButton(
+        backdrop = backdrop,
+        onClick = onClick,
+        isPrimaryGlass = false,
+        shape = RoundedCornerShape(24.dp),
+        contentPadding = PaddingValues(horizontal = 20.dp, vertical = 12.dp),
+        modifier = modifier
+            .fillMaxWidth()
+            .padding(horizontal = 18.dp)
+            .height(48.dp)
+    ) {
+        Icon(
+            imageVector = Icons.Default.OndemandVideo,
+            contentDescription = label,
+            tint = contentTint,
+            modifier = Modifier.size(20.dp)
+        )
+        Spacer(modifier = Modifier.width(8.dp))
+        Text(
+            text = label,
+            color = contentTint,
+            fontSize = 15.sp,
+            fontWeight = FontWeight.SemiBold
+        )
+    }
 }

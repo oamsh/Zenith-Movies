@@ -24,7 +24,8 @@ data class VegaPost(
     val link: String,
     val imageUrl: String,
     val providerId: String,
-    val tag: String? = null
+    val tag: String? = null,
+    val durationText: String? = null
 )
 
 data class VegaDirectLink(
@@ -292,8 +293,8 @@ object VegaProviderRepository {
             val title = obj.get("title")?.takeIf { it.isJsonPrimitive }?.asString?.trim().orEmpty()
             val link = obj.get("link")?.takeIf { it.isJsonPrimitive }?.asString?.trim().orEmpty()
             val image = normalizeUrl(obj.get("image")?.takeIf { it.isJsonPrimitive }?.asString)
-            val tag = obj.get("tag")?.takeIf { it.isJsonPrimitive }?.asString?.trim()
-                ?: obj.get("cornerTag")?.takeIf { it.isJsonPrimitive }?.asString?.trim()
+            val cornerTag = obj.get("cornerTag")?.takeIf { it.isJsonPrimitive }?.asString?.trim()
+            val tag = obj.get("tag")?.takeIf { it.isJsonPrimitive }?.asString?.trim() ?: cornerTag
             if (title.isBlank() || link.isBlank() || !seenLinks.add(link)) continue
             list.add(
                 VegaPost(
@@ -301,7 +302,8 @@ object VegaProviderRepository {
                     link = link,
                     imageUrl = image,
                     providerId = providerId,
-                    tag = tag?.takeIf { it.isNotBlank() }
+                    tag = tag?.takeIf { it.isNotBlank() },
+                    durationText = cornerTag?.takeIf { it.isNotBlank() }
                 )
             )
         }

@@ -183,10 +183,11 @@ class PlayerActivity : ComponentActivity() {
         }
 
         val tmdbId = intent.getIntExtra(EXTRA_TMDB_ID, -1)
+        val isTrailer = intent.getBooleanExtra(EXTRA_IS_TRAILER, false)
         val lockedProviderId = intent.getStringExtra(EXTRA_LOCKED_PROVIDER_ID)?.takeIf { it.isNotBlank() }
         val vegaStreamLink = intent.getStringExtra(EXTRA_VEGA_STREAM_LINK)?.takeIf { it.isNotBlank() }
         val vegaStreamType = intent.getStringExtra(EXTRA_VEGA_STREAM_TYPE)?.takeIf { it.isNotBlank() } ?: "movie"
-        if (tmdbId == -1 && (lockedProviderId == null || vegaStreamLink == null)) {
+        if (tmdbId == -1 && !isTrailer && (lockedProviderId == null || vegaStreamLink == null)) {
             finish()
             return
         }
@@ -300,7 +301,7 @@ class PlayerActivity : ComponentActivity() {
                 var artworkPosterUrl by remember { mutableStateOf(intent.getStringExtra(EXTRA_POSTER_URL)) }
 
                 val loadSeasonEpisodes: (Int) -> Unit = { seasonNum ->
-                    if (isTv && !seasonEpisodesMap.containsKey(seasonNum)) {
+                    if (!isTrailer && isTv && !seasonEpisodesMap.containsKey(seasonNum)) {
                         isEpisodesLoading = true
                         lifecycleScope.launch(Dispatchers.IO) {
                             movieRepo.getTvSeasonDetails(tmdbId, seasonNum).onSuccess { details ->
@@ -316,7 +317,8 @@ class PlayerActivity : ComponentActivity() {
                     }
                 }
 
-                LaunchedEffect(tmdbId, isTv, lockedProviderId) {
+                LaunchedEffect(tmdbId, isTv, lockedProviderId, isTrailer) {
+                    if (isTrailer) return@LaunchedEffect
                     if (tmdbId > 0 && lockedProviderId == null && isTv) {
                         movieRepo.getTvDetails(tmdbId).onSuccess { tv ->
                             tvSeasons = tv.seasons.orEmpty()
@@ -342,8 +344,8 @@ class PlayerActivity : ComponentActivity() {
                     }
                 }
 
-                LaunchedEffect(currentSeason, isTv, tmdbId, lockedProviderId) {
-                    if (tmdbId > 0 && lockedProviderId == null && isTv) {
+                LaunchedEffect(currentSeason, isTv, tmdbId, lockedProviderId, isTrailer) {
+                    if (!isTrailer && tmdbId > 0 && lockedProviderId == null && isTv) {
                         loadSeasonEpisodes(currentSeason)
                     }
                 }
@@ -356,8 +358,8 @@ class PlayerActivity : ComponentActivity() {
                 val hasNextSeason = remember(tvSeasons, currentSeason) {
                     tvSeasons.any { it.seasonNumber > currentSeason && (it.episodeCount ?: 1) > 0 }
                 }
-                val hasNextEpisode = remember(isTv, currentEpisode, currentSeasonEpisodeCount, hasNextSeason) {
-                    isTv && (currentEpisode < currentSeasonEpisodeCount || hasNextSeason)
+                val hasNextEpisode = remember(isTrailer, isTv, currentEpisode, currentSeasonEpisodeCount, hasNextSeason) {
+                    !isTrailer && isTv && (currentEpisode < currentSeasonEpisodeCount || hasNextSeason)
                 }
 
                 // Dialogs
@@ -662,10 +664,10 @@ class PlayerActivity : ComponentActivity() {
                 }
 
                 // When stream playback starts, register as preferred server and record success
-                LaunchedEffect(currentSeason, currentEpisode) {
+                LaunchedEffect(currentSeason, currentEpisode, isTrailer) {
                     playerEngine.onPlaybackStarted = { stream ->
                         isTransitioningToNextEpisode = false
-                        if (tmdbId > 0) {
+                        if (!isTrailer && tmdbId > 0) {
                             serverPrefMgr.savePreferredServer(
                                 tmdbId = tmdbId,
                                 isTv = isTv,
@@ -678,9 +680,9 @@ class PlayerActivity : ComponentActivity() {
                 }
 
                 // Automatic next episode trigger on playback end
-                LaunchedEffect(currentSeason, currentEpisode, currentSeasonEpisodeCount, hasNextSeason) {
+                LaunchedEffect(isTrailer, currentSeason, currentEpisode, currentSeasonEpisodeCount, hasNextSeason) {
                     playerEngine.onPlaybackEnded = {
-                        if (isTv) {
+                        if (!isTrailer && isTv) {
                             if (currentEpisode < currentSeasonEpisodeCount || hasNextSeason) {
                                 // Start 5s countdown overlay for next episode
                                 nextEpisodeCountdown = 5
@@ -770,15 +772,17 @@ class PlayerActivity : ComponentActivity() {
                         }
                         playerEngine.setExternalRefreshInProgress(false)
                         failedStreamUrls.add(failedStream.url)
-                        com.oam.zenithmovies.data.provider.StreamCacheManager.removeStream(
-                            tmdbId = tmdbId,
-                            isTv = isTv,
-                            season = currentSeason,
-                            episode = currentEpisode,
-                            failedUrl = failedStream.url
-                        )
-                        lifecycleScope.launch(Dispatchers.IO) {
-                            serverPrefMgr.recordServerFailure(failedStream.serverName, failedStream.providerId)
+                        if (!isTrailer) {
+                            com.oam.zenithmovies.data.provider.StreamCacheManager.removeStream(
+                                tmdbId = tmdbId,
+                                isTv = isTv,
+                                season = currentSeason,
+                                episode = currentEpisode,
+                                failedUrl = failedStream.url
+                            )
+                            lifecycleScope.launch(Dispatchers.IO) {
+                                serverPrefMgr.recordServerFailure(failedStream.serverName, failedStream.providerId)
+                            }
                         }
                         val failoverEligible = availableStreams.filterNot {
                             RemoteSourceFailures.isHostUnreachable(it.url)
@@ -795,11 +799,11 @@ class PlayerActivity : ComponentActivity() {
                         val maxFailoverCount = if (playerEngine.hasStartedPlayback) 2 else 4
 
                         val epKey = currentSeason to currentEpisode
-                        val canTryVidLink = !failedStream.providerId.equals("vidlink", ignoreCase = true) &&
+                        val canTryVidLink = !isTrailer && !failedStream.providerId.equals("vidlink", ignoreCase = true) &&
                             !failedStream.providerId.equals("vidfast", ignoreCase = true) &&
                             availableStreams.none { it.providerId.equals("vidlink", ignoreCase = true) } &&
                             epKey !in vidLinkTriedEpisodes
-                        val canTryVidFast = !failedStream.providerId.equals("vidfast", ignoreCase = true) &&
+                        val canTryVidFast = !isTrailer && !failedStream.providerId.equals("vidfast", ignoreCase = true) &&
                             availableStreams.none { it.providerId.equals("vidfast", ignoreCase = true) } &&
                             epKey !in vidFastTriedEpisodes
 
@@ -1095,10 +1099,65 @@ class PlayerActivity : ComponentActivity() {
                         }
                     }
 
-                    // 2. Launch Stream Resolution (Strict single-provider if lockedProviderId is set, else MultiProvider)
-                    LaunchedEffect(tmdbId, isTv, currentSeason, currentEpisode, lockedProviderId, vegaStreamLink) {
+                    suspend fun resolveTrailerForPlayer() {
+                        val trailerSeason = if (isTv && initialSeason > 0) initialSeason else null
+                        val statusMsg = if (trailerSeason != null) {
+                            "Fetching Season $trailerSeason official trailer from YouTube..."
+                        } else {
+                            "Fetching official trailer from YouTube..."
+                        }
+                        runOnUiThread {
+                            engine.updateResolvingStatus(statusMsg)
+                        }
+                        val resolved = kotlinx.coroutines.withTimeoutOrNull(35_000L) {
+                            com.oam.zenithmovies.data.provider.TrailerResolver.resolveTrailerStreams(
+                                title = seriesCleanName,
+                                releaseYear = extraReleaseYear,
+                                isTv = isTv,
+                                seasonNumber = trailerSeason
+                            )
+                        }
+                        val playable = resolved?.streams.orEmpty()
+                        if (playable.isNotEmpty()) {
+                            val sorted = MultiProviderResolver.sortStreams(
+                                playable,
+                                preferredServer = null,
+                                preferredAudio = serverPrefMgr.getPreferredAudioLanguage().takeIf { it != "auto" } ?: initialStreamAudio
+                            )
+                            val firstTarget = com.oam.zenithmovies.streaming.engine.StreamFastArbiter
+                                .findFastestHealthyStream(
+                                    candidates = sorted,
+                                    preferredAudio = serverPrefMgr.getPreferredAudioLanguage().takeIf { it != "auto" } ?: initialStreamAudio,
+                                    failedUrls = failedStreamUrls
+                                ) ?: sorted.first()
+                            runOnUiThread {
+                                multiProviderStreams = sorted
+                                if (engine.playbackState.value !is PlaybackState.PlayingNative) {
+                                    engine.handleCapturedStream(firstTarget)
+                                }
+                            }
+                        } else {
+                            runOnUiThread {
+                                if (engine.playbackState.value !is PlaybackState.PlayingNative) {
+                                    val errText = if (trailerSeason != null) {
+                                        "Official Season $trailerSeason trailer is unavailable on YouTube."
+                                    } else {
+                                        "Official trailer is unavailable on YouTube for this title."
+                                    }
+                                    engine.setError(errText)
+                                }
+                            }
+                        }
+                    }
+
+                    // 2. Launch Stream Resolution (Trailer if isTrailer, locked single-provider if set, else MultiProvider)
+                    LaunchedEffect(tmdbId, isTv, currentSeason, currentEpisode, lockedProviderId, vegaStreamLink, isTrailer) {
                         lifecycleScope.launch(Dispatchers.IO) {
                             try {
+                                if (isTrailer) {
+                                    resolveTrailerForPlayer()
+                                    return@launch
+                                }
                                 if (lockedProviderId != null && vegaStreamLink != null) {
                                     val providerTitle = CatalogProviderManager.getProviderInfo(lockedProviderId)?.displayName
                                         ?: lockedProviderId
@@ -1238,7 +1297,14 @@ class PlayerActivity : ComponentActivity() {
                     // 3. Initialize resolving on initial start only if no initial release was pre-selected
                     LaunchedEffect(Unit) {
                         if (!hasInitialRelease) {
-                            engine.setResolving("Connecting to fastest cloud server...")
+                            engine.setResolving(
+                                when {
+                                    isTrailer && isTv && initialSeason > 0 ->
+                                        "Fetching Season $initialSeason official trailer from YouTube..."
+                                    isTrailer -> "Fetching official trailer from YouTube..."
+                                    else -> "Connecting to fastest cloud server..."
+                                }
+                            )
                         }
                     }
 
@@ -1290,7 +1356,7 @@ class PlayerActivity : ComponentActivity() {
                                 activeQualityBadge = nativeState.stream.qualityBadge,
                                 activeAudioLabel = nativeState.stream.audioInfo,
                                 serverCount = displayStreams.size,
-                                isTv = isTv,
+                                isTv = isTv && !isTrailer,
                                 hasNextEpisode = hasNextEpisode,
                                 isSubtitleActive = isSubtitleActive,
                                 isCasting = castSessionState.connectedDevice != null,
@@ -1751,7 +1817,8 @@ class PlayerActivity : ComponentActivity() {
                             message = resolvingState.message,
                             posterUrl = artworkPosterUrl ?: seriesBackdropUrl,
                             backdropUrl = seriesBackdropUrl ?: artworkPosterUrl,
-                            onCancel = { handleBackPress() }
+                            onCancel = { handleBackPress() },
+                            providerName = if (isTrailer) "YouTube Trailer" else "Zenith Cloud Engine"
                         )
                     }
 
@@ -1806,6 +1873,19 @@ class PlayerActivity : ComponentActivity() {
                                 Spacer(modifier = Modifier.height(24.dp))
                                 Button(
                                     onClick = {
+                                        if (isTrailer) {
+                                            val retryMsg = if (isTv && initialSeason > 0) {
+                                                "Fetching Season $initialSeason official trailer from YouTube..."
+                                            } else {
+                                                "Fetching official trailer from YouTube..."
+                                            }
+                                            engine.setResolving(retryMsg)
+                                            failedStreamUrls.clear()
+                                            lifecycleScope.launch(Dispatchers.IO) {
+                                                resolveTrailerForPlayer()
+                                            }
+                                            return@Button
+                                        }
                                         engine.setResolving("Connecting to fastest streaming server...")
                                         vidLinkTriedEpisodes.remove(currentSeason to currentEpisode)
                                         vidFastTriedEpisodes.remove(currentSeason to currentEpisode)
@@ -1889,6 +1969,7 @@ class PlayerActivity : ComponentActivity() {
     }
 
     private fun saveWatchProgress() {
+        if (intent.getBooleanExtra(EXTRA_IS_TRAILER, false)) return
         val engine = nativePlayerEngine ?: return
         val currentPosition = engine.uiState.value.currentPositionMs
         val duration = engine.uiState.value.durationMs
@@ -2261,6 +2342,37 @@ class PlayerActivity : ComponentActivity() {
         const val EXTRA_LOCKED_PROVIDER_ID = "extra_locked_provider_id"
         const val EXTRA_VEGA_STREAM_LINK = "extra_vega_stream_link"
         const val EXTRA_VEGA_STREAM_TYPE = "extra_vega_stream_type"
+        const val EXTRA_IS_TRAILER = "extra_is_trailer"
+
+        fun launchTrailer(
+            context: Context,
+            title: String,
+            isTv: Boolean = false,
+            seasonNumber: Int? = null,
+            releaseYear: String? = null,
+            posterUrl: String? = null,
+            backdropUrl: String? = null
+        ) {
+            val cleanTitle = title.trim().ifBlank { "Title" }
+            val validSeason = if (isTv && seasonNumber != null && seasonNumber > 0) seasonNumber else null
+            val displayTitle = if (validSeason != null) {
+                "$cleanTitle • Season $validSeason Official Trailer"
+            } else {
+                "$cleanTitle • Official Trailer"
+            }
+            val intent = Intent(context, PlayerActivity::class.java).apply {
+                putExtra(EXTRA_TMDB_ID, -1)
+                putExtra(EXTRA_IS_TRAILER, true)
+                putExtra(EXTRA_IS_TV, isTv)
+                if (validSeason != null) putExtra(EXTRA_SEASON, validSeason)
+                putExtra(EXTRA_TITLE, displayTitle)
+                putExtra(EXTRA_CLEAN_TITLE, cleanTitle)
+                if (!releaseYear.isNullOrBlank()) putExtra(EXTRA_RELEASE_YEAR, releaseYear.trim())
+                if (!posterUrl.isNullOrBlank()) putExtra(EXTRA_POSTER_URL, posterUrl)
+                if (!backdropUrl.isNullOrBlank()) putExtra(EXTRA_BACKDROP_URL, backdropUrl)
+            }
+            context.startActivity(intent)
+        }
 
         fun launchProviderOnly(
             context: Context,

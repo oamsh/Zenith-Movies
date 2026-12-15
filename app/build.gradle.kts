@@ -47,7 +47,6 @@ val resolvedVersionName = (
     ).trim().ifBlank { "1.0" }
 
 val tmdbApiKey = resolveConfigValue("TMDB_API_KEY")
-val cloudBackupAppKey = resolveConfigValue("CLOUD_BACKUP_APP_KEY")
 val otaManifestUrl = resolveConfigValue(
     "OTA_MANIFEST_URL",
     "https://raw.githubusercontent.com/oamsh/Zenith-Movies/master/update.json"
@@ -97,7 +96,6 @@ android {
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
 
         buildConfigField("String", "TMDB_API_KEY", quoteForBuildConfig(tmdbApiKey))
-        buildConfigField("String", "CLOUD_BACKUP_APP_KEY", quoteForBuildConfig(cloudBackupAppKey))
         buildConfigField("String", "OTA_MANIFEST_URL", quoteForBuildConfig(otaManifestUrl))
         buildConfigField("String", "REMOTE_CONFIG_URL", quoteForBuildConfig(remoteConfigUrl))
         buildConfigField("String", "GITHUB_REPO_URL", quoteForBuildConfig("https://github.com/oamsh/Zenith-Movies"))

@@ -63,7 +63,9 @@ import com.oam.zenithmovies.data.repository.ContentRegionManager
 import com.oam.zenithmovies.data.repository.MovieRepository
 import com.oam.zenithmovies.ui.common.MoviePosterCard
 import com.oam.zenithmovies.ui.common.VegaProviderBrowseContent
+import com.oam.zenithmovies.ui.common.ZenithToastManager
 import com.oam.zenithmovies.ui.screens.player.PlayerActivity
+import com.oam.zenithmovies.ui.theme.ZenithTheme
 import kotlinx.coroutines.launch
 
 private data class MovieGenre(val name: String, val id: Int)
@@ -87,6 +89,7 @@ private val MOVIE_GENRES = listOf(
 object MoviesScreenStateHolder {
     var selectedGenreIndex by mutableIntStateOf(0)
     var currentPage by mutableIntStateOf(1)
+    var maxKnownPage by mutableStateOf<Int?>(null)
     var moviesList by mutableStateOf<List<MovieDto>>(emptyList())
     var searchResults by mutableStateOf<List<MovieDto>>(emptyList())
     var searchQuery by mutableStateOf("")
@@ -98,6 +101,7 @@ object MoviesScreenStateHolder {
     fun resetForRegionChange(newRegion: String) {
         loadedRegion = newRegion
         currentPage = 1
+        maxKnownPage = null
         scrollIndex = 0
         scrollOffset = 0
         moviesList = emptyList()
@@ -141,9 +145,29 @@ fun MoviesScreen(
         isLoading = true
         coroutineScope.launch {
             repository.getMoviesPaged(genreId = genre.id, page = page, pageSize = 30)
-                .onSuccess {
-                    MoviesScreenStateHolder.moviesList = it
-                    MoviesScreenStateHolder.isLoaded = true
+                .onSuccess { fetched ->
+                    if (fetched.isNotEmpty()) {
+                        MoviesScreenStateHolder.moviesList = fetched
+                        MoviesScreenStateHolder.isLoaded = true
+                    } else if (page > 1 && MoviesScreenStateHolder.moviesList.isNotEmpty()) {
+                        val lastValid = (page - 1).coerceAtLeast(1)
+                        MoviesScreenStateHolder.maxKnownPage = lastValid
+                        MoviesScreenStateHolder.currentPage = lastValid
+                        MoviesScreenStateHolder.isLoaded = true
+                        ZenithToastManager.show(context, "Reached the last page (Page $lastValid)")
+                    } else {
+                        MoviesScreenStateHolder.moviesList = emptyList()
+                        MoviesScreenStateHolder.maxKnownPage = page
+                        MoviesScreenStateHolder.isLoaded = true
+                    }
+                }
+                .onFailure {
+                    if (page > 1 && MoviesScreenStateHolder.moviesList.isNotEmpty()) {
+                        val prev = (page - 1).coerceAtLeast(1)
+                        MoviesScreenStateHolder.currentPage = prev
+                        MoviesScreenStateHolder.isLoaded = true
+                        ZenithToastManager.show(context, "Unable to load page $page")
+                    }
                 }
             isLoading = false
             if (MoviesScreenStateHolder.scrollIndex == 0 && MoviesScreenStateHolder.scrollOffset == 0) {
@@ -177,10 +201,11 @@ fun MoviesScreen(
         MoviesScreenStateHolder.moviesList
     }
 
+    val zenithColors = ZenithTheme.colors
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .background(Color.Black)
+            .background(zenithColors.background)
     ) {
         if (isLoading && displayList.isEmpty()) {
             Box(
@@ -225,6 +250,7 @@ fun MoviesScreen(
                     item(span = { GridItemSpan(3) }) {
                         PaginationBar(
                             currentPage = MoviesScreenStateHolder.currentPage,
+                            maxPages = MoviesScreenStateHolder.maxKnownPage,
                             onPageSelected = { page ->
                                 if (MoviesScreenStateHolder.currentPage != page) {
                                     MoviesScreenStateHolder.currentPage = page
@@ -247,8 +273,8 @@ fun MoviesScreen(
                 .background(
                     Brush.verticalGradient(
                         colors = listOf(
-                            Color.Black.copy(alpha = 0.88f),
-                            Color.Black.copy(alpha = 0.62f),
+                            zenithColors.headerScrim.copy(alpha = 0.90f),
+                            zenithColors.headerScrim.copy(alpha = 0.65f),
                             Color.Transparent
                         )
                     )
@@ -261,7 +287,7 @@ fun MoviesScreen(
         ) {
             Text(
                 text = "Movies",
-                color = Color.White,
+                color = zenithColors.textPrimary,
                 fontSize = 24.sp,
                 fontWeight = FontWeight.Bold,
                 modifier = Modifier.padding(start = 16.dp, top = 12.dp, bottom = 6.dp)
@@ -293,6 +319,7 @@ fun MoviesScreen(
                         if (MoviesScreenStateHolder.selectedGenreIndex != index) {
                             MoviesScreenStateHolder.selectedGenreIndex = index
                             MoviesScreenStateHolder.currentPage = 1
+                            MoviesScreenStateHolder.maxKnownPage = null
                             MoviesScreenStateHolder.scrollIndex = 0
                             MoviesScreenStateHolder.scrollOffset = 0
                             MoviesScreenStateHolder.isLoaded = false
@@ -305,18 +332,41 @@ fun MoviesScreen(
     }
 }
 
+internal fun computePaginationWindow(
+    currentPage: Int,
+    maxPages: Int? = null,
+    windowSize: Int = 5
+): IntRange {
+    val safeCurrent = currentPage.coerceAtLeast(1)
+    val safeWindow = windowSize.coerceAtLeast(1)
+    val tentativeStart = (safeCurrent - (safeWindow / 2)).coerceAtLeast(1)
+    if (maxPages != null) {
+        val safeMax = maxPages.coerceAtLeast(1)
+        val clampedCurrent = safeCurrent.coerceAtMost(safeMax)
+        val start = (clampedCurrent - (safeWindow / 2)).coerceAtLeast(1)
+        val end = (start + safeWindow - 1).coerceAtMost(safeMax)
+        val adjustedStart = (end - safeWindow + 1).coerceAtLeast(1)
+        return adjustedStart..end
+    }
+    val end = tentativeStart + safeWindow - 1
+    return tentativeStart..end
+}
+
 /**
  * Reusable Liquid Glass pagination bar showing Prev, active/inactive page capsules, and Next.
+ * Supports unlimited dynamic paging when [maxPages] is `null`, locking cleanly once the last page is reached.
  */
 @Composable
 fun PaginationBar(
     currentPage: Int,
-    maxPages: Int = 10,
+    maxPages: Int? = null,
+    hasNextPage: Boolean = true,
     onPageSelected: (Int) -> Unit
 ) {
     val context = LocalContext.current
+    val zenithColors = ZenithTheme.colors
     LiquidGlassDarkCanvas(
-        color = Color.Black,
+        color = zenithColors.background,
         modifier = Modifier
             .fillMaxWidth()
             .padding(vertical = 20.dp)
@@ -342,24 +392,25 @@ fun PaginationBar(
                     Icon(
                         imageVector = Icons.AutoMirrored.Filled.ArrowBack,
                         contentDescription = "Previous Page",
-                        tint = Color.White,
+                        tint = zenithColors.textPrimary,
                         modifier = Modifier.size(13.dp)
                     )
                     Spacer(modifier = Modifier.width(4.dp))
                     Text(
                         text = "Prev",
-                        color = Color.White,
+                        color = zenithColors.textPrimary,
                         fontSize = 12.sp,
                         fontWeight = FontWeight.Medium
                     )
                 }
             }
 
-            // Dynamic page window: show 4-5 pages around current page
-            val startPage = (currentPage - 2).coerceAtLeast(1)
-            val endPage = (startPage + 4).coerceAtMost(maxPages)
+            val pageWindow = computePaginationWindow(
+                currentPage = currentPage,
+                maxPages = maxPages
+            )
 
-            for (page in startPage..endPage) {
+            for (page in pageWindow) {
                 val isCurrent = page == currentPage
                 LiquidGlassPillButton(
                     backdrop = barBackdrop,
@@ -370,14 +421,14 @@ fun PaginationBar(
                     isPrimaryGlass = isCurrent,
                     shape = CircleShape,
                     surfaceTint = if (isCurrent) {
-                        Color(0xFFE50914).copy(alpha = 0.56f)
+                        Color(0xFFE50914).copy(alpha = if (zenithColors.isDark) 0.56f else 0.88f)
                     } else {
-                        Color(0xFF1A1B26).copy(alpha = 0.54f)
+                        zenithColors.glassSurfaceTint
                     },
                     fallbackTint = if (isCurrent) {
-                        Color(0xFFE50914).copy(alpha = 0.85f)
+                        Color(0xFFE50914).copy(alpha = 0.90f)
                     } else {
-                        Color(0xFF1E1E2A).copy(alpha = 0.90f)
+                        zenithColors.glassFallbackTint
                     },
                     contentPadding = PaddingValues(0.dp),
                     modifier = Modifier
@@ -386,7 +437,7 @@ fun PaginationBar(
                 ) {
                     Text(
                         text = page.toString(),
-                        color = if (isCurrent) Color.White else Color(0xFFC0C0CC),
+                        color = if (isCurrent) Color.White else zenithColors.textSecondary,
                         fontSize = 13.sp,
                         fontWeight = if (isCurrent) FontWeight.Bold else FontWeight.Medium
                     )
@@ -394,7 +445,7 @@ fun PaginationBar(
             }
 
             // Next capsule
-            if (currentPage < maxPages) {
+            if (hasNextPage && (maxPages == null || currentPage < maxPages)) {
                 LiquidGlassPillButton(
                     backdrop = barBackdrop,
                     onClick = {
@@ -408,7 +459,7 @@ fun PaginationBar(
                 ) {
                     Text(
                         text = "Next",
-                        color = Color.White,
+                        color = zenithColors.textPrimary,
                         fontSize = 12.sp,
                         fontWeight = FontWeight.Medium
                     )
@@ -416,7 +467,7 @@ fun PaginationBar(
                     Icon(
                         imageVector = Icons.AutoMirrored.Filled.ArrowForward,
                         contentDescription = "Next Page",
-                        tint = Color.White,
+                        tint = zenithColors.textPrimary,
                         modifier = Modifier.size(13.dp)
                     )
                 }

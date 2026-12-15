@@ -59,6 +59,7 @@ import com.oam.zenithmovies.core.haptics.ZenithHaptics
 import com.oam.zenithmovies.core.network.CookieSyncManager
 import com.oam.zenithmovies.core.network.UserAgent
 import com.oam.zenithmovies.core.network.WafResolver
+import com.oam.zenithmovies.ui.theme.ZenithTheme
 import kotlinx.coroutines.delay
 
 /**
@@ -130,8 +131,8 @@ fun WafSolverDialog() {
     ) {
         Surface(
             shape = RoundedCornerShape(20.dp),
-            color = Color(0xFF141418),
-            border = BorderStroke(1.dp, Color(0x33FFFFFF)),
+            color = ZenithTheme.colors.surface,
+            border = BorderStroke(1.dp, ZenithTheme.colors.cardBorder),
             modifier = Modifier
                 .fillMaxWidth(0.92f)
                 .height(520.dp)
@@ -166,13 +167,13 @@ fun WafSolverDialog() {
                     Column(modifier = Modifier.weight(1f)) {
                         Text(
                             text = activeChallenge.title,
-                            color = Color.White,
+                            color = ZenithTheme.colors.textPrimary,
                             fontSize = 16.sp,
                             fontWeight = FontWeight.Bold
                         )
                         Text(
                             text = activeChallenge.description,
-                            color = Color(0xFF9E9EA8),
+                            color = ZenithTheme.colors.textSecondary,
                             fontSize = 12.sp,
                             lineHeight = 16.sp
                         )

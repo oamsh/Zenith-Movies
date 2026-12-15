@@ -49,6 +49,7 @@ import com.kyant.backdrop.backdrops.rememberLayerBackdrop
 import com.oam.zenithmovies.ui.common.LiquidGlassDarkCanvas
 import com.oam.zenithmovies.ui.common.LiquidGlassIconButton
 import com.oam.zenithmovies.ui.common.LiquidGlassPillButton
+import com.oam.zenithmovies.ui.common.WatchTrailerPillButton
 import android.util.Log
 import com.oam.zenithmovies.ui.common.ZenithToastManager
 import androidx.compose.foundation.BorderStroke
@@ -57,12 +58,16 @@ import com.oam.zenithmovies.data.api.TmdbReleaseHelper
 import com.oam.zenithmovies.core.haptics.ZenithHaptics
 import com.oam.zenithmovies.data.provider.MultiProviderResolver
 import com.oam.zenithmovies.data.provider.VegaMoviesProvider
+import com.oam.zenithmovies.data.repository.AmbientBackdropPreferenceManager
 import com.oam.zenithmovies.data.repository.PlaybackServerPreferenceManager
 import com.oam.zenithmovies.data.repository.WatchProgressItem
 import com.oam.zenithmovies.data.repository.WatchProgressRepository
 import com.oam.zenithmovies.streaming.model.StreamItem
 import com.oam.zenithmovies.streaming.model.StreamMediaType
+import com.oam.zenithmovies.ui.common.AmbientPosterBackdropContainer
 import com.oam.zenithmovies.ui.common.DetailsScreenSkeleton
+import com.oam.zenithmovies.ui.common.HeroBottomAmbientScrim
+import com.oam.zenithmovies.ui.common.heroAmbientEdgeFade
 import com.oam.zenithmovies.ui.screens.player.DownloadDialog
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.joinAll
@@ -95,6 +100,7 @@ import com.oam.zenithmovies.data.api.TvEpisodeDto
 import com.oam.zenithmovies.data.api.TvSeasonSummaryDto
 import com.oam.zenithmovies.data.repository.MovieRepository
 import com.oam.zenithmovies.ui.screens.player.PlayerActivity
+import com.oam.zenithmovies.ui.theme.ZenithTheme
 
 @Composable
 fun TvShowDetailsScreen(
@@ -105,6 +111,8 @@ fun TvShowDetailsScreen(
     repository: MovieRepository = remember { MovieRepository() }
 ) {
     val context = LocalContext.current
+    val ambientPrefManager = remember(context) { AmbientBackdropPreferenceManager.getInstance(context) }
+    val ambientConfig by ambientPrefManager.configFlow.collectAsState()
     val scrollState = rememberScrollState()
     val watchProgressRepo = remember { WatchProgressRepository.getInstance(context) }
     val continueWatchingList by watchProgressRepo.continueWatchingList.collectAsState()
@@ -409,8 +417,11 @@ fun TvShowDetailsScreen(
 
     val modalBackdrop = rememberLayerBackdrop()
     Box(modifier = Modifier.fillMaxSize()) {
-        LiquidGlassDarkCanvas(
-            color = Color.Black,
+        AmbientPosterBackdropContainer(
+            imageUrl = details.fullPosterUrl ?: details.fullBackdropUrl,
+            config = ambientConfig,
+            heroHeight = 450.dp,
+            scrollOffsetPx = { scrollState.value },
             modifier = Modifier
                 .fillMaxSize()
                 .layerBackdrop(modalBackdrop)
@@ -439,7 +450,9 @@ fun TvShowDetailsScreen(
                     contentDescription = details.name,
                     contentScale = ContentScale.Crop,
                     alignment = Alignment.TopCenter,
-                    modifier = Modifier.fillMaxSize()
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .heroAmbientEdgeFade(ambientConfig.enabled)
                 )
 
                 // Top status bar gradient scrim
@@ -458,22 +471,8 @@ fun TvShowDetailsScreen(
                         )
                 )
 
-                // Bottom fade-to-black gradient
-                Box(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .background(
-                            Brush.verticalGradient(
-                                colorStops = arrayOf(
-                                    0.0f to Color.Transparent,
-                                    0.48f to Color.Transparent,
-                                    0.72f to Color.Black.copy(alpha = 0.65f),
-                                    0.90f to Color.Black.copy(alpha = 0.92f),
-                                    1.0f to Color.Black
-                                )
-                            )
-                        )
-                )
+                // Bottom fade-to-black / ambient melt gradient
+                HeroBottomAmbientScrim(ambientEnabled = ambientConfig.enabled)
             }
 
             // Floating Liquid Glass Back Button (Top-Left)
@@ -584,7 +583,7 @@ fun TvShowDetailsScreen(
                 ) {
                     Text(
                         text = "Season ${progress.season}, Episode ${progress.episode}${progress.episodeTitle?.let { " • $it" } ?: ""}",
-                        color = Color(0xFFD8D8E0),
+                        color = ZenithTheme.colors.textPrimary,
                         fontSize = 12.5.sp,
                         fontWeight = FontWeight.Medium,
                         maxLines = 1,
@@ -607,7 +606,7 @@ fun TvShowDetailsScreen(
                         .fillMaxWidth()
                         .height(4.5.dp)
                         .clip(RoundedCornerShape(3.dp))
-                        .background(Color(0xFF282836))
+                        .background(ZenithTheme.colors.divider)
                 ) {
                     Box(
                         modifier = Modifier
@@ -729,13 +728,13 @@ fun TvShowDetailsScreen(
                     Icon(
                         imageVector = TablerIcons.Refresh,
                         contentDescription = "Start Over",
-                        tint = Color(0xFFD8D8E0),
+                        tint = ZenithTheme.colors.textPrimary,
                         modifier = Modifier.size(18.dp)
                     )
                     Spacer(modifier = Modifier.width(6.dp))
                     Text(
                         text = "Start Over",
-                        color = Color.White,
+                        color = ZenithTheme.colors.textPrimary,
                         fontSize = 14.sp,
                         fontWeight = FontWeight.SemiBold
                     )
@@ -785,7 +784,7 @@ fun TvShowDetailsScreen(
                 Spacer(modifier = Modifier.width(8.dp))
                 Text(
                     text = buttonLabel,
-                    color = Color(0xFFE0E0EA),
+                    color = ZenithTheme.colors.textPrimary,
                     fontSize = 15.sp,
                     fontWeight = FontWeight.SemiBold,
                     maxLines = 1,
@@ -856,6 +855,33 @@ fun TvShowDetailsScreen(
             }
         }
 
+        Spacer(modifier = Modifier.height(10.dp))
+
+        val selectedSeasonAirYear = selectedSeasonObj?.airDate?.take(4)?.takeIf { it.length == 4 }
+            ?: details.firstAirDate?.take(4)
+        val trailerButtonLabel = if (availableSeasons.size > 1) {
+            "Watch Season $selectedSeasonNumber Trailer"
+        } else {
+            "Watch Trailer"
+        }
+
+        WatchTrailerPillButton(
+            backdrop = detailsBackdrop,
+            label = trailerButtonLabel,
+            onClick = {
+                ZenithHaptics.click(context)
+                PlayerActivity.launchTrailer(
+                    context = context,
+                    title = details.name,
+                    isTv = true,
+                    seasonNumber = selectedSeasonNumber,
+                    releaseYear = selectedSeasonAirYear,
+                    posterUrl = details.fullPosterUrl,
+                    backdropUrl = details.fullBackdropUrl
+                )
+            }
+        )
+
         Spacer(modifier = Modifier.height(20.dp))
 
         // Synopsis & Credits (Director, Writers, Stars, Created By, Studio)
@@ -867,7 +893,7 @@ fun TvShowDetailsScreen(
             if (!details.overview.isNullOrBlank()) {
                 Text(
                     text = details.overview,
-                    color = Color(0xFFE2E2E8),
+                    color = ZenithTheme.colors.textPrimary.copy(alpha = 0.90f),
                     fontSize = 14.sp,
                     lineHeight = 20.sp,
                     fontWeight = FontWeight.Normal
@@ -913,13 +939,13 @@ fun TvShowDetailsScreen(
             ) {
                 Text(
                     text = "Seasons",
-                    color = Color.White,
+                    color = ZenithTheme.colors.textPrimary,
                     fontSize = 19.sp,
                     fontWeight = FontWeight.Bold
                 )
                 Text(
                     text = "${availableSeasons.size} ${if (availableSeasons.size == 1) "Season" else "Seasons"}",
-                    color = Color(0xFF8E8E98),
+                    color = ZenithTheme.colors.textSecondary,
                     fontSize = 12.5.sp,
                     fontWeight = FontWeight.Medium
                 )
@@ -934,11 +960,11 @@ fun TvShowDetailsScreen(
                 items(availableSeasons, key = { it.seasonNumber }) { season ->
                     val isSelected = season.seasonNumber == selectedSeasonNumber
                     Surface(
-                        color = if (isSelected) Color(0xFFE50914) else Color(0xFF181820),
+                        color = if (isSelected) Color(0xFFE50914) else ZenithTheme.colors.chipUnselected,
                         shape = RoundedCornerShape(10.dp),
                         border = androidx.compose.foundation.BorderStroke(
                             width = 1.dp,
-                            color = if (isSelected) Color(0xFFE50914) else Color(0xFF2A2A36)
+                            color = if (isSelected) Color(0xFFE50914) else ZenithTheme.colors.chipBorder
                         ),
                         modifier = Modifier.clickable {
                             if (selectedSeasonNumber != season.seasonNumber) {
@@ -953,7 +979,7 @@ fun TvShowDetailsScreen(
                         ) {
                             Text(
                                 text = "Season ${season.seasonNumber}",
-                                color = Color.White,
+                                color = if (isSelected) Color.White else ZenithTheme.colors.textPrimary,
                                 fontSize = 13.sp,
                                 fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium
                             )
@@ -961,7 +987,7 @@ fun TvShowDetailsScreen(
                                 Spacer(modifier = Modifier.width(6.dp))
                                 Text(
                                     text = "(${season.episodeCount})",
-                                    color = if (isSelected) Color.White.copy(alpha = 0.85f) else Color(0xFF888894),
+                                    color = if (isSelected) Color.White.copy(alpha = 0.85f) else ZenithTheme.colors.textSecondary,
                                     fontSize = 11.5.sp
                                 )
                             }
@@ -984,7 +1010,7 @@ fun TvShowDetailsScreen(
             ) {
                 Text(
                     text = "Episodes • Season $selectedSeasonNumber",
-                    color = Color.White,
+                    color = ZenithTheme.colors.textPrimary,
                     fontSize = 19.sp,
                     fontWeight = FontWeight.Bold
                 )
@@ -1026,8 +1052,12 @@ fun TvShowDetailsScreen(
                     items((1..fallbackCount).toList()) { epNum ->
                         val isSelected = epNum == selectedEpisodeNumber
                         Surface(
-                            color = if (isSelected) Color(0xFFE50914) else Color(0xFF181820),
+                            color = if (isSelected) Color(0xFFE50914) else ZenithTheme.colors.chipUnselected,
                             shape = RoundedCornerShape(10.dp),
+                            border = androidx.compose.foundation.BorderStroke(
+                                1.dp,
+                                if (isSelected) Color(0xFFE50914) else ZenithTheme.colors.chipBorder
+                            ),
                             modifier = Modifier.clickable {
                                 ZenithHaptics.click(context)
                                 selectedEpisodeNumber = epNum
@@ -1085,7 +1115,7 @@ fun TvShowDetailsScreen(
                         ) {
                             Text(
                                 text = "Episode $epNum",
-                                color = Color.White,
+                                color = if (isSelected) Color.White else ZenithTheme.colors.textPrimary,
                                 fontSize = 13.sp,
                                 fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
                                 modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp)
@@ -1181,7 +1211,7 @@ fun TvShowDetailsScreen(
             ) {
                 Text(
                     text = "Cast",
-                    color = Color.White,
+                    color = ZenithTheme.colors.textPrimary,
                     fontSize = 19.sp,
                     fontWeight = FontWeight.Bold
                 )
@@ -1189,7 +1219,7 @@ fun TvShowDetailsScreen(
                 Icon(
                     imageVector = TablerIcons.ChevronRight,
                     contentDescription = "Open Cast Screen",
-                    tint = Color(0xFFB0B0B8),
+                    tint = ZenithTheme.colors.textSecondary,
                     modifier = Modifier.size(20.dp)
                 )
             }
@@ -1215,7 +1245,7 @@ fun TvShowDetailsScreen(
 
             Text(
                 text = "More Like This",
-                color = Color.White,
+                color = ZenithTheme.colors.textPrimary,
                 fontSize = 19.sp,
                 fontWeight = FontWeight.Bold,
                 modifier = Modifier.padding(horizontal = 18.dp)
@@ -1264,12 +1294,17 @@ private fun EpisodeSelectorCard(
     isSelected: Boolean,
     onSelect: () -> Unit
 ) {
+    val zenithColors = ZenithTheme.colors
     Surface(
-        color = if (isSelected) Color(0xFF1D1418) else Color(0xFF14141C),
+        color = if (isSelected) {
+            Color(0xFFE50914).copy(alpha = if (zenithColors.isDark) 0.14f else 0.08f)
+        } else {
+            zenithColors.surface
+        },
         shape = RoundedCornerShape(12.dp),
         border = androidx.compose.foundation.BorderStroke(
             width = if (isSelected) 1.5.dp else 1.dp,
-            color = if (isSelected) Color(0xFFE50914) else Color(0xFF242430)
+            color = if (isSelected) Color(0xFFE50914) else zenithColors.cardBorder
         ),
         modifier = Modifier
             .width(230.dp)
@@ -1280,7 +1315,7 @@ private fun EpisodeSelectorCard(
                 modifier = Modifier
                     .fillMaxWidth()
                     .height(122.dp)
-                    .background(Color(0xFF1E1E28))
+                    .background(zenithColors.surfaceElevated)
             ) {
                 AsyncImage(
                     model = episode.fullStillUrl ?: fallbackBackdropUrl,
@@ -1363,7 +1398,7 @@ private fun EpisodeSelectorCard(
             ) {
                 Text(
                     text = "${episode.episodeNumber}. ${episode.name}",
-                    color = Color.White,
+                    color = zenithColors.textPrimary,
                     fontSize = 13.5.sp,
                     fontWeight = FontWeight.Bold,
                     maxLines = 1,
@@ -1375,7 +1410,7 @@ private fun EpisodeSelectorCard(
                 Text(
                     text = episode.overview?.takeIf { it.isNotBlank() }
                         ?: "Episode ${episode.episodeNumber} of Season ${episode.seasonNumber}.",
-                    color = Color(0xFF9898A4),
+                    color = zenithColors.textSecondary,
                     fontSize = 11.5.sp,
                     lineHeight = 15.sp,
                     maxLines = 2,
@@ -1392,6 +1427,7 @@ private fun SimilarTvPosterCard(
     onClick: () -> Unit
 ) {
     val context = LocalContext.current
+    val zenithColors = ZenithTheme.colors
     Column(
         modifier = Modifier
             .width(114.dp)
@@ -1408,14 +1444,14 @@ private fun SimilarTvPosterCard(
                 .fillMaxWidth()
                 .height(166.dp)
                 .clip(RoundedCornerShape(10.dp))
-                .background(Color(0xFF181820))
+                .background(zenithColors.surface)
         )
 
         Spacer(modifier = Modifier.height(6.dp))
 
         Text(
             text = tvShow.name,
-            color = Color(0xFFD0D0D8),
+            color = zenithColors.textPrimary,
             fontSize = 12.sp,
             fontWeight = FontWeight.Medium,
             maxLines = 1,
@@ -1425,7 +1461,7 @@ private fun SimilarTvPosterCard(
         val year = tvShow.firstAirDate?.take(4)?.takeIf { it.isNotBlank() } ?: "2024"
         Text(
             text = "($year)",
-            color = Color(0xFF888892),
+            color = zenithColors.textSecondary,
             fontSize = 11.5.sp
         )
     }

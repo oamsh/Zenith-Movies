@@ -574,6 +574,24 @@ class MovieRepository(
     ): Result<List<T>> = withContext(Dispatchers.IO) {
         val regionKey = activeRegionKey()
         val country = activeCountryOrNull()
+        val anyNetworkSuccess = java.util.concurrent.atomic.AtomicBoolean(false)
+        val lastFetchError = java.util.concurrent.atomic.AtomicReference<Exception?>(null)
+
+        suspend fun safePageFetch(tmdbPage: Int, block: suspend (Int) -> List<T>): List<T> {
+            if (tmdbPage > 500) {
+                anyNetworkSuccess.set(true)
+                return emptyList()
+            }
+            return try {
+                val items = block(tmdbPage)
+                anyNetworkSuccess.set(true)
+                items
+            } catch (e: Exception) {
+                lastFetchError.compareAndSet(null, e)
+                emptyList()
+            }
+        }
+
         runCatching {
             try {
                 val result = coroutineScope {
@@ -581,8 +599,8 @@ class MovieRepository(
                         val startIndex = (page - 1) * pageSize
                         val firstTmdbPage = (startIndex / 20) + 1
                         val secondTmdbPage = firstTmdbPage + 1
-                        val p1 = async { runCatching { globalFetcher(firstTmdbPage) }.getOrDefault(emptyList()) }
-                        val p2 = async { runCatching { globalFetcher(secondTmdbPage) }.getOrDefault(emptyList()) }
+                        val p1 = async { safePageFetch(firstTmdbPage) { globalFetcher(it) } }
+                        val p2 = async { safePageFetch(secondTmdbPage) { globalFetcher(it) } }
                         val combined = (p1.await() + p2.await()).distinctBy(idSelector)
                         val localOffset = startIndex % 20
                         combined.drop(localOffset).take(pageSize)
@@ -600,10 +618,10 @@ class MovieRepository(
                         val gTmdb2 = gTmdb1 + 1
                         val gOffset = gStart % 20
 
-                        val rp1 = async { runCatching { regionalFetcher(country, rTmdb1) }.getOrDefault(emptyList()) }
-                        val rp2 = async { runCatching { regionalFetcher(country, rTmdb2) }.getOrDefault(emptyList()) }
-                        val gp1 = async { runCatching { globalFetcher(gTmdb1) }.getOrDefault(emptyList()) }
-                        val gp2 = async { runCatching { globalFetcher(gTmdb2) }.getOrDefault(emptyList()) }
+                        val rp1 = async { safePageFetch(rTmdb1) { regionalFetcher(country, it) } }
+                        val rp2 = async { safePageFetch(rTmdb2) { regionalFetcher(country, it) } }
+                        val gp1 = async { safePageFetch(gTmdb1) { globalFetcher(it) } }
+                        val gp2 = async { safePageFetch(gTmdb2) { globalFetcher(it) } }
 
                         val rPool = (rp1.await() + rp2.await()).distinctBy(idSelector).drop(rOffset)
                         val gPool = (gp1.await() + gp2.await()).distinctBy(idSelector).drop(gOffset)
@@ -617,10 +635,14 @@ class MovieRepository(
                         )
                     }
                 }
-                if (result.isNotEmpty()) {
-                    saveToCache(regionKey, genreId, page, result)
-                    result
-                } else throw IllegalStateException("Empty paged list from network")
+                when {
+                    result.isNotEmpty() -> {
+                        saveToCache(regionKey, genreId, page, result)
+                        result
+                    }
+                    anyNetworkSuccess.get() -> emptyList()
+                    else -> throw (lastFetchError.get() ?: IllegalStateException("Empty paged list from network"))
+                }
             } catch (e: Exception) {
                 val cached = getFromCache(regionKey, genreId, page)
                 if (!cached.isNullOrEmpty()) cached else throw e

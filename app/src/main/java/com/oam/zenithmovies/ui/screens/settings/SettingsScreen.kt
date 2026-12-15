@@ -4,10 +4,6 @@ import androidx.compose.material.icons.filled.Sync
 import androidx.compose.material.icons.filled.SystemUpdate
 import androidx.compose.material.icons.filled.Update
 
-import android.accounts.AccountManager
-import android.app.Activity
-import android.content.ClipData
-import android.content.ClipboardManager
 import android.content.Context
 import android.net.Uri
 import com.oam.zenithmovies.ui.common.ZenithToastManager
@@ -17,6 +13,12 @@ import com.kyant.backdrop.backdrops.layerBackdrop
 import com.kyant.backdrop.backdrops.rememberLayerBackdrop
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -41,17 +43,16 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.material.icons.filled.Apps
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.draw.scale
 import androidx.compose.ui.layout.ContentScale
 import coil.compose.AsyncImage
 import com.oam.zenithmovies.data.repository.CatalogProviderInfo
 import com.oam.zenithmovies.data.repository.CatalogProviderManager
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.KeyboardActions
-import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
-import androidx.compose.material.icons.filled.AccountCircle
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.ArrowDownward
 import androidx.compose.material.icons.filled.ArrowUpward
@@ -61,16 +62,11 @@ import androidx.compose.material.icons.filled.Speed
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.CleaningServices
 import androidx.compose.material.icons.filled.Close
-import androidx.compose.material.icons.filled.CloudDownload
-import androidx.compose.material.icons.filled.CloudUpload
-import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.Dns
-import androidx.compose.material.icons.filled.Email
+import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.filled.FileUpload
-import androidx.compose.material.icons.filled.FolderShared
 import androidx.compose.material.icons.filled.HighQuality
 import androidx.compose.material.icons.filled.Info
-import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Public
 import androidx.compose.material.icons.filled.RestartAlt
@@ -79,17 +75,22 @@ import androidx.compose.material.icons.filled.Schedule
 import androidx.compose.material.icons.filled.Security
 import androidx.compose.material.icons.filled.Storage
 import androidx.compose.material.icons.filled.Subtitles
+import androidx.compose.material.icons.filled.SwapVert
 import androidx.compose.material.icons.filled.TouchApp
 import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material.icons.filled.Vibration
-import androidx.compose.material.icons.filled.VpnKey
 import androidx.compose.material.icons.filled.Wifi
 import com.oam.zenithmovies.core.haptics.HapticDuration
 import com.oam.zenithmovies.core.haptics.HapticLevel
 import com.oam.zenithmovies.core.haptics.HapticPreferencesManager
 import com.oam.zenithmovies.core.haptics.ZenithHaptics
 import com.oam.zenithmovies.ui.screens.main.floatingBottomBarClearance
+import com.oam.zenithmovies.data.repository.AmbientBackdropPreferenceManager
+import com.oam.zenithmovies.data.repository.AmbientGlowIntensity
+import com.oam.zenithmovies.data.repository.AmbientGlowStyle
+import com.oam.zenithmovies.data.repository.AppearancePreferencesManager
 import com.oam.zenithmovies.data.repository.ContentRegion
+import com.oam.zenithmovies.ui.theme.ZenithTheme
 import com.oam.zenithmovies.data.repository.ContentRegionManager
 import com.oam.zenithmovies.data.repository.FeedCacheManager
 import androidx.compose.material3.Button
@@ -122,20 +123,19 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.input.ImeAction
-import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import com.oam.zenithmovies.R
-import com.oam.zenithmovies.data.repository.DriveBackupItem
-import com.oam.zenithmovies.data.repository.GoogleAccountInfo
-import com.oam.zenithmovies.data.repository.GoogleDriveBackupManager
+import com.oam.zenithmovies.data.repository.BackupRestoreResult
 import com.oam.zenithmovies.data.repository.UserDataSyncManager
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 
 @Composable
 fun SettingsScreen() {
@@ -147,14 +147,17 @@ fun SettingsScreen() {
     val autoUpdateCheckEnabled by otaManager.autoCheckEnabled.collectAsState()
     val remoteConfig by remoteConfigManager.config.collectAsState()
     val syncManager = remember { UserDataSyncManager.getInstance(context) }
-    val googleDriveManager = remember { GoogleDriveBackupManager.getInstance(context) }
-    val selectedGoogleAccount by googleDriveManager.selectedAccount.collectAsState()
+    val backupSummary by syncManager.backupSummary.collectAsState()
     val hapticManager = remember { HapticPreferencesManager.getInstance(context) }
     val hapticConfig by hapticManager.configFlow.collectAsState()
+    val ambientPrefManager = remember(context) { AmbientBackdropPreferenceManager.getInstance(context) }
+    val ambientConfig by ambientPrefManager.configFlow.collectAsState()
+    val appearanceManager = remember(context) { AppearancePreferencesManager.getInstance(context) }
+    val appearanceConfig by appearanceManager.configFlow.collectAsState()
+    val zenithColors = ZenithTheme.colors
 
-    var showGoogleBackupDialog by remember { mutableStateOf(false) }
-    var showGoogleRestoreDialog by remember { mutableStateOf(false) }
     var showRestartDialog by remember { mutableStateOf(false) }
+    var lastRestoreSummary by remember { mutableStateOf<BackupRestoreResult?>(null) }
 
     var selectedQuality by remember { mutableStateOf("Auto (Adaptive)") }
     var selectedSubtitleLang by remember { mutableStateOf("English") }
@@ -184,18 +187,22 @@ fun SettingsScreen() {
         }
     }
 
-    // Storage Access Framework launchers for backup export and import
+    // Storage Access Framework launchers for local backup creation and restoration
     val exportLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.CreateDocument("application/json")
     ) { uri: Uri? ->
         if (uri != null) {
-            val success = context.contentResolver.openOutputStream(uri)?.use { out ->
-                syncManager.exportToUri(out)
-            } ?: false
-            if (success) {
-                ZenithToastManager.show(context, "Backup exported successfully!")
-            } else {
-                ZenithToastManager.show(context, "Backup export failed")
+            coroutineScope.launch {
+                val success = withContext(Dispatchers.IO) {
+                    context.contentResolver.openOutputStream(uri)?.use { out ->
+                        syncManager.exportToUri(out)
+                    } ?: false
+                }
+                if (success) {
+                    ZenithToastManager.show(context, "Local backup saved! All app data backed up.")
+                } else {
+                    ZenithToastManager.show(context, "Could not save backup file")
+                }
             }
         }
     }
@@ -204,14 +211,21 @@ fun SettingsScreen() {
         contract = ActivityResultContracts.OpenDocument()
     ) { uri: Uri? ->
         if (uri != null) {
-            val success = context.contentResolver.openInputStream(uri)?.use { inp ->
-                syncManager.importFromUri(inp)
-            } ?: false
-            if (success) {
-                ZenithToastManager.show(context, "Backup imported! Watch history & server preferences restored.")
-                showRestartDialog = true
-            } else {
-                ZenithToastManager.show(context, "Import failed: File format invalid")
+            coroutineScope.launch {
+                val result = withContext(Dispatchers.IO) {
+                    context.contentResolver.openInputStream(uri)?.use { inp ->
+                        syncManager.importFromUri(inp)
+                    } ?: BackupRestoreResult(success = false, message = "Could not open backup file")
+                }
+                if (result.success) {
+                    activeDnsProvider = com.oam.zenithmovies.core.network.AntiCensorshipDns.activeProvider
+                    parallelStreamingEnabled = serverPrefMgr.isParallelStreamingEnabled()
+                    lastRestoreSummary = result
+                    ZenithToastManager.show(context, "Backup restored! All app data & settings recovered.")
+                    showRestartDialog = true
+                } else {
+                    ZenithToastManager.show(context, "Restore failed: ${result.message}")
+                }
             }
         }
     }
@@ -222,190 +236,66 @@ fun SettingsScreen() {
             modifier = Modifier
                 .fillMaxSize()
                 .layerBackdrop(settingsBackdrop)
-                .background(Color.Black)
+                .background(zenithColors.background)
                 .statusBarsPadding(),
             contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp)
         ) {
         item {
             Text(
                 text = "Settings",
-                color = Color.White,
+                color = zenithColors.textPrimary,
                 fontSize = 24.sp,
                 fontWeight = FontWeight.Bold,
                 modifier = Modifier.padding(bottom = 16.dp)
             )
         }
 
-        // Section: Google Drive Cloud Backup & Persistent User Data
+        // Section: Local Backup & Restore
         item {
-            SettingsCategoryHeader(title = "Google Drive & Cloud Backup")
+            SettingsCategoryHeader(title = "Local Backup & Restore")
 
             Card(
                 shape = RoundedCornerShape(12.dp),
-                colors = CardDefaults.cardColors(containerColor = Color(0xFF14141A)),
+                colors = CardDefaults.cardColors(containerColor = zenithColors.surface),
+                border = if (zenithColors.isDark) null else BorderStroke(0.75.dp, zenithColors.cardBorder),
                 modifier = Modifier.fillMaxWidth()
             ) {
                 Column {
-                    // Sync Key Row with copy button
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clickable {
-                                val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-                                clipboard.setPrimaryClip(ClipData.newPlainText("Zenith Sync ID", syncManager.deviceSyncId))
-                                ZenithToastManager.show(context, "Sync ID copied to clipboard!")
-                            }
-                            .padding(horizontal = 16.dp, vertical = 14.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Icon(
-                            imageVector = Icons.Default.VpnKey,
-                            contentDescription = null,
-                            tint = Color(0xFFE50914),
-                            modifier = Modifier.size(22.dp)
-                        )
-                        Spacer(modifier = Modifier.width(14.dp))
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = "Device Sync ID",
-                                color = Color.White,
-                                fontSize = 14.sp,
-                                fontWeight = FontWeight.Medium
-                            )
-                            Text(
-                                text = "${syncManager.deviceSyncId} (Tap to copy)",
-                                color = Color(0xFFE50914),
-                                fontSize = 12.sp,
-                                fontWeight = FontWeight.Bold
-                            )
+                    val createSubtitle = if (backupSummary.lastBackupTimestamp > 0L) {
+                        val dateText = remember(backupSummary.lastBackupTimestamp) {
+                            SimpleDateFormat("MMM dd, yyyy • hh:mm a", Locale.getDefault())
+                                .format(Date(backupSummary.lastBackupTimestamp))
                         }
-                        Icon(
-                            imageVector = Icons.Default.ContentCopy,
-                            contentDescription = "Copy",
-                            tint = Color(0xFF888888),
-                            modifier = Modifier.size(18.dp)
-                        )
+                        val sizeText = UserDataSyncManager.formatBytes(backupSummary.lastBackupSizeBytes)
+                        "Last saved: $dateText ($sizeText) • Tap to create a new backup"
+                    } else {
+                        "Save all watch history, server preferences & app settings into a local file"
                     }
 
-                    HorizontalDivider(color = Color(0xFF22222E), thickness = 0.8.dp)
-
-                    // Sync to Cloud Now (Google Drive Integration)
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clickable { showGoogleBackupDialog = true }
-                            .padding(horizontal = 16.dp, vertical = 14.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Icon(
-                            painter = painterResource(id = R.drawable.ic_google_drive),
-                            contentDescription = "Google Drive",
-                            tint = Color.Unspecified,
-                            modifier = Modifier.size(24.dp)
-                        )
-
-                        Spacer(modifier = Modifier.width(14.dp))
-
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = "Sync Data to Cloud Now",
-                                color = Color.White,
-                                fontSize = 14.sp,
-                                fontWeight = FontWeight.Medium
-                            )
-                            val subtitle = if (selectedGoogleAccount != null) {
-                                "Google Drive: ${selectedGoogleAccount!!.email} • Tap to back up"
-                            } else {
-                                "Back up watch history & preferences securely to Google Drive"
-                            }
-                            Text(
-                                text = subtitle,
-                                color = if (selectedGoogleAccount != null) Color(0xFF4285F4) else Color(0xFF888888),
-                                fontSize = 12.sp,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                        }
-
-                        Icon(
-                            imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
-                            contentDescription = null,
-                            tint = Color(0xFF666666),
-                            modifier = Modifier.size(18.dp)
-                        )
-                    }
-
-                    HorizontalDivider(color = Color(0xFF22222E), thickness = 0.8.dp)
-
-                    // Restore from Cloud (Google Drive)
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clickable { showGoogleRestoreDialog = true }
-                            .padding(horizontal = 16.dp, vertical = 14.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Icon(
-                            imageVector = Icons.Default.CloudDownload,
-                            contentDescription = null,
-                            tint = Color(0xFF4285F4),
-                            modifier = Modifier.size(24.dp)
-                        )
-
-                        Spacer(modifier = Modifier.width(14.dp))
-
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = "Restore Data from Cloud",
-                                color = Color.White,
-                                fontSize = 14.sp,
-                                fontWeight = FontWeight.Medium
-                            )
-                            Text(
-                                text = "Restore watch progress & server preferences from Google Drive",
-                                color = Color(0xFF888888),
-                                fontSize = 12.sp,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                        }
-
-                        Icon(
-                            imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
-                            contentDescription = null,
-                            tint = Color(0xFF666666),
-                            modifier = Modifier.size(18.dp)
-                        )
-                    }
-
-                    HorizontalDivider(color = Color(0xFF22222E), thickness = 0.8.dp)
-
-                    // Export Backup File (SAF)
                     SettingsClickableRow(
                         icon = Icons.Default.SaveAlt,
-                        title = "Export Backup File (JSON)",
-                        subtitle = "Save a persistent backup file anywhere on your device",
+                        title = "Create Backup",
+                        subtitle = createSubtitle,
                         onClick = {
-                            val defaultName = "zenith_backup_${syncManager.deviceSyncId}.json"
-                            exportLauncher.launch(defaultName)
+                            ZenithHaptics.tick(context)
+                            exportLauncher.launch(UserDataSyncManager.defaultBackupFileName())
                         }
                     )
 
-                    HorizontalDivider(color = Color(0xFF22222E), thickness = 0.8.dp)
+                    HorizontalDivider(color = zenithColors.divider, thickness = 0.8.dp)
 
-                    // Import Backup File (SAF)
                     SettingsClickableRow(
                         icon = Icons.Default.FileUpload,
-                        title = "Import Backup File (JSON)",
-                        subtitle = "Restore watch progress from a previously exported backup file",
+                        title = "Restore Backup",
+                        subtitle = "Choose a previously saved Zenith .json backup file to restore everything",
                         onClick = {
-                            importLauncher.launch(arrayOf("application/json"))
+                            ZenithHaptics.tick(context)
+                            importLauncher.launch(arrayOf("application/json", "application/octet-stream", "*/*"))
                         }
                     )
 
-                    HorizontalDivider(color = Color(0xFF22222E), thickness = 0.8.dp)
+                    HorizontalDivider(color = zenithColors.divider, thickness = 0.8.dp)
 
-                    // Persistent Storage Status
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -413,7 +303,7 @@ fun SettingsScreen() {
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Icon(
-                            imageVector = Icons.Default.FolderShared,
+                            imageVector = Icons.Default.Storage,
                             contentDescription = null,
                             tint = Color(0xFF00C853),
                             modifier = Modifier.size(22.dp)
@@ -421,16 +311,213 @@ fun SettingsScreen() {
                         Spacer(modifier = Modifier.width(14.dp))
                         Column(modifier = Modifier.weight(1f)) {
                             Text(
-                                text = "Persistent Storage Mirror",
-                                color = Color.White,
+                                text = "Local Auto-Backup Snapshot",
+                                color = zenithColors.textPrimary,
                                 fontSize = 14.sp,
                                 fontWeight = FontWeight.Medium
                             )
                             Text(
-                                text = "Active • Mirrors to /Documents & /Download/ZenithMovies",
+                                text = "${backupSummary.watchItemCount} watched items • ${backupSummary.serverPrefCount} server prefs • All settings included\nAuto-saved in /Documents & /Download/ZenithMovies",
                                 color = Color(0xFF00C853),
-                                fontSize = 12.sp
+                                fontSize = 12.sp,
+                                lineHeight = 16.sp
                             )
+                        }
+                    }
+                }
+            }
+
+            Spacer(modifier = Modifier.height(20.dp))
+        }
+
+        // Section: Appearance & Behavior
+        item {
+            SettingsCategoryHeader(title = "Appearance & Behavior")
+
+            Card(
+                shape = RoundedCornerShape(12.dp),
+                colors = CardDefaults.cardColors(containerColor = zenithColors.surface),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column {
+                    SettingsSwitchRow(
+                        icon = Icons.Default.Tune,
+                        title = "Immersive Sticky Scroll",
+                        subtitle = if (appearanceConfig.immersiveStickyScroll) {
+                            "Pins Hero & Search Bar on Home as Trending rises over it, and auto-hides the bottom bar while scrolling"
+                        } else {
+                            "Off (Classic stock scrolling)"
+                        },
+                        checked = appearanceConfig.immersiveStickyScroll,
+                        onCheckedChange = { enabled ->
+                            ZenithHaptics.tick(context)
+                            appearanceManager.setImmersiveStickyScroll(enabled)
+                        }
+                    )
+
+                    HorizontalDivider(color = zenithColors.divider, thickness = 0.8.dp)
+
+                    SettingsSwitchRow(
+                        icon = Icons.Default.AutoAwesome,
+                        title = "Poster Ambient Glow & Reflection",
+                        subtitle = if (ambientConfig.enabled) {
+                            "${ambientConfig.style.displayName} • ${ambientConfig.intensity.displayName}"
+                        } else {
+                            "Off (Clean solid background)"
+                        },
+                        checked = ambientConfig.enabled,
+                        onCheckedChange = { enabled ->
+                            ZenithHaptics.tick(context)
+                            ambientPrefManager.setEnabled(enabled)
+                        }
+                    )
+
+                    if (ambientConfig.enabled) {
+                        HorizontalDivider(color = zenithColors.divider, thickness = 0.8.dp)
+
+                        // Glow Style Selector
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 16.dp, vertical = 12.dp)
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    Icon(
+                                        imageVector = Icons.Default.Tune,
+                                        contentDescription = null,
+                                        tint = Color(0xFFE50914),
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                    Spacer(modifier = Modifier.width(8.dp))
+                                    Text(
+                                        text = "Glow Style",
+                                        color = zenithColors.textPrimary,
+                                        fontSize = 14.sp,
+                                        fontWeight = FontWeight.Medium
+                                    )
+                                }
+                                Text(
+                                    text = ambientConfig.style.displayName,
+                                    color = Color(0xFFE50914),
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.Bold
+                                )
+                            }
+
+                            Spacer(modifier = Modifier.height(4.dp))
+                            Text(
+                                text = ambientConfig.style.subtitle,
+                                color = zenithColors.textSecondary,
+                                fontSize = 11.sp
+                            )
+
+                            Spacer(modifier = Modifier.height(10.dp))
+
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                AmbientGlowStyle.entries.forEach { styleOption ->
+                                    val isSelected = ambientConfig.style == styleOption
+                                    Surface(
+                                        onClick = {
+                                            ZenithHaptics.tick(context)
+                                            ambientPrefManager.setStyle(styleOption)
+                                        },
+                                        shape = RoundedCornerShape(8.dp),
+                                        color = if (isSelected) Color(0xFFE50914) else zenithColors.chipUnselected,
+                                        border = if (isSelected) null else BorderStroke(1.dp, zenithColors.chipBorder),
+                                        modifier = Modifier.weight(1f)
+                                    ) {
+                                        Box(
+                                            modifier = Modifier.padding(vertical = 9.dp),
+                                            contentAlignment = Alignment.Center
+                                        ) {
+                                            Text(
+                                                text = styleOption.shortLabel,
+                                                color = if (isSelected) Color.White else zenithColors.textSecondary,
+                                                fontSize = 12.sp,
+                                                fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Normal
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
+                        HorizontalDivider(color = zenithColors.divider, thickness = 0.8.dp)
+
+                        // Glow Intensity Selector
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 16.dp, vertical = 12.dp)
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    Icon(
+                                        imageVector = Icons.Default.AutoAwesome,
+                                        contentDescription = null,
+                                        tint = Color(0xFFE50914),
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                    Spacer(modifier = Modifier.width(8.dp))
+                                    Text(
+                                        text = "Glow Intensity",
+                                        color = zenithColors.textPrimary,
+                                        fontSize = 14.sp,
+                                        fontWeight = FontWeight.Medium
+                                    )
+                                }
+                                Text(
+                                    text = ambientConfig.intensity.displayName,
+                                    color = Color(0xFFE50914),
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.Bold
+                                )
+                            }
+
+                            Spacer(modifier = Modifier.height(10.dp))
+
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                AmbientGlowIntensity.entries.forEach { preset ->
+                                    val isSelected = ambientConfig.intensity == preset
+                                    Surface(
+                                        onClick = {
+                                            ZenithHaptics.tick(context)
+                                            ambientPrefManager.setIntensity(preset)
+                                        },
+                                        shape = RoundedCornerShape(8.dp),
+                                        color = if (isSelected) Color(0xFFE50914) else zenithColors.chipUnselected,
+                                        border = if (isSelected) null else BorderStroke(1.dp, zenithColors.chipBorder),
+                                        modifier = Modifier.weight(1f)
+                                    ) {
+                                        Box(
+                                            modifier = Modifier.padding(vertical = 9.dp),
+                                            contentAlignment = Alignment.Center
+                                        ) {
+                                            Text(
+                                                text = preset.displayName,
+                                                color = if (isSelected) Color.White else zenithColors.textSecondary,
+                                                fontSize = 12.sp,
+                                                fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Normal
+                                            )
+                                        }
+                                    }
+                                }
+                            }
                         }
                     }
                 }
@@ -445,7 +532,8 @@ fun SettingsScreen() {
 
             Card(
                 shape = RoundedCornerShape(12.dp),
-                colors = CardDefaults.cardColors(containerColor = Color(0xFF14141A)),
+                colors = CardDefaults.cardColors(containerColor = zenithColors.surface),
+                border = if (zenithColors.isDark) null else BorderStroke(0.75.dp, zenithColors.cardBorder),
                 modifier = Modifier.fillMaxWidth()
             ) {
                 Column {
@@ -463,7 +551,7 @@ fun SettingsScreen() {
                     )
 
                     if (hapticConfig.isEnabled) {
-                        HorizontalDivider(color = Color(0xFF22222E), thickness = 0.8.dp)
+                        HorizontalDivider(color = zenithColors.divider, thickness = 0.8.dp)
 
                         // Haptic Level / Strength Selector
                         Column(
@@ -480,13 +568,13 @@ fun SettingsScreen() {
                                     Icon(
                                         imageVector = Icons.Default.Tune,
                                         contentDescription = null,
-                                        tint = Color(0xFFB0B0B0),
+                                        tint = zenithColors.textSecondary,
                                         modifier = Modifier.size(20.dp)
                                     )
                                     Spacer(modifier = Modifier.width(12.dp))
                                     Text(
                                         text = "Vibration Strength",
-                                        color = Color.White,
+                                        color = zenithColors.textPrimary,
                                         fontSize = 14.sp,
                                         fontWeight = FontWeight.Medium
                                     )
@@ -513,8 +601,8 @@ fun SettingsScreen() {
                                             ZenithHaptics.testPulse(context, level, hapticConfig.duration)
                                         },
                                         shape = RoundedCornerShape(8.dp),
-                                        color = if (isSelected) Color(0xFFE50914) else Color(0xFF20202A),
-                                        border = if (isSelected) null else BorderStroke(1.dp, Color(0xFF323242)),
+                                        color = if (isSelected) Color(0xFFE50914) else zenithColors.chipUnselected,
+                                        border = if (isSelected) null else BorderStroke(1.dp, zenithColors.chipBorder),
                                         modifier = Modifier.weight(1f)
                                     ) {
                                         Box(
@@ -523,7 +611,7 @@ fun SettingsScreen() {
                                         ) {
                                             Text(
                                                 text = level.displayName,
-                                                color = if (isSelected) Color.White else Color(0xFFAAAAAA),
+                                                color = if (isSelected) Color.White else zenithColors.textSecondary,
                                                 fontSize = 12.sp,
                                                 fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Normal
                                             )
@@ -533,7 +621,7 @@ fun SettingsScreen() {
                             }
                         }
 
-                        HorizontalDivider(color = Color(0xFF22222E), thickness = 0.8.dp)
+                        HorizontalDivider(color = zenithColors.divider, thickness = 0.8.dp)
 
                         // Haptic Duration Selector
                         Column(
@@ -550,13 +638,13 @@ fun SettingsScreen() {
                                     Icon(
                                         imageVector = Icons.Default.Schedule,
                                         contentDescription = null,
-                                        tint = Color(0xFFB0B0B0),
+                                        tint = zenithColors.textSecondary,
                                         modifier = Modifier.size(20.dp)
                                     )
                                     Spacer(modifier = Modifier.width(12.dp))
                                     Text(
                                         text = "Vibration Duration",
-                                        color = Color.White,
+                                        color = zenithColors.textPrimary,
                                         fontSize = 14.sp,
                                         fontWeight = FontWeight.Medium
                                     )
@@ -583,8 +671,8 @@ fun SettingsScreen() {
                                             ZenithHaptics.testPulse(context, hapticConfig.level, dur)
                                         },
                                         shape = RoundedCornerShape(8.dp),
-                                        color = if (isSelected) Color(0xFFE50914) else Color(0xFF20202A),
-                                        border = if (isSelected) null else BorderStroke(1.dp, Color(0xFF323242)),
+                                        color = if (isSelected) Color(0xFFE50914) else zenithColors.chipUnselected,
+                                        border = if (isSelected) null else BorderStroke(1.dp, zenithColors.chipBorder),
                                         modifier = Modifier.weight(1f)
                                     ) {
                                         Box(
@@ -593,7 +681,7 @@ fun SettingsScreen() {
                                         ) {
                                             Text(
                                                 text = dur.displayName,
-                                                color = if (isSelected) Color.White else Color(0xFFAAAAAA),
+                                                color = if (isSelected) Color.White else zenithColors.textSecondary,
                                                 fontSize = 12.sp,
                                                 fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Normal
                                             )
@@ -603,7 +691,7 @@ fun SettingsScreen() {
                             }
                         }
 
-                        HorizontalDivider(color = Color(0xFF22222E), thickness = 0.8.dp)
+                        HorizontalDivider(color = zenithColors.divider, thickness = 0.8.dp)
 
                         // Granular Toggles
                         SettingsSwitchRow(
@@ -617,7 +705,7 @@ fun SettingsScreen() {
                             }
                         )
 
-                        HorizontalDivider(color = Color(0xFF22222E), thickness = 0.8.dp)
+                        HorizontalDivider(color = zenithColors.divider, thickness = 0.8.dp)
 
                         SettingsSwitchRow(
                             icon = Icons.Default.PlayArrow,
@@ -630,7 +718,20 @@ fun SettingsScreen() {
                             }
                         )
 
-                        HorizontalDivider(color = Color(0xFF22222E), thickness = 0.8.dp)
+                        HorizontalDivider(color = zenithColors.divider, thickness = 0.8.dp)
+
+                        SettingsSwitchRow(
+                            icon = Icons.Default.SwapVert,
+                            title = "Scroll Haptics",
+                            subtitle = "Feel subtle tactile ticks while scrolling through lists and carousels",
+                            checked = hapticConfig.scrollHaptics,
+                            onCheckedChange = {
+                                hapticManager.setScrollHaptics(it)
+                                if (it) ZenithHaptics.tick(context)
+                            }
+                        )
+
+                        HorizontalDivider(color = zenithColors.divider, thickness = 0.8.dp)
 
                         // Test Haptic Button
                         Row(
@@ -651,14 +752,14 @@ fun SettingsScreen() {
                             Spacer(modifier = Modifier.width(12.dp))
                             Text(
                                 text = "Test Haptic Pulse",
-                                color = Color.White,
+                                color = zenithColors.textPrimary,
                                 fontSize = 14.sp,
                                 fontWeight = FontWeight.Medium,
                                 modifier = Modifier.weight(1f)
                             )
                             Text(
                                 text = "Tap to feel",
-                                color = Color(0xFF888888),
+                                color = zenithColors.textSecondary,
                                 fontSize = 12.sp
                             )
                         }
@@ -675,7 +776,8 @@ fun SettingsScreen() {
 
             Card(
                 shape = RoundedCornerShape(12.dp),
-                colors = CardDefaults.cardColors(containerColor = Color(0xFF14141A)),
+                colors = CardDefaults.cardColors(containerColor = zenithColors.surface),
+                border = if (zenithColors.isDark) null else BorderStroke(0.75.dp, zenithColors.cardBorder),
                 modifier = Modifier.fillMaxWidth()
             ) {
                 Column {
@@ -694,7 +796,7 @@ fun SettingsScreen() {
                         }
                     )
 
-                    HorizontalDivider(color = Color(0xFF22222E), thickness = 0.8.dp)
+                    HorizontalDivider(color = zenithColors.divider, thickness = 0.8.dp)
 
                     SettingsClickableRow(
                         icon = Icons.Default.Subtitles,
@@ -711,7 +813,7 @@ fun SettingsScreen() {
                         }
                     )
 
-                    HorizontalDivider(color = Color(0xFF22222E), thickness = 0.8.dp)
+                    HorizontalDivider(color = zenithColors.divider, thickness = 0.8.dp)
 
                     val selectedCatalogName = if (!isSingleProviderMode) {
                         "All Providers (Default · Unified TMDB catalog)"
@@ -728,7 +830,7 @@ fun SettingsScreen() {
                         }
                     )
 
-                    HorizontalDivider(color = Color(0xFF22222E), thickness = 0.8.dp)
+                    HorizontalDivider(color = zenithColors.divider, thickness = 0.8.dp)
 
                     SettingsClickableRow(
                         icon = Icons.Default.Public,
@@ -749,7 +851,7 @@ fun SettingsScreen() {
                         }
                     )
 
-                    HorizontalDivider(color = Color(0xFF22222E), thickness = 0.8.dp)
+                    HorizontalDivider(color = zenithColors.divider, thickness = 0.8.dp)
 
                     val excludedSummary = if (excludedQualities.isEmpty()) {
                         "None (All resolutions shown)"
@@ -766,7 +868,7 @@ fun SettingsScreen() {
                         }
                     )
 
-                    HorizontalDivider(color = Color(0xFF22222E), thickness = 0.8.dp)
+                    HorizontalDivider(color = zenithColors.divider, thickness = 0.8.dp)
 
                     val enabledProviderNames = com.oam.zenithmovies.data.repository.StreamPreferencePolicy
                         .effectiveEnabledProviders(providerOrder, disabledProviders)
@@ -804,7 +906,8 @@ fun SettingsScreen() {
 
             Card(
                 shape = RoundedCornerShape(12.dp),
-                colors = CardDefaults.cardColors(containerColor = Color(0xFF14141A)),
+                colors = CardDefaults.cardColors(containerColor = zenithColors.surface),
+                border = if (zenithColors.isDark) null else BorderStroke(0.75.dp, zenithColors.cardBorder),
                 modifier = Modifier.fillMaxWidth()
             ) {
                 Column {
@@ -818,7 +921,7 @@ fun SettingsScreen() {
                         }
                     )
 
-                    HorizontalDivider(color = Color(0xFF22222E), thickness = 0.8.dp)
+                    HorizontalDivider(color = zenithColors.divider, thickness = 0.8.dp)
 
                     SettingsSwitchRow(
                         icon = Icons.Default.Speed,
@@ -832,7 +935,7 @@ fun SettingsScreen() {
                         }
                     )
 
-                    HorizontalDivider(color = Color(0xFF22222E), thickness = 0.8.dp)
+                    HorizontalDivider(color = zenithColors.divider, thickness = 0.8.dp)
 
                     SettingsSwitchRow(
                         icon = Icons.Default.Security,
@@ -856,7 +959,8 @@ fun SettingsScreen() {
 
             Card(
                 shape = RoundedCornerShape(12.dp),
-                colors = CardDefaults.cardColors(containerColor = Color(0xFF14141A)),
+                colors = CardDefaults.cardColors(containerColor = zenithColors.surface),
+                border = if (zenithColors.isDark) null else BorderStroke(0.75.dp, zenithColors.cardBorder),
                 modifier = Modifier.fillMaxWidth()
             ) {
                 Column {
@@ -871,7 +975,7 @@ fun SettingsScreen() {
                         }
                     )
 
-                    HorizontalDivider(color = Color(0xFF22222E), thickness = 0.8.dp)
+                    HorizontalDivider(color = zenithColors.divider, thickness = 0.8.dp)
 
                     SettingsClickableRow(
                         icon = Icons.Default.CleaningServices,
@@ -900,7 +1004,8 @@ fun SettingsScreen() {
 
             Card(
                 shape = RoundedCornerShape(12.dp),
-                colors = CardDefaults.cardColors(containerColor = Color(0xFF14141A)),
+                colors = CardDefaults.cardColors(containerColor = zenithColors.surface),
+                border = if (zenithColors.isDark) null else BorderStroke(0.75.dp, zenithColors.cardBorder),
                 modifier = Modifier.fillMaxWidth()
             ) {
                 Column(modifier = Modifier.fillMaxWidth()) {
@@ -946,7 +1051,7 @@ fun SettingsScreen() {
                         }
                     )
 
-                    HorizontalDivider(color = Color(0xFF22222E), thickness = 0.8.dp)
+                    HorizontalDivider(color = zenithColors.divider, thickness = 0.8.dp)
 
                     SettingsSwitchRow(
                         icon = Icons.Default.Update,
@@ -959,7 +1064,7 @@ fun SettingsScreen() {
                         }
                     )
 
-                    HorizontalDivider(color = Color(0xFF22222E), thickness = 0.8.dp)
+                    HorizontalDivider(color = zenithColors.divider, thickness = 0.8.dp)
 
                     SettingsClickableRow(
                         icon = Icons.Default.Sync,
@@ -988,82 +1093,90 @@ fun SettingsScreen() {
 
         // Section: App Information
         item {
-            SettingsCategoryHeader(title = "About & Architecture")
+            SettingsCategoryHeader(title = "About")
 
             Card(
                 shape = RoundedCornerShape(12.dp),
-                colors = CardDefaults.cardColors(containerColor = Color(0xFF14141A)),
+                colors = CardDefaults.cardColors(containerColor = zenithColors.surface),
+                border = if (zenithColors.isDark) null else BorderStroke(0.75.dp, zenithColors.cardBorder),
                 modifier = Modifier.fillMaxWidth()
             ) {
-                Column(modifier = Modifier.padding(16.dp)) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Icon(
-                            imageVector = Icons.Default.Info,
-                            contentDescription = null,
-                            tint = Color(0xFFE50914),
-                            modifier = Modifier.size(20.dp)
-                        )
-                        Spacer(modifier = Modifier.width(10.dp))
-                        Text(
-                            text = "Zenith Movies v${com.oam.zenithmovies.BuildConfig.VERSION_NAME} (Build ${com.oam.zenithmovies.BuildConfig.VERSION_CODE})",
-                            color = Color.White,
-                            fontSize = 15.sp,
-                            fontWeight = FontWeight.Bold
-                        )
-                    }
-
-                    Spacer(modifier = Modifier.height(8.dp))
-
-                    Text(
-                        text = "Engine: 4-Layer Hybrid Streaming Engine (Jetpack Media3 ExoPlayer + Multi-Provider Stream Harvester + PiP System Controller + Google Drive Cloud Sync)",
-                        color = Color(0xFFA0A0A0),
-                        fontSize = 12.sp,
-                        lineHeight = 16.sp
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(16.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.Info,
+                        contentDescription = null,
+                        tint = Color(0xFFE50914),
+                        modifier = Modifier.size(20.dp)
                     )
-
-                    Spacer(modifier = Modifier.height(4.dp))
-
+                    Spacer(modifier = Modifier.width(10.dp))
                     Text(
-                        text = "Build: Production-grade Android 16 compatible",
-                        color = Color(0xFF707070),
-                        fontSize = 11.sp
+                        text = "Zenith Movies v${com.oam.zenithmovies.BuildConfig.VERSION_NAME} (Build ${com.oam.zenithmovies.BuildConfig.VERSION_CODE})",
+                        color = zenithColors.textPrimary,
+                        fontSize = 15.sp,
+                        fontWeight = FontWeight.Bold
                     )
                 }
+            }
+
+            Spacer(modifier = Modifier.height(22.dp))
+
+            val heartTransition = rememberInfiniteTransition(label = "madeWithHeartPulse")
+            val heartScale by heartTransition.animateFloat(
+                initialValue = 0.88f,
+                targetValue = 1.24f,
+                animationSpec = infiniteRepeatable(
+                    animation = tween(durationMillis = 700, easing = FastOutSlowInEasing),
+                    repeatMode = RepeatMode.Reverse
+                ),
+                label = "heartScale"
+            )
+
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(vertical = 8.dp),
+                horizontalArrangement = Arrangement.Center,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = "Made with ",
+                    color = zenithColors.textSecondary,
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.Medium
+                )
+                Icon(
+                    imageVector = Icons.Default.Favorite,
+                    contentDescription = "Heart",
+                    tint = Color(0xFFE50914),
+                    modifier = Modifier
+                        .size(16.dp)
+                        .scale(heartScale)
+                )
+                Text(
+                    text = " By Oam",
+                    color = zenithColors.textSecondary,
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.Medium
+                )
             }
 
             Spacer(modifier = Modifier.height(floatingBottomBarClearance()))
         }
     }
 
-    // Google Drive Cloud Backup Dialog
-    if (showGoogleBackupDialog) {
-        GoogleDriveBackupDialog(
-            googleDriveManager = googleDriveManager,
-            backdrop = settingsBackdrop,
-            onDismiss = { showGoogleBackupDialog = false }
-        )
-    }
-
-    // Google Drive Cloud Restore Dialog
-    if (showGoogleRestoreDialog) {
-        GoogleDriveRestoreDialog(
-            googleDriveManager = googleDriveManager,
-            backdrop = settingsBackdrop,
-            onDismiss = { showGoogleRestoreDialog = false },
-            onRestoreSuccess = {
-                showGoogleRestoreDialog = false
-                showRestartDialog = true
-            }
-        )
-    }
-
     // Restart App Confirmation Dialog
     if (showRestartDialog) {
         RestartAppDialog(
             backdrop = settingsBackdrop,
+            restoreResult = lastRestoreSummary,
             onDismiss = { showRestartDialog = false },
             onRestartConfirmed = {
-                GoogleDriveBackupManager.restartApp(context)
+                UserDataSyncManager.restartApp(context)
             }
         )
     }
@@ -1174,6 +1287,7 @@ private fun SettingsGlassModal(
     cardModifier: Modifier = Modifier,
     content: @Composable () -> Unit
 ) {
+    val zenithColors = ZenithTheme.colors
     LiquidGlassModalOverlay(
         backdrop = backdrop,
         onDismiss = onDismiss,
@@ -1182,8 +1296,8 @@ private fun SettingsGlassModal(
         blurRadius = 24.dp,
         refractionHeight = 14.dp,
         refractionAmount = 28.dp,
-        surfaceTint = Color(0xFF13141E).copy(alpha = 0.56f),
-        fallbackTint = Color(0xEE141520),
+        surfaceTint = zenithColors.glassModalTint,
+        fallbackTint = zenithColors.glassModalFallbackTint,
         highlightAlpha = 0.70f,
         shadowRadius = 28.dp,
         shadowAlpha = 0.64f,
@@ -1203,6 +1317,7 @@ private fun CatalogProviderSelectionDialog(
     onSelect: (String) -> Unit,
     onDismiss: () -> Unit
 ) {
+    val zenithColors = ZenithTheme.colors
     var filterText by remember { mutableStateOf("") }
     var selectedCategory by remember { mutableStateOf("all") }
     val categories = remember {
@@ -1255,7 +1370,7 @@ private fun CatalogProviderSelectionDialog(
                     Spacer(modifier = Modifier.width(12.dp))
                     Text(
                         text = "Content Provider",
-                        color = Color.White,
+                        color = zenithColors.textPrimary,
                         fontSize = 17.sp,
                         fontWeight = FontWeight.Bold,
                         modifier = Modifier.weight(1f)
@@ -1264,7 +1379,7 @@ private fun CatalogProviderSelectionDialog(
                         Icon(
                             imageVector = Icons.Default.Close,
                             contentDescription = "Close",
-                            tint = Color.White.copy(alpha = 0.7f),
+                            tint = zenithColors.textSecondary,
                             modifier = Modifier.size(20.dp)
                         )
                     }
@@ -1274,7 +1389,7 @@ private fun CatalogProviderSelectionDialog(
 
                 Text(
                     text = "Choose All Providers (Default) for Zenith's unified catalog, or pick any provider to browse and play strictly from that provider.",
-                    color = Color(0xFFA0A0B0),
+                    color = zenithColors.textSecondary,
                     fontSize = 12.sp,
                     lineHeight = 16.sp
                 )
@@ -1284,23 +1399,23 @@ private fun CatalogProviderSelectionDialog(
                 OutlinedTextField(
                     value = filterText,
                     onValueChange = { filterText = it },
-                    placeholder = { Text("Search ${providers.size} providers...", color = Color(0xFF7D7D8E), fontSize = 13.sp) },
+                    placeholder = { Text("Search ${providers.size} providers...", color = zenithColors.textMuted, fontSize = 13.sp) },
                     leadingIcon = {
                         Icon(
                             imageVector = Icons.Default.Search,
                             contentDescription = null,
-                            tint = Color(0xFF9C9CAD),
+                            tint = zenithColors.textSecondary,
                             modifier = Modifier.size(18.dp)
                         )
                     },
                     singleLine = true,
                     colors = OutlinedTextFieldDefaults.colors(
-                        focusedTextColor = Color.White,
-                        unfocusedTextColor = Color.White,
+                        focusedTextColor = zenithColors.textPrimary,
+                        unfocusedTextColor = zenithColors.textPrimary,
                         focusedBorderColor = Color(0xFFE50914),
-                        unfocusedBorderColor = Color.White.copy(alpha = 0.14f),
-                        focusedContainerColor = Color.White.copy(alpha = 0.06f),
-                        unfocusedContainerColor = Color.White.copy(alpha = 0.05f)
+                        unfocusedBorderColor = zenithColors.cardBorder,
+                        focusedContainerColor = zenithColors.surfaceElevated.copy(alpha = 0.65f),
+                        unfocusedContainerColor = zenithColors.surfaceElevated.copy(alpha = 0.45f)
                     ),
                     shape = RoundedCornerShape(12.dp),
                     modifier = Modifier.fillMaxWidth()
@@ -1316,16 +1431,16 @@ private fun CatalogProviderSelectionDialog(
                         val active = selectedCategory == key
                         Surface(
                             shape = RoundedCornerShape(999.dp),
-                            color = if (active) Color(0xFFE50914) else Color.White.copy(alpha = 0.07f),
+                            color = if (active) Color(0xFFE50914) else zenithColors.chipUnselected,
                             border = BorderStroke(
                                 1.dp,
-                                if (active) Color(0xFFE50914) else Color.White.copy(alpha = 0.14f)
+                                if (active) Color(0xFFE50914) else zenithColors.chipBorder
                             ),
                             modifier = Modifier.clickable { selectedCategory = key }
                         ) {
                             Text(
                                 text = label,
-                                color = if (active) Color.White else Color(0xFFC8C8D4),
+                                color = if (active) Color.White else zenithColors.textPrimary,
                                 fontSize = 12.sp,
                                 fontWeight = if (active) FontWeight.SemiBold else FontWeight.Medium,
                                 modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
@@ -1347,10 +1462,10 @@ private fun CatalogProviderSelectionDialog(
                             val isSelected = selectedProviderId == CatalogProviderManager.ALL_DEFAULT
                             Surface(
                                 shape = RoundedCornerShape(12.dp),
-                                color = if (isSelected) Color(0xFFE50914).copy(alpha = 0.18f) else Color.White.copy(alpha = 0.06f),
+                                color = if (isSelected) Color(0xFFE50914).copy(alpha = 0.16f) else zenithColors.surfaceElevated.copy(alpha = 0.55f),
                                 border = BorderStroke(
                                     1.dp,
-                                    if (isSelected) Color(0xFFE50914) else Color.White.copy(alpha = 0.12f)
+                                    if (isSelected) Color(0xFFE50914) else zenithColors.cardBorder
                                 ),
                                 modifier = Modifier
                                     .fillMaxWidth()
@@ -1377,13 +1492,13 @@ private fun CatalogProviderSelectionDialog(
                                     Column(modifier = Modifier.weight(1f)) {
                                         Text(
                                             text = "All Providers (Default)",
-                                            color = Color.White,
+                                            color = zenithColors.textPrimary,
                                             fontSize = 14.sp,
                                             fontWeight = FontWeight.SemiBold
                                         )
                                         Text(
                                             text = "Zenith unified TMDB catalog across all sources",
-                                            color = Color(0xFF9C9CAD),
+                                            color = zenithColors.textSecondary,
                                             fontSize = 11.sp
                                         )
                                     }
@@ -1404,10 +1519,10 @@ private fun CatalogProviderSelectionDialog(
                         val isSelected = selectedProviderId == provider.value
                         Surface(
                             shape = RoundedCornerShape(12.dp),
-                            color = if (isSelected) Color(0xFFE50914).copy(alpha = 0.18f) else Color.White.copy(alpha = 0.06f),
+                            color = if (isSelected) Color(0xFFE50914).copy(alpha = 0.16f) else zenithColors.surfaceElevated.copy(alpha = 0.55f),
                             border = BorderStroke(
                                 1.dp,
-                                if (isSelected) Color(0xFFE50914) else Color.White.copy(alpha = 0.11f)
+                                if (isSelected) Color(0xFFE50914) else zenithColors.cardBorder
                             ),
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -1421,7 +1536,7 @@ private fun CatalogProviderSelectionDialog(
                                     modifier = Modifier
                                         .size(34.dp)
                                         .clip(RoundedCornerShape(8.dp))
-                                        .background(Color(0xFF242430)),
+                                        .background(zenithColors.surfaceElevated),
                                     contentAlignment = Alignment.Center
                                 ) {
                                     if (provider.iconUrl.isNotBlank()) {
@@ -1434,7 +1549,7 @@ private fun CatalogProviderSelectionDialog(
                                     } else {
                                         Text(
                                             text = provider.displayName.take(2).uppercase(),
-                                            color = Color(0xFFD0D0DC),
+                                            color = zenithColors.textPrimary,
                                             fontSize = 12.sp,
                                             fontWeight = FontWeight.Bold
                                         )
@@ -1444,7 +1559,7 @@ private fun CatalogProviderSelectionDialog(
                                 Column(modifier = Modifier.weight(1f)) {
                                     Text(
                                         text = provider.displayName,
-                                        color = Color.White,
+                                        color = zenithColors.textPrimary,
                                         fontSize = 14.sp,
                                         fontWeight = FontWeight.Medium
                                     )
@@ -1457,7 +1572,7 @@ private fun CatalogProviderSelectionDialog(
                                     }
                                     Text(
                                         text = metaLine,
-                                        color = Color(0xFF8E8E9E),
+                                        color = zenithColors.textSecondary,
                                         fontSize = 11.sp
                                     )
                                 }
@@ -1488,6 +1603,7 @@ private fun ContentRegionSelectionDialog(
     onSelect: (ContentRegion) -> Unit,
     onDismiss: () -> Unit
 ) {
+    val zenithColors = ZenithTheme.colors
     SettingsGlassModal(
         backdrop = backdrop,
         onDismiss = onDismiss,
@@ -1520,7 +1636,7 @@ private fun ContentRegionSelectionDialog(
 
                     Text(
                         text = "Content Region",
-                        color = Color.White,
+                        color = zenithColors.textPrimary,
                         fontSize = 17.sp,
                         fontWeight = FontWeight.Bold,
                         modifier = Modifier.weight(1f)
@@ -1533,7 +1649,7 @@ private fun ContentRegionSelectionDialog(
                         Icon(
                             imageVector = Icons.Default.Close,
                             contentDescription = "Close",
-                            tint = Color.White.copy(alpha = 0.7f),
+                            tint = zenithColors.textSecondary,
                             modifier = Modifier.size(20.dp)
                         )
                     }
@@ -1543,7 +1659,7 @@ private fun ContentRegionSelectionDialog(
 
                 Text(
                     text = "Prioritize local movies and series (70% regional + 30% global hits). Currently detected country: $detectedCountryIso.",
-                    color = Color(0xFFA0A0B0),
+                    color = zenithColors.textSecondary,
                     fontSize = 12.sp,
                     lineHeight = 16.sp
                 )
@@ -1565,10 +1681,10 @@ private fun ContentRegionSelectionDialog(
                         Surface(
                             onClick = { onSelect(region) },
                             shape = RoundedCornerShape(12.dp),
-                            color = if (isSelected) Color.White.copy(alpha = 0.14f) else Color.White.copy(alpha = 0.06f),
+                            color = if (isSelected) Color(0xFFE50914).copy(alpha = 0.15f) else zenithColors.surfaceElevated.copy(alpha = 0.55f),
                             border = BorderStroke(
                                 1.dp,
-                                if (isSelected) Color.White.copy(alpha = 0.8f) else Color.White.copy(alpha = 0.10f)
+                                if (isSelected) Color(0xFFE50914) else zenithColors.cardBorder
                             ),
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -1583,13 +1699,13 @@ private fun ContentRegionSelectionDialog(
                                 Column(modifier = Modifier.weight(1f)) {
                                     Text(
                                         text = region.displayName,
-                                        color = Color.White,
+                                        color = zenithColors.textPrimary,
                                         fontSize = 14.sp,
                                         fontWeight = if (isSelected) FontWeight.Bold else FontWeight.SemiBold
                                     )
                                     Text(
                                         text = subtitle,
-                                        color = Color(0xFF888898),
+                                        color = zenithColors.textSecondary,
                                         fontSize = 11.sp
                                     )
                                 }
@@ -1598,7 +1714,7 @@ private fun ContentRegionSelectionDialog(
                                     Icon(
                                         imageVector = Icons.Default.CheckCircle,
                                         contentDescription = "Selected",
-                                        tint = Color.White,
+                                        tint = Color(0xFFE50914),
                                         modifier = Modifier.size(20.dp)
                                     )
                                 }
@@ -1620,6 +1736,7 @@ private fun DnsSelectionDialog(
     onSelect: (com.oam.zenithmovies.core.network.AntiCensorshipDns.DnsProvider) -> Unit,
     onDismiss: () -> Unit
 ) {
+    val zenithColors = ZenithTheme.colors
     SettingsGlassModal(
         backdrop = backdrop,
         onDismiss = onDismiss,
@@ -1652,7 +1769,7 @@ private fun DnsSelectionDialog(
 
                     Text(
                         text = "DNS over HTTPS (DoH)",
-                        color = Color.White,
+                        color = zenithColors.textPrimary,
                         fontSize = 17.sp,
                         fontWeight = FontWeight.Bold,
                         modifier = Modifier.weight(1f)
@@ -1665,7 +1782,7 @@ private fun DnsSelectionDialog(
                         Icon(
                             imageVector = Icons.Default.Close,
                             contentDescription = "Close",
-                            tint = Color.White.copy(alpha = 0.7f),
+                            tint = zenithColors.textSecondary,
                             modifier = Modifier.size(20.dp)
                         )
                     }
@@ -1675,7 +1792,7 @@ private fun DnsSelectionDialog(
 
                 Text(
                     text = "Select a secure, encrypted DNS resolver to prevent ISP censorship, DNS hijacking, and tracking.",
-                    color = Color(0xFFA0A0B0),
+                    color = zenithColors.textSecondary,
                     fontSize = 12.sp,
                     lineHeight = 16.sp
                 )
@@ -1687,10 +1804,10 @@ private fun DnsSelectionDialog(
                     Surface(
                         onClick = { onSelect(provider) },
                         shape = RoundedCornerShape(12.dp),
-                        color = if (isSelected) Color.White.copy(alpha = 0.14f) else Color.White.copy(alpha = 0.06f),
+                        color = if (isSelected) Color(0xFFE50914).copy(alpha = 0.15f) else zenithColors.surfaceElevated.copy(alpha = 0.55f),
                         border = androidx.compose.foundation.BorderStroke(
                             1.dp,
-                            if (isSelected) Color.White.copy(alpha = 0.8f) else Color.White.copy(alpha = 0.10f)
+                            if (isSelected) Color(0xFFE50914) else zenithColors.cardBorder
                         ),
                         modifier = Modifier
                             .fillMaxWidth()
@@ -1705,13 +1822,13 @@ private fun DnsSelectionDialog(
                             Column(modifier = Modifier.weight(1f)) {
                                 Text(
                                     text = provider.displayName,
-                                    color = Color.White,
+                                    color = zenithColors.textPrimary,
                                     fontSize = 14.sp,
                                     fontWeight = if (isSelected) FontWeight.Bold else FontWeight.SemiBold
                                 )
                                 Text(
                                     text = provider.description,
-                                    color = Color(0xFF888898),
+                                    color = zenithColors.textSecondary,
                                     fontSize = 11.sp
                                 )
                             }
@@ -1720,7 +1837,7 @@ private fun DnsSelectionDialog(
                                 Icon(
                                     imageVector = Icons.Default.CheckCircle,
                                     contentDescription = "Selected",
-                                    tint = Color.White,
+                                    tint = Color(0xFFE50914),
                                     modifier = Modifier.size(20.dp)
                                 )
                             }
@@ -1732,967 +1849,16 @@ private fun DnsSelectionDialog(
     }
 
 /**
- * Modern Google Drive Cloud Backup Dialog.
- * Allows adding Google accounts, displaying the active account,
- * adding another account, and creating a backup to Google Drive.
- */
-@Composable
-fun GoogleDriveBackupDialog(
-    googleDriveManager: GoogleDriveBackupManager,
-    backdrop: LayerBackdrop? = null,
-    onDismiss: () -> Unit
-) {
-    val context = LocalContext.current
-    val coroutineScope = rememberCoroutineScope()
-    val connectedAccounts by googleDriveManager.connectedAccounts.collectAsState()
-    val selectedAccount by googleDriveManager.selectedAccount.collectAsState()
-
-    var isBackingUp by remember { mutableStateOf(false) }
-    var backupResultItem by remember { mutableStateOf<DriveBackupItem?>(null) }
-    var showManualInputDialog by remember { mutableStateOf(false) }
-
-    // Account selector launcher for system Google Account chooser
-    val accountPickerLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.StartActivityForResult()
-    ) { result ->
-        if (result.resultCode == Activity.RESULT_OK && result.data != null) {
-            val accountName = result.data?.getStringExtra(AccountManager.KEY_ACCOUNT_NAME)
-            if (!accountName.isNullOrBlank()) {
-                googleDriveManager.addOrSelectAccount(accountName)
-                ZenithToastManager.show(context, "Connected: $accountName")
-            }
-        }
-    }
-
-    fun launchAccountChooser() {
-        try {
-            val intent = GoogleDriveBackupManager.createAccountPickerIntent()
-            accountPickerLauncher.launch(intent)
-        } catch (e: Exception) {
-            showManualInputDialog = true
-        }
-    }
-
-    Box(modifier = Modifier.fillMaxSize()) {
-        SettingsGlassModal(
-            backdrop = backdrop,
-            onDismiss = onDismiss,
-            widthFraction = 0.92f
-        ) {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(22.dp)
-            ) {
-                // Header with Google Drive vector icon
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Icon(
-                        painter = painterResource(id = R.drawable.ic_google_drive),
-                        contentDescription = "Google Drive",
-                        tint = Color.Unspecified,
-                        modifier = Modifier.size(32.dp)
-                    )
-
-                    Spacer(modifier = Modifier.width(12.dp))
-
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = "Google Drive Backup",
-                            color = Color.White,
-                            fontSize = 18.sp,
-                            fontWeight = FontWeight.Bold
-                        )
-                        Text(
-                            text = "Cloud Sync & Persistence",
-                            color = Color(0xFF888888),
-                            fontSize = 12.sp
-                        )
-                    }
-
-                    IconButton(
-                        onClick = onDismiss,
-                        modifier = Modifier.size(28.dp)
-                    ) {
-                        Icon(
-                            imageVector = Icons.Default.Close,
-                            contentDescription = "Close",
-                            tint = Color(0xFFAAAAAA),
-                            modifier = Modifier.size(20.dp)
-                        )
-                    }
-                }
-
-                Spacer(modifier = Modifier.height(18.dp))
-
-                if (selectedAccount == null) {
-                    // No Google account linked state
-                    Card(
-                        modifier = Modifier.fillMaxWidth(),
-                        colors = CardDefaults.cardColors(containerColor = Color(0xFF1E1E2C)),
-                        shape = RoundedCornerShape(12.dp)
-                    ) {
-                        Column(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(18.dp),
-                            horizontalAlignment = Alignment.CenterHorizontally
-                        ) {
-                            Icon(
-                                imageVector = Icons.Default.AccountCircle,
-                                contentDescription = null,
-                                tint = Color(0xFF888899),
-                                modifier = Modifier.size(44.dp)
-                            )
-                            Spacer(modifier = Modifier.height(8.dp))
-                            Text(
-                                text = "Connect Google Account",
-                                color = Color.White,
-                                fontSize = 15.sp,
-                                fontWeight = FontWeight.Bold
-                            )
-                            Spacer(modifier = Modifier.height(4.dp))
-                            Text(
-                                text = "Link your Google account to back up watch history and server preferences to Google Drive.",
-                                color = Color(0xFFA0A0B0),
-                                fontSize = 12.sp,
-                                textAlign = TextAlign.Center
-                            )
-                        }
-                    }
-
-                    Spacer(modifier = Modifier.height(16.dp))
-
-                    // Add Google Account button
-                    Button(
-                        onClick = { launchAccountChooser() },
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(48.dp),
-                        colors = ButtonDefaults.buttonColors(containerColor = Color.White),
-                        shape = RoundedCornerShape(10.dp)
-                    ) {
-                        Icon(
-                            painter = painterResource(id = R.drawable.ic_google),
-                            contentDescription = "Google",
-                            tint = Color.Unspecified,
-                            modifier = Modifier.size(20.dp)
-                        )
-                        Spacer(modifier = Modifier.width(10.dp))
-                        Text(
-                            text = "Add Google Account",
-                            color = Color(0xFF1F1F1F),
-                            fontSize = 14.sp,
-                            fontWeight = FontWeight.SemiBold
-                        )
-                    }
-
-                    Spacer(modifier = Modifier.height(8.dp))
-
-                    TextButton(
-                        onClick = { showManualInputDialog = true },
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Text(
-                            text = "Or enter Google email manually",
-                            color = Color(0xFF4285F4),
-                            fontSize = 13.sp
-                        )
-                    }
-                } else {
-                    // Google account linked state
-                    Text(
-                        text = "CONNECTED GOOGLE ACCOUNT",
-                        color = Color(0xFF888899),
-                        fontSize = 11.sp,
-                        fontWeight = FontWeight.Bold,
-                        letterSpacing = 1.sp
-                    )
-
-                    Spacer(modifier = Modifier.height(8.dp))
-
-                    // Active account card
-                    Card(
-                        modifier = Modifier.fillMaxWidth(),
-                        colors = CardDefaults.cardColors(containerColor = Color(0xFF1E1E2C)),
-                        shape = RoundedCornerShape(12.dp),
-                        border = androidx.compose.foundation.BorderStroke(1.dp, Color(0xFF38384C))
-                    ) {
-                        Column(modifier = Modifier.padding(14.dp)) {
-                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                Box(
-                                    modifier = Modifier
-                                        .size(40.dp)
-                                        .clip(CircleShape)
-                                        .background(Color(0xFF4285F4)),
-                                    contentAlignment = Alignment.Center
-                                ) {
-                                    Text(
-                                        text = selectedAccount!!.email.take(1).uppercase(),
-                                        color = Color.White,
-                                        fontSize = 18.sp,
-                                        fontWeight = FontWeight.Bold
-                                    )
-                                }
-
-                                Spacer(modifier = Modifier.width(12.dp))
-
-                                Column(modifier = Modifier.weight(1f)) {
-                                    Text(
-                                        text = selectedAccount!!.displayName,
-                                        color = Color.White,
-                                        fontSize = 14.sp,
-                                        fontWeight = FontWeight.Bold
-                                    )
-                                    Text(
-                                        text = selectedAccount!!.email,
-                                        color = Color(0xFFB0B0C0),
-                                        fontSize = 12.sp,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis
-                                    )
-                                }
-
-                                Box(
-                                    modifier = Modifier
-                                        .clip(RoundedCornerShape(6.dp))
-                                        .background(Color(0xFF1A3828))
-                                        .padding(horizontal = 8.dp, vertical = 4.dp)
-                                ) {
-                                    Text(
-                                        text = "Active",
-                                        color = Color(0xFF00E676),
-                                        fontSize = 11.sp,
-                                        fontWeight = FontWeight.Bold
-                                    )
-                                }
-                            }
-
-                            if (selectedAccount!!.lastBackupTimestamp > 0) {
-                                Spacer(modifier = Modifier.height(8.dp))
-                                HorizontalDivider(color = Color(0xFF2E2E3E), thickness = 0.6.dp)
-                                Spacer(modifier = Modifier.height(8.dp))
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.SpaceBetween
-                                ) {
-                                    Text(
-                                        text = "Last Cloud Backup:",
-                                        color = Color(0xFF888899),
-                                        fontSize = 11.sp
-                                    )
-                                    Text(
-                                        text = selectedAccount!!.lastBackupSizeFormatted,
-                                        color = Color(0xFF00E676),
-                                        fontSize = 11.sp,
-                                        fontWeight = FontWeight.Bold
-                                    )
-                                }
-                            }
-                        }
-                    }
-
-                    // If multiple accounts are added, allow switching
-                    if (connectedAccounts.size > 1) {
-                        Spacer(modifier = Modifier.height(10.dp))
-                        Text(
-                            text = "Switch Account:",
-                            color = Color(0xFF888899),
-                            fontSize = 11.sp
-                        )
-                        Spacer(modifier = Modifier.height(4.dp))
-                        Column {
-                            connectedAccounts.forEach { acc ->
-                                if (acc.email != selectedAccount!!.email) {
-                                    Row(
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .clip(RoundedCornerShape(8.dp))
-                                            .clickable { googleDriveManager.selectAccount(acc.email) }
-                                            .background(Color(0xFF181824))
-                                            .padding(horizontal = 10.dp, vertical = 8.dp),
-                                        verticalAlignment = Alignment.CenterVertically
-                                    ) {
-                                        Icon(
-                                            imageVector = Icons.Default.Person,
-                                            contentDescription = null,
-                                            tint = Color(0xFF888899),
-                                            modifier = Modifier.size(16.dp)
-                                        )
-                                        Spacer(modifier = Modifier.width(8.dp))
-                                        Text(
-                                            text = acc.email,
-                                            color = Color(0xFFA0A0B0),
-                                            fontSize = 12.sp,
-                                            modifier = Modifier.weight(1f),
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis
-                                        )
-                                        Text(
-                                            text = "Select",
-                                            color = Color(0xFF4285F4),
-                                            fontSize = 11.sp,
-                                            fontWeight = FontWeight.Bold
-                                        )
-                                    }
-                                    Spacer(modifier = Modifier.height(4.dp))
-                                }
-                            }
-                        }
-                    }
-
-                    Spacer(modifier = Modifier.height(10.dp))
-
-                    // Add another account option
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(8.dp))
-                            .clickable { launchAccountChooser() }
-                            .padding(vertical = 6.dp, horizontal = 4.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Icon(
-                            imageVector = Icons.Default.Add,
-                            contentDescription = "Add another account",
-                            tint = Color(0xFF4285F4),
-                            modifier = Modifier.size(18.dp)
-                        )
-                        Spacer(modifier = Modifier.width(8.dp))
-                        Text(
-                            text = "Add another account",
-                            color = Color(0xFF4285F4),
-                            fontSize = 13.sp,
-                            fontWeight = FontWeight.Medium
-                        )
-                    }
-
-                    Spacer(modifier = Modifier.height(12.dp))
-
-                    // Backup success card if just completed
-                    if (backupResultItem != null) {
-                        Card(
-                            modifier = Modifier.fillMaxWidth(),
-                            colors = CardDefaults.cardColors(containerColor = Color(0xFF142C1B)),
-                            shape = RoundedCornerShape(10.dp),
-                            border = androidx.compose.foundation.BorderStroke(1.dp, Color(0xFF00C853))
-                        ) {
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(12.dp),
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Default.CheckCircle,
-                                    contentDescription = null,
-                                    tint = Color(0xFF00E676),
-                                    modifier = Modifier.size(24.dp)
-                                )
-                                Spacer(modifier = Modifier.width(10.dp))
-                                Column {
-                                    Text(
-                                        text = "Saved to Google Drive!",
-                                        color = Color.White,
-                                        fontSize = 13.sp,
-                                        fontWeight = FontWeight.Bold
-                                    )
-                                    Text(
-                                        text = "${backupResultItem!!.formattedSize} • ${backupResultItem!!.formattedDate}, ${backupResultItem!!.formattedTime}",
-                                        color = Color(0xFFB0FFC8),
-                                        fontSize = 11.sp
-                                    )
-                                }
-                            }
-                        }
-                        Spacer(modifier = Modifier.height(14.dp))
-                    }
-
-                    // Content info bullet points
-                    Card(
-                        modifier = Modifier.fillMaxWidth(),
-                        colors = CardDefaults.cardColors(containerColor = Color(0xFF191924)),
-                        shape = RoundedCornerShape(10.dp)
-                    ) {
-                        Column(modifier = Modifier.padding(12.dp)) {
-                            Text(
-                                text = "What will be backed up:",
-                                color = Color(0xFF888899),
-                                fontSize = 11.sp,
-                                fontWeight = FontWeight.Bold
-                            )
-                            Spacer(modifier = Modifier.height(4.dp))
-                            Text(
-                                text = "• All continue watching movie & series progress\n• Preferred streaming server preferences\n• Destination: Google Drive / ZenithMovies",
-                                color = Color(0xFFA0A0B0),
-                                fontSize = 11.sp,
-                                lineHeight = 16.sp
-                            )
-                        }
-                    }
-
-                    Spacer(modifier = Modifier.height(18.dp))
-
-                    // Action buttons: Cancel and Create Backup
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(10.dp)
-                    ) {
-                        OutlinedButton(
-                            onClick = onDismiss,
-                            modifier = Modifier
-                                .weight(1f)
-                                .height(46.dp),
-                            shape = RoundedCornerShape(8.dp),
-                            border = androidx.compose.foundation.BorderStroke(1.dp, Color(0xFF38384C))
-                        ) {
-                            Text(text = "Cancel", color = Color(0xFFAAAAAA), fontSize = 13.sp)
-                        }
-
-                        Button(
-                            onClick = {
-                                if (!isBackingUp && selectedAccount != null) {
-                                    isBackingUp = true
-                                    coroutineScope.launch {
-                                        val result = googleDriveManager.createBackup(selectedAccount!!.email)
-                                        isBackingUp = false
-                                        result.onSuccess { item ->
-                                            backupResultItem = item
-                                            ZenithToastManager.show(context, "Google Drive backup created! (${item.formattedSize})")
-                                        }.onFailure { err ->
-                                            ZenithToastManager.show(context, "Backup failed: ${err.message}")
-                                        }
-                                    }
-                                }
-                            },
-                            modifier = Modifier
-                                .weight(1.3f)
-                                .height(46.dp),
-                            colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFE50914)),
-                            shape = RoundedCornerShape(8.dp),
-                            enabled = !isBackingUp
-                        ) {
-                            if (isBackingUp) {
-                                CircularProgressIndicator(
-                                    color = Color.White,
-                                    strokeWidth = 2.dp,
-                                    modifier = Modifier.size(18.dp)
-                                )
-                                Spacer(modifier = Modifier.width(8.dp))
-                                Text(text = "Backing up...", color = Color.White, fontSize = 12.sp)
-                            } else {
-                                Icon(
-                                    imageVector = Icons.Default.CloudUpload,
-                                    contentDescription = null,
-                                    tint = Color.White,
-                                    modifier = Modifier.size(18.dp)
-                                )
-                                Spacer(modifier = Modifier.width(6.dp))
-                                Text(
-                                    text = "Create Backup",
-                                    color = Color.White,
-                                    fontSize = 13.sp,
-                                    fontWeight = FontWeight.Bold
-                                )
-                            }
-                        }
-                    }
-                }
-            }
-        }
-
-        if (showManualInputDialog) {
-            ManualAccountInputDialog(
-                backdrop = backdrop,
-                onDismiss = { showManualInputDialog = false },
-                onAccountAdded = { email ->
-                    googleDriveManager.addOrSelectAccount(email)
-                    showManualInputDialog = false
-                    ZenithToastManager.show(context, "Added Google Account: $email")
-                }
-            )
-        }
-    }
-}
-
-/**
- * Modern Google Drive Cloud Restore Dialog.
- * Fetches backups created on Google Drive with exact date, time, and backup size.
- * Allows user to pick a backup and click "Restore Now", triggering the app restart flow.
- */
-@Composable
-fun GoogleDriveRestoreDialog(
-    googleDriveManager: GoogleDriveBackupManager,
-    backdrop: LayerBackdrop? = null,
-    onDismiss: () -> Unit,
-    onRestoreSuccess: () -> Unit
-) {
-    val context = LocalContext.current
-    val coroutineScope = rememberCoroutineScope()
-    val connectedAccounts by googleDriveManager.connectedAccounts.collectAsState()
-    val selectedAccount by googleDriveManager.selectedAccount.collectAsState()
-
-    var backupsList by remember { mutableStateOf<List<DriveBackupItem>?>(null) }
-    var selectedBackup by remember { mutableStateOf<DriveBackupItem?>(null) }
-    var isLoadingBackups by remember { mutableStateOf(true) }
-    var isRestoring by remember { mutableStateOf(false) }
-    var showManualInputDialog by remember { mutableStateOf(false) }
-
-    // Account selector launcher
-    val accountPickerLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.StartActivityForResult()
-    ) { result ->
-        if (result.resultCode == Activity.RESULT_OK && result.data != null) {
-            val accountName = result.data?.getStringExtra(AccountManager.KEY_ACCOUNT_NAME)
-            if (!accountName.isNullOrBlank()) {
-                googleDriveManager.addOrSelectAccount(accountName)
-                ZenithToastManager.show(context, "Switched to: $accountName")
-            }
-        }
-    }
-
-    fun launchAccountChooser() {
-        try {
-            val intent = GoogleDriveBackupManager.createAccountPickerIntent()
-            accountPickerLauncher.launch(intent)
-        } catch (e: Exception) {
-            showManualInputDialog = true
-        }
-    }
-
-    // Fetch backups when selectedAccount changes or dialog opens
-    LaunchedEffect(selectedAccount) {
-        if (selectedAccount != null) {
-            isLoadingBackups = true
-            val items = googleDriveManager.fetchBackups(selectedAccount!!.email)
-            backupsList = items
-            selectedBackup = items.firstOrNull()
-            isLoadingBackups = false
-        } else {
-            isLoadingBackups = false
-            backupsList = emptyList()
-        }
-    }
-
-    Box(modifier = Modifier.fillMaxSize()) {
-        SettingsGlassModal(
-            backdrop = backdrop,
-            onDismiss = onDismiss,
-            widthFraction = 0.92f
-        ) {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(22.dp)
-            ) {
-                // Header
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Icon(
-                        painter = painterResource(id = R.drawable.ic_google_drive),
-                        contentDescription = "Google Drive",
-                        tint = Color.Unspecified,
-                        modifier = Modifier.size(32.dp)
-                    )
-
-                    Spacer(modifier = Modifier.width(12.dp))
-
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = "Restore from Google Drive",
-                            color = Color.White,
-                            fontSize = 18.sp,
-                            fontWeight = FontWeight.Bold
-                        )
-                        Text(
-                            text = "Cloud Data Recovery",
-                            color = Color(0xFF888888),
-                            fontSize = 12.sp
-                        )
-                    }
-
-                    IconButton(
-                        onClick = onDismiss,
-                        modifier = Modifier.size(28.dp)
-                    ) {
-                        Icon(
-                            imageVector = Icons.Default.Close,
-                            contentDescription = "Close",
-                            tint = Color(0xFFAAAAAA),
-                            modifier = Modifier.size(20.dp)
-                        )
-                    }
-                }
-
-                Spacer(modifier = Modifier.height(16.dp))
-
-                if (selectedAccount == null) {
-                    // No account linked
-                    Card(
-                        modifier = Modifier.fillMaxWidth(),
-                        colors = CardDefaults.cardColors(containerColor = Color(0xFF1E1E2C)),
-                        shape = RoundedCornerShape(12.dp)
-                    ) {
-                        Column(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(18.dp),
-                            horizontalAlignment = Alignment.CenterHorizontally
-                        ) {
-                            Text(
-                                text = "No Google Account Linked",
-                                color = Color.White,
-                                fontSize = 15.sp,
-                                fontWeight = FontWeight.Bold
-                            )
-                            Spacer(modifier = Modifier.height(4.dp))
-                            Text(
-                                text = "Link your Google account to fetch and restore cloud backups.",
-                                color = Color(0xFFA0A0B0),
-                                fontSize = 12.sp,
-                                textAlign = TextAlign.Center
-                            )
-                        }
-                    }
-
-                    Spacer(modifier = Modifier.height(16.dp))
-
-                    Button(
-                        onClick = { launchAccountChooser() },
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(48.dp),
-                        colors = ButtonDefaults.buttonColors(containerColor = Color.White),
-                        shape = RoundedCornerShape(10.dp)
-                    ) {
-                        Icon(
-                            painter = painterResource(id = R.drawable.ic_google),
-                            contentDescription = "Google",
-                            tint = Color.Unspecified,
-                            modifier = Modifier.size(20.dp)
-                        )
-                        Spacer(modifier = Modifier.width(10.dp))
-                        Text(
-                            text = "Add Google Account",
-                            color = Color(0xFF1F1F1F),
-                            fontSize = 14.sp,
-                            fontWeight = FontWeight.SemiBold
-                        )
-                    }
-                } else {
-                    // Account info strip
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(8.dp))
-                            .background(Color(0xFF1E1E2C))
-                            .padding(horizontal = 12.dp, vertical = 8.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Box(
-                            modifier = Modifier
-                                .size(26.dp)
-                                .clip(CircleShape)
-                                .background(Color(0xFF4285F4)),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Text(
-                                text = selectedAccount!!.email.take(1).uppercase(),
-                                color = Color.White,
-                                fontSize = 12.sp,
-                                fontWeight = FontWeight.Bold
-                            )
-                        }
-                        Spacer(modifier = Modifier.width(8.dp))
-                        Text(
-                            text = selectedAccount!!.email,
-                            color = Color.White,
-                            fontSize = 12.sp,
-                            modifier = Modifier.weight(1f),
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                        Text(
-                            text = "Change",
-                            color = Color(0xFF4285F4),
-                            fontSize = 11.sp,
-                            fontWeight = FontWeight.Bold,
-                            modifier = Modifier.clickable { launchAccountChooser() }
-                        )
-                    }
-
-                    Spacer(modifier = Modifier.height(14.dp))
-
-                    if (isLoadingBackups) {
-                        Column(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .height(160.dp),
-                            horizontalAlignment = Alignment.CenterHorizontally,
-                            verticalArrangement = Arrangement.Center
-                        ) {
-                            CircularProgressIndicator(
-                                color = Color(0xFF4285F4),
-                                strokeWidth = 2.5.dp,
-                                modifier = Modifier.size(32.dp)
-                            )
-                            Spacer(modifier = Modifier.height(10.dp))
-                            Text(
-                                text = "Fetching backups from Google Drive...",
-                                color = Color(0xFFA0A0B0),
-                                fontSize = 12.sp
-                            )
-                        }
-                    } else if (backupsList.isNullOrEmpty()) {
-                        Card(
-                            modifier = Modifier.fillMaxWidth(),
-                            colors = CardDefaults.cardColors(containerColor = Color(0xFF1E1E2C)),
-                            shape = RoundedCornerShape(12.dp)
-                        ) {
-                            Column(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(20.dp),
-                                horizontalAlignment = Alignment.CenterHorizontally
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Default.CloudUpload,
-                                    contentDescription = null,
-                                    tint = Color(0xFF888899),
-                                    modifier = Modifier.size(36.dp)
-                                )
-                                Spacer(modifier = Modifier.height(8.dp))
-                                Text(
-                                    text = "No Backups Found",
-                                    color = Color.White,
-                                    fontSize = 14.sp,
-                                    fontWeight = FontWeight.Bold
-                                )
-                                Spacer(modifier = Modifier.height(4.dp))
-                                Text(
-                                    text = "No Google Drive backups found for this account.\nUse 'Sync Data to Cloud Now' to create your first backup.",
-                                    color = Color(0xFF888899),
-                                    fontSize = 12.sp,
-                                    textAlign = TextAlign.Center
-                                )
-                            }
-                        }
-
-                        Spacer(modifier = Modifier.height(16.dp))
-
-                        OutlinedButton(
-                            onClick = onDismiss,
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .height(46.dp),
-                            shape = RoundedCornerShape(8.dp),
-                            border = androidx.compose.foundation.BorderStroke(1.dp, Color(0xFF38384C))
-                        ) {
-                            Text(text = "Cancel", color = Color(0xFFAAAAAA), fontSize = 13.sp)
-                        }
-                    } else {
-                        // Display list of available backups
-                        Text(
-                            text = "SELECT BACKUP TO RESTORE",
-                            color = Color(0xFF888899),
-                            fontSize = 11.sp,
-                            fontWeight = FontWeight.Bold,
-                            letterSpacing = 1.sp
-                        )
-
-                        Spacer(modifier = Modifier.height(8.dp))
-
-                        LazyColumn(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .heightIn(max = 240.dp),
-                            verticalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
-                            items(backupsList!!) { item ->
-                                val isSelected = selectedBackup?.id == item.id
-                                Card(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .clickable { selectedBackup = item },
-                                    colors = CardDefaults.cardColors(
-                                        containerColor = if (isSelected) Color(0xFF1D2638) else Color(0xFF1B1B27)
-                                    ),
-                                    shape = RoundedCornerShape(10.dp),
-                                    border = androidx.compose.foundation.BorderStroke(
-                                        1.dp,
-                                        if (isSelected) Color(0xFF4285F4) else Color(0xFF2C2C3E)
-                                    )
-                                ) {
-                                    Row(
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .padding(12.dp),
-                                        verticalAlignment = Alignment.CenterVertically
-                                    ) {
-                                        Box(
-                                            modifier = Modifier
-                                                .size(24.dp)
-                                                .clip(CircleShape)
-                                                .border(
-                                                    1.5.dp,
-                                                    if (isSelected) Color(0xFF4285F4) else Color(0xFF555566),
-                                                    CircleShape
-                                                ),
-                                            contentAlignment = Alignment.Center
-                                        ) {
-                                            if (isSelected) {
-                                                Box(
-                                                    modifier = Modifier
-                                                        .size(12.dp)
-                                                        .clip(CircleShape)
-                                                        .background(Color(0xFF4285F4))
-                                                )
-                                            }
-                                        }
-
-                                        Spacer(modifier = Modifier.width(12.dp))
-
-                                        Column(modifier = Modifier.weight(1f)) {
-                                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                                Icon(
-                                                    imageVector = Icons.Default.Schedule,
-                                                    contentDescription = null,
-                                                    tint = Color(0xFF4285F4),
-                                                    modifier = Modifier.size(13.dp)
-                                                )
-                                                Spacer(modifier = Modifier.width(4.dp))
-                                                Text(
-                                                    text = "${item.formattedDate} • ${item.formattedTime}",
-                                                    color = Color.White,
-                                                    fontSize = 13.sp,
-                                                    fontWeight = FontWeight.Bold
-                                                )
-                                            }
-
-                                            Spacer(modifier = Modifier.height(3.dp))
-
-                                            Text(
-                                                text = "${item.watchItemCount} Titles • ${item.serverPrefCount} Server Prefs",
-                                                color = Color(0xFF9999AA),
-                                                fontSize = 11.sp
-                                            )
-                                        }
-
-                                        Box(
-                                            modifier = Modifier
-                                                .clip(RoundedCornerShape(6.dp))
-                                                .background(Color(0xFF242B38))
-                                                .padding(horizontal = 8.dp, vertical = 4.dp)
-                                        ) {
-                                            Text(
-                                                text = item.formattedSize,
-                                                color = Color(0xFF00E676),
-                                                fontSize = 11.sp,
-                                                fontWeight = FontWeight.Bold
-                                            )
-                                        }
-                                    }
-                                }
-                            }
-                        }
-
-                        Spacer(modifier = Modifier.height(18.dp))
-
-                        // Cancel and Restore Now buttons
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(10.dp)
-                        ) {
-                            OutlinedButton(
-                                onClick = onDismiss,
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .height(46.dp),
-                                shape = RoundedCornerShape(8.dp),
-                                border = androidx.compose.foundation.BorderStroke(1.dp, Color(0xFF38384C))
-                            ) {
-                                Text(text = "Cancel", color = Color(0xFFAAAAAA), fontSize = 13.sp)
-                            }
-
-                            Button(
-                                onClick = {
-                                    if (selectedBackup != null && !isRestoring) {
-                                        isRestoring = true
-                                        coroutineScope.launch {
-                                            val result = googleDriveManager.restoreBackup(selectedBackup!!)
-                                            isRestoring = false
-                                            result.onSuccess {
-                                                ZenithToastManager.show(context, "Data restored successfully!")
-                                                onRestoreSuccess()
-                                            }.onFailure { err ->
-                                                ZenithToastManager.show(context, "Restore failed: ${err.message}")
-                                            }
-                                        }
-                                    }
-                                },
-                                modifier = Modifier
-                                    .weight(1.3f)
-                                    .height(46.dp),
-                                colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF00C853)),
-                                shape = RoundedCornerShape(8.dp),
-                                enabled = selectedBackup != null && !isRestoring
-                            ) {
-                                if (isRestoring) {
-                                    CircularProgressIndicator(
-                                        color = Color.White,
-                                        strokeWidth = 2.dp,
-                                        modifier = Modifier.size(18.dp)
-                                    )
-                                    Spacer(modifier = Modifier.width(8.dp))
-                                    Text(text = "Restoring...", color = Color.White, fontSize = 12.sp)
-                                } else {
-                                    Icon(
-                                        imageVector = Icons.Default.CloudDownload,
-                                        contentDescription = null,
-                                        tint = Color.White,
-                                        modifier = Modifier.size(18.dp)
-                                    )
-                                    Spacer(modifier = Modifier.width(6.dp))
-                                    Text(
-                                        text = "Restore Now",
-                                        color = Color.White,
-                                        fontSize = 13.sp,
-                                        fontWeight = FontWeight.Bold
-                                    )
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-        }
-
-        if (showManualInputDialog) {
-            ManualAccountInputDialog(
-                backdrop = backdrop,
-                onDismiss = { showManualInputDialog = false },
-                onAccountAdded = { email ->
-                    googleDriveManager.addOrSelectAccount(email)
-                    showManualInputDialog = false
-                }
-            )
-        }
-    }
-}
-
-/**
  * Restart App Prompt Dialog after successful restoration.
  */
 @Composable
 fun RestartAppDialog(
     backdrop: LayerBackdrop? = null,
+    restoreResult: BackupRestoreResult? = null,
     onDismiss: () -> Unit,
     onRestartConfirmed: () -> Unit
 ) {
+    val zenithColors = ZenithTheme.colors
     SettingsGlassModal(
         backdrop = backdrop,
         onDismiss = onDismiss,
@@ -2708,7 +1874,7 @@ fun RestartAppDialog(
                     modifier = Modifier
                         .size(52.dp)
                         .clip(CircleShape)
-                        .background(Color(0xFF2A1518)),
+                        .background(Color(0xFFE50914).copy(alpha = 0.14f)),
                     contentAlignment = Alignment.Center
                 ) {
                     Icon(
@@ -2723,16 +1889,21 @@ fun RestartAppDialog(
 
                 Text(
                     text = "Backup Restored!",
-                    color = Color.White,
+                    color = zenithColors.textPrimary,
                     fontSize = 18.sp,
                     fontWeight = FontWeight.Bold
                 )
 
                 Spacer(modifier = Modifier.height(8.dp))
 
+                val detailLine = if (restoreResult != null) {
+                    "Restored ${restoreResult.restoredWatchItems} watch progress item(s), ${restoreResult.restoredServerPrefs} server preference(s), and all app settings from your local backup file.\n\nRestart Zenith Movies now to load all restored data fresh into memory?"
+                } else {
+                    "Your watch history, server preferences, and app settings have been successfully restored from your local backup.\n\nRestart Zenith Movies now to load all restored data fresh into memory?"
+                }
                 Text(
-                    text = "Your watch history, resume progress, and playback server preferences have been successfully restored from Google Drive.\n\nRestart Zenith Movies now to load all restored data fresh into memory?",
-                    color = Color(0xFFA0A0B0),
+                    text = detailLine,
+                    color = zenithColors.textSecondary,
                     fontSize = 13.sp,
                     lineHeight = 18.sp,
                     textAlign = TextAlign.Center
@@ -2750,9 +1921,9 @@ fun RestartAppDialog(
                             .weight(1f)
                             .height(46.dp),
                         shape = RoundedCornerShape(8.dp),
-                        border = androidx.compose.foundation.BorderStroke(1.dp, Color(0xFF38384C))
+                        border = androidx.compose.foundation.BorderStroke(1.dp, zenithColors.cardBorder)
                     ) {
-                        Text(text = "Later", color = Color(0xFFAAAAAA), fontSize = 13.sp)
+                        Text(text = "Later", color = zenithColors.textSecondary, fontSize = 13.sp)
                     }
 
                     Button(
@@ -2782,122 +1953,11 @@ fun RestartAppDialog(
         }
     }
 
-/**
- * Manual Google Account input dialog (fallback or direct entry).
- */
-@Composable
-fun ManualAccountInputDialog(
-    backdrop: LayerBackdrop? = null,
-    onDismiss: () -> Unit,
-    onAccountAdded: (String) -> Unit
-) {
-    var emailInput by remember { mutableStateOf("") }
-    var isError by remember { mutableStateOf(false) }
-
-    SettingsGlassModal(
-        backdrop = backdrop,
-        onDismiss = onDismiss,
-        widthFraction = 0.90f
-    ) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(20.dp)
-        ) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Icon(
-                        painter = painterResource(id = R.drawable.ic_google),
-                        contentDescription = "Google",
-                        tint = Color.Unspecified,
-                        modifier = Modifier.size(24.dp)
-                    )
-                    Spacer(modifier = Modifier.width(10.dp))
-                    Text(
-                        text = "Add Google Account",
-                        color = Color.White,
-                        fontSize = 16.sp,
-                        fontWeight = FontWeight.Bold
-                    )
-                }
-
-                Spacer(modifier = Modifier.height(14.dp))
-
-                OutlinedTextField(
-                    value = emailInput,
-                    onValueChange = {
-                        emailInput = it
-                        isError = false
-                    },
-                    modifier = Modifier.fillMaxWidth(),
-                    label = { Text("Google Email Address", fontSize = 13.sp) },
-                    placeholder = { Text("e.g. user@gmail.com", color = Color(0xFF666677), fontSize = 13.sp) },
-                    singleLine = true,
-                    isError = isError,
-                    keyboardOptions = KeyboardOptions(
-                        keyboardType = KeyboardType.Email,
-                        imeAction = ImeAction.Done
-                    ),
-                    keyboardActions = KeyboardActions(
-                        onDone = {
-                            if (emailInput.contains("@") && emailInput.contains(".")) {
-                                onAccountAdded(emailInput.trim())
-                            } else {
-                                isError = true
-                            }
-                        }
-                    ),
-                    colors = OutlinedTextFieldDefaults.colors(
-                        focusedTextColor = Color.White,
-                        unfocusedTextColor = Color.White,
-                        focusedBorderColor = Color(0xFF4285F4),
-                        unfocusedBorderColor = Color(0xFF38384C),
-                        focusedLabelColor = Color(0xFF4285F4),
-                        unfocusedLabelColor = Color(0xFF888899)
-                    )
-                )
-
-                if (isError) {
-                    Spacer(modifier = Modifier.height(4.dp))
-                    Text(
-                        text = "Please enter a valid email address",
-                        color = Color(0xFFFF5252),
-                        fontSize = 11.sp
-                    )
-                }
-
-                Spacer(modifier = Modifier.height(18.dp))
-
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.End
-                ) {
-                    TextButton(onClick = onDismiss) {
-                        Text(text = "Cancel", color = Color(0xFFAAAAAA))
-                    }
-                    Spacer(modifier = Modifier.width(8.dp))
-                    Button(
-                        onClick = {
-                            if (emailInput.contains("@") && emailInput.contains(".")) {
-                                onAccountAdded(emailInput.trim())
-                            } else {
-                                isError = true
-                            }
-                        },
-                        colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF4285F4)),
-                        shape = RoundedCornerShape(8.dp)
-                    ) {
-                        Text(text = "Add Account", color = Color.White, fontWeight = FontWeight.Bold)
-                    }
-                }
-            }
-        }
-    }
-
 @Composable
 private fun SettingsCategoryHeader(title: String) {
     Text(
         text = title.uppercase(),
-        color = Color(0xFF888888),
+        color = ZenithTheme.colors.textSecondary,
         fontSize = 12.sp,
         fontWeight = FontWeight.Bold,
         letterSpacing = 1.sp,
@@ -2913,6 +1973,7 @@ private fun SettingsClickableRow(
     enabled: Boolean = true,
     onClick: () -> Unit
 ) {
+    val zenithColors = ZenithTheme.colors
     Row(
         modifier = Modifier
             .fillMaxWidth()
@@ -2924,7 +1985,7 @@ private fun SettingsClickableRow(
         Icon(
             imageVector = icon,
             contentDescription = null,
-            tint = Color(0xFFB0B0B0),
+            tint = zenithColors.textSecondary,
             modifier = Modifier.size(22.dp)
         )
 
@@ -2933,13 +1994,13 @@ private fun SettingsClickableRow(
         Column(modifier = Modifier.weight(1f)) {
             Text(
                 text = title,
-                color = Color.White,
+                color = zenithColors.textPrimary,
                 fontSize = 14.sp,
                 fontWeight = FontWeight.Medium
             )
             Text(
                 text = subtitle,
-                color = Color(0xFF888888),
+                color = zenithColors.textSecondary,
                 fontSize = 12.sp
             )
         }
@@ -2947,7 +2008,7 @@ private fun SettingsClickableRow(
         Icon(
             imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
             contentDescription = null,
-            tint = Color(0xFF666666),
+            tint = zenithColors.textMuted,
             modifier = Modifier.size(18.dp)
         )
     }
@@ -2961,6 +2022,7 @@ private fun SettingsSwitchRow(
     checked: Boolean,
     onCheckedChange: (Boolean) -> Unit
 ) {
+    val zenithColors = ZenithTheme.colors
     Row(
         modifier = Modifier
             .fillMaxWidth()
@@ -2970,7 +2032,7 @@ private fun SettingsSwitchRow(
         Icon(
             imageVector = icon,
             contentDescription = null,
-            tint = Color(0xFFB0B0B0),
+            tint = zenithColors.textSecondary,
             modifier = Modifier.size(22.dp)
         )
 
@@ -2979,13 +2041,13 @@ private fun SettingsSwitchRow(
         Column(modifier = Modifier.weight(1f)) {
             Text(
                 text = title,
-                color = Color.White,
+                color = zenithColors.textPrimary,
                 fontSize = 14.sp,
                 fontWeight = FontWeight.Medium
             )
             Text(
                 text = subtitle,
-                color = Color(0xFF888888),
+                color = zenithColors.textSecondary,
                 fontSize = 12.sp
             )
         }
@@ -2996,8 +2058,8 @@ private fun SettingsSwitchRow(
             colors = SwitchDefaults.colors(
                 checkedThumbColor = Color.White,
                 checkedTrackColor = Color(0xFFE50914),
-                uncheckedThumbColor = Color(0xFFA0A0A0),
-                uncheckedTrackColor = Color(0xFF282834)
+                uncheckedThumbColor = if (zenithColors.isDark) Color(0xFFA0A0A0) else Color.White,
+                uncheckedTrackColor = zenithColors.chipBorder
             )
         )
     }
@@ -3011,6 +2073,7 @@ private fun ExcludedQualitiesDialog(
     onClearAll: () -> Unit,
     onDismiss: () -> Unit
 ) {
+    val zenithColors = ZenithTheme.colors
     SettingsGlassModal(
         backdrop = backdrop,
         onDismiss = onDismiss,
@@ -3019,14 +2082,14 @@ private fun ExcludedQualitiesDialog(
         Column(modifier = Modifier.padding(18.dp)) {
                 Text(
                     text = "Hide Bad Qualities",
-                    color = Color.White,
+                    color = zenithColors.textPrimary,
                     fontSize = 18.sp,
                     fontWeight = FontWeight.Bold
                 )
                 Spacer(modifier = Modifier.height(4.dp))
                 Text(
                     text = "Selected qualities are hidden unless no better streams exist for that movie.",
-                    color = Color(0xFFA0A0AE),
+                    color = zenithColors.textSecondary,
                     fontSize = 12.sp
                 )
                 Spacer(modifier = Modifier.height(14.dp))
@@ -3044,13 +2107,13 @@ private fun ExcludedQualitiesDialog(
                         Column(modifier = Modifier.weight(1f)) {
                             Text(
                                 text = tag,
-                                color = Color.White,
+                                color = zenithColors.textPrimary,
                                 fontSize = 14.sp,
                                 fontWeight = FontWeight.SemiBold
                             )
                             Text(
                                 text = label,
-                                color = Color(0xFF8E8E9E),
+                                color = zenithColors.textSecondary,
                                 fontSize = 11.5.sp
                             )
                         }
@@ -3060,8 +2123,8 @@ private fun ExcludedQualitiesDialog(
                             colors = SwitchDefaults.colors(
                                 checkedThumbColor = Color.White,
                                 checkedTrackColor = Color(0xFFE50914),
-                                uncheckedThumbColor = Color(0xFFA0A0A0),
-                                uncheckedTrackColor = Color(0xFF282834)
+                                uncheckedThumbColor = if (zenithColors.isDark) Color(0xFFA0A0A0) else Color.White,
+                                uncheckedTrackColor = zenithColors.chipBorder
                             )
                         )
                     }
@@ -3073,7 +2136,7 @@ private fun ExcludedQualitiesDialog(
                     horizontalArrangement = Arrangement.SpaceBetween
                 ) {
                     TextButton(onClick = onClearAll) {
-                        Text("Show All", color = Color(0xFFB8B8C8))
+                        Text("Show All", color = zenithColors.textSecondary)
                     }
                     Button(
                         onClick = onDismiss,
@@ -3096,6 +2159,7 @@ private fun StreamProvidersPreferenceDialog(
     onReset: () -> Unit,
     onDismiss: () -> Unit
 ) {
+    val zenithColors = ZenithTheme.colors
     val sanitizedOrder = remember(providerOrder) {
         com.oam.zenithmovies.data.repository.StreamPreferencePolicy.sanitizeProviderOrder(providerOrder)
     }
@@ -3108,14 +2172,14 @@ private fun StreamProvidersPreferenceDialog(
         Column(modifier = Modifier.padding(18.dp)) {
                 Text(
                     text = "Stream Providers & Priority",
-                    color = Color.White,
+                    color = zenithColors.textPrimary,
                     fontSize = 18.sp,
                     fontWeight = FontWeight.Bold
                 )
                 Spacer(modifier = Modifier.height(4.dp))
                 Text(
                     text = "Zenith checks providers from top to bottom. Disable slow providers or reorder your favorite first.",
-                    color = Color(0xFFA0A0AE),
+                    color = zenithColors.textSecondary,
                     fontSize = 12.sp
                 )
                 Spacer(modifier = Modifier.height(12.dp))
@@ -3131,8 +2195,8 @@ private fun StreamProvidersPreferenceDialog(
                         val enabled = providerId !in disabledProviders
                         Surface(
                             shape = RoundedCornerShape(12.dp),
-                            color = if (enabled) Color.White.copy(alpha = 0.08f) else Color.White.copy(alpha = 0.03f),
-                            border = BorderStroke(1.dp, Color.White.copy(alpha = if (enabled) 0.16f else 0.06f))
+                            color = if (enabled) zenithColors.surfaceElevated.copy(alpha = 0.72f) else zenithColors.surfaceElevated.copy(alpha = 0.35f),
+                            border = BorderStroke(1.dp, zenithColors.cardBorder)
                         ) {
                             Row(
                                 modifier = Modifier
@@ -3149,7 +2213,7 @@ private fun StreamProvidersPreferenceDialog(
                                         Icon(
                                             imageVector = Icons.Default.ArrowUpward,
                                             contentDescription = "Move up",
-                                            tint = if (index > 0) Color.White else Color(0xFF454555),
+                                            tint = if (index > 0) zenithColors.textPrimary else zenithColors.textMuted.copy(alpha = 0.35f),
                                             modifier = Modifier.size(16.dp)
                                         )
                                     }
@@ -3161,7 +2225,7 @@ private fun StreamProvidersPreferenceDialog(
                                         Icon(
                                             imageVector = Icons.Default.ArrowDownward,
                                             contentDescription = "Move down",
-                                            tint = if (index < sanitizedOrder.lastIndex) Color.White else Color(0xFF454555),
+                                            tint = if (index < sanitizedOrder.lastIndex) zenithColors.textPrimary else zenithColors.textMuted.copy(alpha = 0.35f),
                                             modifier = Modifier.size(16.dp)
                                         )
                                     }
@@ -3170,7 +2234,7 @@ private fun StreamProvidersPreferenceDialog(
                                 Column(modifier = Modifier.weight(1f)) {
                                     Text(
                                         text = "${index + 1}. ${descriptor?.displayName ?: providerId}",
-                                        color = if (enabled) Color.White else Color(0xFF7A7A8C),
+                                        color = if (enabled) zenithColors.textPrimary else zenithColors.textMuted,
                                         fontSize = 13.5.sp,
                                         fontWeight = FontWeight.SemiBold,
                                         maxLines = 1,
@@ -3178,7 +2242,7 @@ private fun StreamProvidersPreferenceDialog(
                                     )
                                     Text(
                                         text = descriptor?.subtitle.orEmpty(),
-                                        color = Color(0xFF8A8A9C),
+                                        color = zenithColors.textSecondary,
                                         fontSize = 11.sp,
                                         maxLines = 1,
                                         overflow = TextOverflow.Ellipsis
@@ -3191,8 +2255,8 @@ private fun StreamProvidersPreferenceDialog(
                                     colors = SwitchDefaults.colors(
                                         checkedThumbColor = Color.White,
                                         checkedTrackColor = Color(0xFFE50914),
-                                        uncheckedThumbColor = Color(0xFFA0A0A0),
-                                        uncheckedTrackColor = Color(0xFF282834)
+                                        uncheckedThumbColor = if (zenithColors.isDark) Color(0xFFA0A0A0) else Color.White,
+                                        uncheckedTrackColor = zenithColors.chipBorder
                                     )
                                 )
                             }
@@ -3206,7 +2270,7 @@ private fun StreamProvidersPreferenceDialog(
                     horizontalArrangement = Arrangement.SpaceBetween
                 ) {
                     TextButton(onClick = onReset) {
-                        Text("Reset Order", color = Color(0xFFB8B8C8))
+                        Text("Reset Order", color = zenithColors.textSecondary)
                     }
                     Button(
                         onClick = onDismiss,

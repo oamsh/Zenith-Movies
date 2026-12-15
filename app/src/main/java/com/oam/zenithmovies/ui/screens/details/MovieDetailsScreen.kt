@@ -71,12 +71,17 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.foundation.layout.fillMaxHeight
 import com.kyant.backdrop.backdrops.layerBackdrop
 import com.kyant.backdrop.backdrops.rememberLayerBackdrop
+import com.oam.zenithmovies.data.repository.AmbientBackdropPreferenceManager
 import com.oam.zenithmovies.data.repository.WatchProgressItem
 import com.oam.zenithmovies.data.repository.WatchProgressRepository
+import com.oam.zenithmovies.ui.common.AmbientPosterBackdropContainer
 import com.oam.zenithmovies.ui.common.DetailsScreenSkeleton
-import com.oam.zenithmovies.ui.common.LiquidGlassDarkCanvas
+import com.oam.zenithmovies.ui.common.HeroBottomAmbientScrim
 import com.oam.zenithmovies.ui.common.LiquidGlassIconButton
 import com.oam.zenithmovies.ui.common.LiquidGlassPillButton
+import com.oam.zenithmovies.ui.common.WatchTrailerPillButton
+import com.oam.zenithmovies.ui.common.heroAmbientEdgeFade
+import com.oam.zenithmovies.ui.theme.ZenithTheme
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
@@ -116,6 +121,8 @@ fun MovieDetailsScreen(
     repository: MovieRepository = remember { MovieRepository() }
 ) {
     val context = LocalContext.current
+    val ambientPrefManager = remember(context) { AmbientBackdropPreferenceManager.getInstance(context) }
+    val ambientConfig by ambientPrefManager.configFlow.collectAsState()
     val scrollState = rememberScrollState()
     val watchProgressRepo = remember { WatchProgressRepository.getInstance(context) }
     val continueWatchingList by watchProgressRepo.continueWatchingList.collectAsState()
@@ -364,8 +371,11 @@ fun MovieDetailsScreen(
 
     val modalBackdrop = rememberLayerBackdrop()
     Box(modifier = Modifier.fillMaxSize()) {
-        LiquidGlassDarkCanvas(
-            color = Color.Black,
+        AmbientPosterBackdropContainer(
+            imageUrl = details.fullPosterUrl ?: details.fullBackdropUrl,
+            config = ambientConfig,
+            heroHeight = 450.dp,
+            scrollOffsetPx = { scrollState.value },
             modifier = Modifier
                 .fillMaxSize()
                 .layerBackdrop(modalBackdrop)
@@ -394,7 +404,9 @@ fun MovieDetailsScreen(
                     contentDescription = details.title,
                     contentScale = ContentScale.Crop,
                     alignment = Alignment.TopCenter,
-                    modifier = Modifier.fillMaxSize()
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .heroAmbientEdgeFade(ambientConfig.enabled)
                 )
 
                 // Top status bar gradient scrim for clear Back button visibility
@@ -413,22 +425,8 @@ fun MovieDetailsScreen(
                         )
                 )
 
-                // Deep bottom fade-to-black gradient blending seamlessly into the details section
-                Box(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .background(
-                            Brush.verticalGradient(
-                                colorStops = arrayOf(
-                                    0.0f to Color.Transparent,
-                                    0.48f to Color.Transparent,
-                                    0.72f to Color.Black.copy(alpha = 0.65f),
-                                    0.90f to Color.Black.copy(alpha = 0.92f),
-                                    1.0f to Color.Black
-                                )
-                            )
-                        )
-                )
+                // Deep bottom fade-to-black / ambient melt gradient blending seamlessly into details section
+                HeroBottomAmbientScrim(ambientEnabled = ambientConfig.enabled)
             }
 
             // Floating Liquid Glass Back Button (Top-Left)
@@ -539,7 +537,7 @@ fun MovieDetailsScreen(
                 ) {
                     Text(
                         text = "${progress.formattedPosition} of ${formatMovieRuntime(details.runtime)}",
-                        color = Color(0xFFD8D8E0),
+                        color = ZenithTheme.colors.textPrimary,
                         fontSize = 12.5.sp,
                         fontWeight = FontWeight.Medium
                     )
@@ -558,7 +556,7 @@ fun MovieDetailsScreen(
                         .fillMaxWidth()
                         .height(4.5.dp)
                         .clip(RoundedCornerShape(3.dp))
-                        .background(Color(0xFF282836))
+                        .background(ZenithTheme.colors.divider)
                 ) {
                     Box(
                         modifier = Modifier
@@ -670,13 +668,13 @@ fun MovieDetailsScreen(
                     Icon(
                         imageVector = TablerIcons.Refresh,
                         contentDescription = "Start Over",
-                        tint = Color(0xFFD8D8E0),
+                        tint = ZenithTheme.colors.textPrimary,
                         modifier = Modifier.size(18.dp)
                     )
                     Spacer(modifier = Modifier.width(6.dp))
                     Text(
                         text = "Start Over",
-                        color = Color.White,
+                        color = ZenithTheme.colors.textPrimary,
                         fontSize = 14.sp,
                         fontWeight = FontWeight.SemiBold
                     )
@@ -730,7 +728,7 @@ fun MovieDetailsScreen(
                     Spacer(modifier = Modifier.width(8.dp))
                     Text(
                         text = buttonLabel,
-                        color = Color(0xFFE0E0EA),
+                        color = ZenithTheme.colors.textPrimary,
                         fontSize = 15.sp,
                         fontWeight = FontWeight.SemiBold,
                         maxLines = 1,
@@ -801,6 +799,23 @@ fun MovieDetailsScreen(
             }
         }
 
+        Spacer(modifier = Modifier.height(10.dp))
+
+        WatchTrailerPillButton(
+            backdrop = detailsBackdrop,
+            onClick = {
+                ZenithHaptics.click(context)
+                PlayerActivity.launchTrailer(
+                    context = context,
+                    title = details.title,
+                    isTv = false,
+                    releaseYear = details.releaseDate?.take(4),
+                    posterUrl = details.fullPosterUrl,
+                    backdropUrl = details.fullBackdropUrl
+                )
+            }
+        )
+
         Spacer(modifier = Modifier.height(20.dp))
 
         // 5. Movie Details and Credits (Synopsis + Director, Writers, Stars, Other Credits)
@@ -812,7 +827,7 @@ fun MovieDetailsScreen(
             if (!details.overview.isNullOrBlank()) {
                 Text(
                     text = details.overview,
-                    color = Color(0xFFE2E2E8),
+                    color = ZenithTheme.colors.textPrimary.copy(alpha = 0.90f),
                     fontSize = 14.sp,
                     lineHeight = 20.sp,
                     fontWeight = FontWeight.Normal
@@ -861,7 +876,7 @@ fun MovieDetailsScreen(
             ) {
                 Text(
                     text = "Cast",
-                    color = Color.White,
+                    color = ZenithTheme.colors.textPrimary,
                     fontSize = 19.sp,
                     fontWeight = FontWeight.Bold
                 )
@@ -869,7 +884,7 @@ fun MovieDetailsScreen(
                 Icon(
                     imageVector = TablerIcons.ChevronRight,
                     contentDescription = "Open Cast Screen",
-                    tint = Color(0xFFB0B0B8),
+                    tint = ZenithTheme.colors.textSecondary,
                     modifier = Modifier.size(20.dp)
                 )
             }
@@ -895,7 +910,7 @@ fun MovieDetailsScreen(
 
             Text(
                 text = "More Like This",
-                color = Color.White,
+                color = ZenithTheme.colors.textPrimary,
                 fontSize = 19.sp,
                 fontWeight = FontWeight.Bold,
                 modifier = Modifier.padding(horizontal = 18.dp)
@@ -982,12 +997,12 @@ internal fun StylishHeroTitle(title: String) {
 @Composable
 internal fun MetadataBadge(text: String) {
     Surface(
-        color = Color(0xFF26262E),
+        color = Color(0xFF181822).copy(alpha = 0.78f),
         shape = RoundedCornerShape(4.dp)
     ) {
         Text(
             text = text,
-            color = Color(0xFFD8D8E0),
+            color = Color.White,
             fontSize = 11.sp,
             fontWeight = FontWeight.Bold,
             modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
@@ -1000,20 +1015,21 @@ internal fun CreditInfoRow(
     label: String,
     value: String
 ) {
+    val zenithColors = ZenithTheme.colors
     Row(
         modifier = Modifier.fillMaxWidth(),
         verticalAlignment = Alignment.Top
     ) {
         Text(
             text = label,
-            color = Color(0xFF8E8E98),
+            color = zenithColors.textSecondary,
             fontSize = 13.5.sp,
             fontWeight = FontWeight.Medium,
             modifier = Modifier.width(96.dp)
         )
         Text(
             text = value,
-            color = Color(0xFFE5E5EC),
+            color = zenithColors.textPrimary,
             fontSize = 13.5.sp,
             lineHeight = 19.sp,
             fontWeight = FontWeight.Normal,
@@ -1028,6 +1044,7 @@ internal fun CastCircularAvatarCard(
     onClick: () -> Unit
 ) {
     val context = LocalContext.current
+    val zenithColors = ZenithTheme.colors
     Column(
         horizontalAlignment = Alignment.CenterHorizontally,
         modifier = Modifier
@@ -1041,8 +1058,8 @@ internal fun CastCircularAvatarCard(
             modifier = Modifier
                 .size(74.dp)
                 .clip(CircleShape)
-                .background(Color(0xFF1F1F27))
-                .border(1.dp, Color(0xFF2E2E3A), CircleShape),
+                .background(zenithColors.surfaceElevated)
+                .border(1.dp, zenithColors.cardBorder, CircleShape),
             contentAlignment = Alignment.Center
         ) {
             if (!member.fullProfileUrl.isNullOrBlank()) {
@@ -1056,7 +1073,7 @@ internal fun CastCircularAvatarCard(
                 Icon(
                     imageVector = Icons.Default.Person,
                     contentDescription = member.name,
-                    tint = Color(0xFF707080),
+                    tint = zenithColors.textSecondary,
                     modifier = Modifier.size(32.dp)
                 )
             }
@@ -1066,7 +1083,7 @@ internal fun CastCircularAvatarCard(
 
         Text(
             text = member.name,
-            color = Color.White,
+            color = zenithColors.textPrimary,
             fontSize = 12.sp,
             fontWeight = FontWeight.SemiBold,
             textAlign = TextAlign.Center,
@@ -1079,7 +1096,7 @@ internal fun CastCircularAvatarCard(
             Spacer(modifier = Modifier.height(2.dp))
             Text(
                 text = member.character,
-                color = Color(0xFF8E8E98),
+                color = zenithColors.textSecondary,
                 fontSize = 11.sp,
                 textAlign = TextAlign.Center,
                 maxLines = 1,
@@ -1095,6 +1112,7 @@ private fun SimilarMoviePosterCard(
     onClick: () -> Unit
 ) {
     val context = LocalContext.current
+    val zenithColors = ZenithTheme.colors
     Column(
         modifier = Modifier
             .width(114.dp)
@@ -1111,14 +1129,14 @@ private fun SimilarMoviePosterCard(
                 .fillMaxWidth()
                 .height(166.dp)
                 .clip(RoundedCornerShape(10.dp))
-                .background(Color(0xFF181820))
+                .background(zenithColors.surface)
         )
 
         Spacer(modifier = Modifier.height(6.dp))
 
         Text(
             text = movie.title,
-            color = Color(0xFFD0D0D8),
+            color = zenithColors.textPrimary,
             fontSize = 12.sp,
             fontWeight = FontWeight.Medium,
             maxLines = 1,
@@ -1128,7 +1146,7 @@ private fun SimilarMoviePosterCard(
         val year = movie.releaseDate?.take(4)?.takeIf { it.isNotBlank() } ?: "2024"
         Text(
             text = "($year)",
-            color = Color(0xFF888892),
+            color = zenithColors.textSecondary,
             fontSize = 11.5.sp
         )
     }

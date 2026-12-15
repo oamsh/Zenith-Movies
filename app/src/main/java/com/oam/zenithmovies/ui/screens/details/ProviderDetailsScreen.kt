@@ -35,6 +35,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -61,12 +62,17 @@ import com.oam.zenithmovies.data.provider.vega.VegaEpisode
 import com.oam.zenithmovies.data.provider.vega.VegaLinkGroup
 import com.oam.zenithmovies.data.provider.vega.VegaMetaInfo
 import com.oam.zenithmovies.data.provider.vega.VegaProviderRepository
+import com.oam.zenithmovies.data.repository.AmbientBackdropPreferenceManager
 import com.oam.zenithmovies.data.repository.CatalogProviderManager
+import com.oam.zenithmovies.ui.common.AmbientPosterBackdropContainer
 import com.oam.zenithmovies.ui.common.DetailsScreenSkeleton
+import com.oam.zenithmovies.ui.common.HeroBottomAmbientScrim
 import com.oam.zenithmovies.ui.common.LiquidGlassIconButton
 import com.oam.zenithmovies.ui.common.LiquidGlassPillButton
 import com.oam.zenithmovies.ui.common.OfficialMovieLogoTitle
+import com.oam.zenithmovies.ui.common.heroAmbientEdgeFade
 import com.oam.zenithmovies.ui.screens.player.PlayerActivity
+import com.oam.zenithmovies.ui.theme.ZenithTheme
 import compose.icons.TablerIcons
 import compose.icons.tablericons.ArrowLeft
 import compose.icons.tablericons.PlayerPlay
@@ -81,6 +87,9 @@ fun ProviderDetailsScreen(
     onBackClick: () -> Unit
 ) {
     val context = LocalContext.current
+    val zenithColors = ZenithTheme.colors
+    val ambientPrefManager = remember(context) { AmbientBackdropPreferenceManager.getInstance(context) }
+    val ambientConfig by ambientPrefManager.configFlow.collectAsState()
     val scope = rememberCoroutineScope()
     val scrollState = rememberScrollState()
     val heroBackdrop = rememberLayerBackdrop()
@@ -172,11 +181,13 @@ fun ProviderDetailsScreen(
     val resolvedPoster = info?.posterUrl?.ifBlank { initialPosterUrl } ?: initialPosterUrl
     val resolvedBackdrop = info?.backdropUrl?.ifBlank { resolvedPoster } ?: resolvedPoster
 
-    Box(
-        modifier = Modifier
-            .fillMaxSize()
-            .background(Color.Black)
-    ) {
+    AmbientPosterBackdropContainer(
+        imageUrl = resolvedBackdrop.takeIf { it.isNotBlank() } ?: resolvedPoster.takeIf { it.isNotBlank() },
+        config = ambientConfig,
+        heroHeight = 430.dp,
+        scrollOffsetPx = { scrollState.value },
+        modifier = Modifier.fillMaxSize()
+    ) { screenBackdrop ->
         if (info == null && !errorMessage.isNullOrBlank()) {
             Column(
                 modifier = Modifier
@@ -221,7 +232,9 @@ fun ProviderDetailsScreen(
                         model = resolvedBackdrop.takeIf { it.isNotBlank() },
                         contentDescription = resolvedTitle,
                         contentScale = ContentScale.Crop,
-                        modifier = Modifier.fillMaxSize()
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .heroAmbientEdgeFade(ambientConfig.enabled)
                     )
                     Box(
                         modifier = Modifier
@@ -233,20 +246,7 @@ fun ProviderDetailsScreen(
                                 )
                             )
                     )
-                    Box(
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .background(
-                                Brush.verticalGradient(
-                                    colors = listOf(
-                                        Color.Transparent,
-                                        Color.Black.copy(alpha = 0.35f),
-                                        Color.Black.copy(alpha = 0.90f),
-                                        Color.Black
-                                    )
-                                )
-                            )
-                    )
+                    HeroBottomAmbientScrim(ambientEnabled = ambientConfig.enabled)
 
                     Column(
                         modifier = Modifier
@@ -325,7 +325,7 @@ fun ProviderDetailsScreen(
 
                     if (canPlayPrimary) {
                         LiquidGlassPillButton(
-                            backdrop = heroBackdrop,
+                            backdrop = screenBackdrop,
                             onClick = {
                                 ZenithHaptics.click(context)
                                 if (firstEp != null) {
@@ -372,7 +372,7 @@ fun ProviderDetailsScreen(
                     if (!info?.synopsis.isNullOrBlank()) {
                         Text(
                             text = info?.synopsis.orEmpty(),
-                            color = Color(0xFFB8B8C6),
+                            color = zenithColors.textPrimary.copy(alpha = 0.88f),
                             fontSize = 13.5.sp,
                             lineHeight = 19.sp
                         )
@@ -383,7 +383,7 @@ fun ProviderDetailsScreen(
                     if (info?.cast?.isNotEmpty() == true) {
                         Text(
                             text = "Cast",
-                            color = Color.White,
+                            color = zenithColors.textPrimary,
                             fontSize = 15.sp,
                             fontWeight = FontWeight.Bold
                         )
@@ -392,12 +392,12 @@ fun ProviderDetailsScreen(
                             itemsIndexed(info.cast.take(12)) { _, member ->
                                 Surface(
                                     shape = RoundedCornerShape(999.dp),
-                                    color = Color(0xFF1A1A22),
-                                    border = BorderStroke(1.dp, Color(0xFF2B2B36))
+                                    color = zenithColors.surface,
+                                    border = BorderStroke(1.dp, zenithColors.cardBorder)
                                 ) {
                                     Text(
                                         text = member,
-                                        color = Color(0xFFE0E0EA),
+                                        color = zenithColors.textPrimary,
                                         fontSize = 12.sp,
                                         modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
                                     )
@@ -411,7 +411,7 @@ fun ProviderDetailsScreen(
                     if (linkGroups.size > 1) {
                         Text(
                             text = if (info?.isTv == true) "Seasons & Feeds" else "Available Feeds",
-                            color = Color.White,
+                            color = zenithColors.textPrimary,
                             fontSize = 15.sp,
                             fontWeight = FontWeight.Bold
                         )
@@ -421,10 +421,10 @@ fun ProviderDetailsScreen(
                                 val selected = idx == selectedGroupIndex
                                 Surface(
                                     shape = RoundedCornerShape(999.dp),
-                                    color = if (selected) Color(0xFFE50914) else Color(0xFF1B1B24),
+                                    color = if (selected) Color(0xFFE50914) else zenithColors.chipUnselected,
                                     border = BorderStroke(
                                         1.dp,
-                                        if (selected) Color(0xFFE50914) else Color(0xFF2D2D3A)
+                                        if (selected) Color(0xFFE50914) else zenithColors.chipBorder
                                     ),
                                     modifier = Modifier.clickable {
                                         ZenithHaptics.tick(context)
@@ -433,7 +433,7 @@ fun ProviderDetailsScreen(
                                 ) {
                                     Text(
                                         text = group.title,
-                                        color = Color.White,
+                                        color = if (selected) Color.White else zenithColors.textPrimary,
                                         fontSize = 12.5.sp,
                                         fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
                                         modifier = Modifier.padding(horizontal = 14.dp, vertical = 7.dp)
@@ -458,14 +458,14 @@ fun ProviderDetailsScreen(
                             Spacer(modifier = Modifier.width(10.dp))
                             Text(
                                 text = "Loading episodes from $providerDisplayName...",
-                                color = Color(0xFFA0A0B0),
+                                color = zenithColors.textSecondary,
                                 fontSize = 13.sp
                             )
                         }
                     } else if (episodes.isNotEmpty()) {
                         Text(
                             text = "${activeGroup?.title ?: "Episodes"} (${episodes.size})",
-                            color = Color.White,
+                            color = zenithColors.textPrimary,
                             fontSize = 15.sp,
                             fontWeight = FontWeight.Bold
                         )
@@ -474,8 +474,8 @@ fun ProviderDetailsScreen(
                             episodes.forEachIndexed { epIdx, ep ->
                                 Surface(
                                     shape = RoundedCornerShape(12.dp),
-                                    color = Color(0xFF15151E),
-                                    border = BorderStroke(1.dp, Color(0xFF252532)),
+                                    color = zenithColors.surface,
+                                    border = BorderStroke(1.dp, zenithColors.cardBorder),
                                     modifier = Modifier
                                         .fillMaxWidth()
                                         .clickable {
@@ -502,14 +502,14 @@ fun ProviderDetailsScreen(
                                                 modifier = Modifier
                                                     .size(width = 96.dp, height = 56.dp)
                                                     .clip(RoundedCornerShape(8.dp))
-                                                    .background(Color(0xFF22222C))
+                                                    .background(zenithColors.surfaceElevated)
                                             )
                                             Spacer(modifier = Modifier.width(12.dp))
                                         }
                                         Column(modifier = Modifier.weight(1f)) {
                                             Text(
                                                 text = ep.title,
-                                                color = Color.White,
+                                                color = zenithColors.textPrimary,
                                                 fontSize = 14.sp,
                                                 fontWeight = FontWeight.SemiBold,
                                                 maxLines = 2,
@@ -519,7 +519,7 @@ fun ProviderDetailsScreen(
                                                 Spacer(modifier = Modifier.height(3.dp))
                                                 Text(
                                                     text = ep.description,
-                                                    color = Color(0xFF9C9CAD),
+                                                    color = zenithColors.textSecondary,
                                                     fontSize = 12.sp,
                                                     maxLines = 2,
                                                     overflow = TextOverflow.Ellipsis
@@ -548,7 +548,7 @@ fun ProviderDetailsScreen(
                     } else if (activeGroup != null && activeGroup.directLinks.isNotEmpty()) {
                         Text(
                             text = if (activeGroup.directLinks.size > 1) "Sources & Qualities" else "Stream",
-                            color = Color.White,
+                            color = zenithColors.textPrimary,
                             fontSize = 15.sp,
                             fontWeight = FontWeight.Bold
                         )
@@ -557,8 +557,8 @@ fun ProviderDetailsScreen(
                             activeGroup.directLinks.forEachIndexed { idx, dl ->
                                 Surface(
                                     shape = RoundedCornerShape(12.dp),
-                                    color = Color(0xFF15151E),
-                                    border = BorderStroke(1.dp, Color(0xFF252532)),
+                                    color = zenithColors.surface,
+                                    border = BorderStroke(1.dp, zenithColors.cardBorder),
                                     modifier = Modifier
                                         .fillMaxWidth()
                                         .clickable {
@@ -579,14 +579,14 @@ fun ProviderDetailsScreen(
                                         Column(modifier = Modifier.weight(1f)) {
                                             Text(
                                                 text = dl.title,
-                                                color = Color.White,
+                                                color = zenithColors.textPrimary,
                                                 fontSize = 14.sp,
                                                 fontWeight = FontWeight.Medium
                                             )
                                             if (activeGroup.quality.isNotBlank()) {
                                                 Text(
                                                     text = activeGroup.quality,
-                                                    color = Color(0xFF9C9CAD),
+                                                    color = zenithColors.textSecondary,
                                                     fontSize = 12.sp
                                                 )
                                             }
@@ -604,7 +604,7 @@ fun ProviderDetailsScreen(
                     } else {
                         Text(
                             text = "No playable links listed on $providerDisplayName for this title.",
-                            color = Color(0xFFA0A0B0),
+                            color = zenithColors.textSecondary,
                             fontSize = 13.sp,
                             modifier = Modifier.padding(vertical = 12.dp)
                         )
