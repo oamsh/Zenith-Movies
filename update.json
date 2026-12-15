@@ -1,9 +1,9 @@
 {
-  "versionCode": 7,
-  "versionName": "1.0.6",
-  "apkUrl": "https://github.com/oamsh/Zenith-Movies/releases/download/v1.0.6/ZenithMovies.apk",
-  "sha256": "2db1caa4bd5f6819bec618172fb7b7b5535cd81882b8b4b602751781ec7bea20",
+  "versionCode": 8,
+  "versionName": "1.0.7",
+  "apkUrl": "https://github.com/oamsh/Zenith-Movies/releases/download/v1.0.7/ZenithMovies.apk",
+  "sha256": "2cba232c39bcc9a215ef295657e2a0559608d6b985c723eabf1333949f44bd12",
   "mandatory": false,
-  "releaseNotes": "What's New in v1.0.6:\n• Content Provider Switcher: Browse & play strictly from any of 42 catalog providers with search & category filters, or use All Providers (Default) unified catalog.\n• System-Wide Liquid Glass UI: Frosted blur & refraction across Settings popups, OTA update modals, player connecting screen, and in-app toast notifications.\n• Instant Quality Hot-Swap: Seamless dual-player pre-buffering switches video quality without buffering interruptions.\n• Smart Server Labels & Stream Filters: Rich language/provider/format labels, Hide Bad Qualities filter, Stream Providers & Priority settings, and External Player launcher.\n• Automatic Launch Update Check: Checks for updates on app startup with frosted toast alerts or the Liquid Glass update modal.\n\nWhat's Fixed:\n• Fixed MovieBox Web X-Play-Fingerprint signing, parallel stream probing speed, and HTTP range stability.\n• Added automated Cloudflare WAF cookie clearance bridge and strengthened DoH/NAT64 DNS handling.\n• Improved MKV seeking recovery, removed diagnostics clutter, and unified toast & server copy across screens.",
+  "releaseNotes": "What's New in v1.0.7:\n• Watch Trailer: Watch official YouTube trailers directly from Movie & TV Show details, matching the currently selected TV season.\n• Adaptive Poster Ambient Glow & Reflection: Poster-sampled ambient color aura & frosted artwork reflection across Home and Details, with Reflection + Vivid selected by default.\n• Immersive Sticky Scroll & Scroll Haptics: Optional sticky Hero + search bar mode, smart bottom bar auto-hide on real scrolls, and configurable Scroll Haptics.\n• Local Backup & Restore: Full offline JSON backup & restore for watch progress, server preferences, reliability stats, and all app settings.\n\nWhat's Fixed:\n• Restricted trailer lookup to YouTube to prevent non-matching short clips and fixed TV season trailer accuracy.\n• Removed the 10-page limit in Movies and TV Shows tabs so catalog lists keep loading cleanly to the end.\n• Fixed bottom bar auto-hide not to trigger on taps and cleaned up theme settings for crisp dark mode.\n• Removed Google Drive dependencies, GET_ACCOUNTS permission, and unused cloud config.",
   "minimumSupportedVersion": 1
 }
