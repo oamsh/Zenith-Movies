@@ -389,23 +389,26 @@ fun AmbientPosterBackdropLayer(
     val density = LocalDensity.current
     val heroHeightPx = remember(heroHeight, density) { with(density) { heroHeight.toPx() } }
 
+    val performanceMode = com.oam.zenithmovies.ui.theme.ZenithTheme.colors.performanceMode
+    val effectiveConfig = if (performanceMode) config.copy(enabled = false) else config
+
     val palette = rememberPosterAmbientPalette(
         imageUrl = imageUrl,
-        enabled = config.showsColorGlow
+        enabled = effectiveConfig.showsColorGlow
     )
 
     val animatedPrimary by animateColorAsState(
-        targetValue = if (config.showsColorGlow) Color(palette.primaryRgb) else Color.Black,
+        targetValue = if (effectiveConfig.showsColorGlow) Color(palette.primaryRgb) else Color.Black,
         animationSpec = tween(durationMillis = 650, easing = FastOutSlowInEasing),
         label = "ambientPrimaryColor"
     )
     val animatedSecondary by animateColorAsState(
-        targetValue = if (config.showsColorGlow) Color(palette.secondaryRgb) else Color.Black,
+        targetValue = if (effectiveConfig.showsColorGlow) Color(palette.secondaryRgb) else Color.Black,
         animationSpec = tween(durationMillis = 650, easing = FastOutSlowInEasing),
         label = "ambientSecondaryColor"
     )
     val glowAlphaMultiplier by animateFloatAsState(
-        targetValue = if (config.enabled) config.intensity.alphaMultiplier else 0f,
+        targetValue = if (effectiveConfig.enabled) effectiveConfig.intensity.alphaMultiplier else 0f,
         animationSpec = tween(durationMillis = 420),
         label = "ambientGlowAlpha"
     )
@@ -415,10 +418,10 @@ fun AmbientPosterBackdropLayer(
             .fillMaxSize()
             .background(Color.Black)
     ) {
-        if (!config.enabled || glowAlphaMultiplier <= 0.01f) return@Box
+        if (!effectiveConfig.enabled || glowAlphaMultiplier <= 0.01f) return@Box
 
         // Layer 1: Softly Blurred Inverted Poster Reflection bleeding below hero artwork
-        if (config.showsBlurReflection && !imageUrl.isNullOrBlank()) {
+        if (effectiveConfig.showsBlurReflection && !imageUrl.isNullOrBlank()) {
             val reflectionModel = remember(imageUrl, context) {
                 ImageRequest.Builder(context)
                     .data(imageUrl)
@@ -479,7 +482,7 @@ fun AmbientPosterBackdropLayer(
         }
 
         // Layer 2: Adaptive Multi-Tone Radial Accent Glow (follows scroll smoothly & fades out)
-        if (config.showsColorGlow) {
+        if (effectiveConfig.showsColorGlow) {
             Canvas(modifier = Modifier.fillMaxSize()) {
                 val width = size.width
                 val scrollShift = scrollOffsetPx() * 0.55f

@@ -230,9 +230,12 @@ fun VegaProviderBrowseContent(
                                         isLoading = false
                                     }
                                 },
-                                colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFE50914))
+                                colors = ButtonDefaults.buttonColors(
+                                    containerColor = ZenithTheme.colors.accent,
+                                    contentColor = ZenithTheme.colors.onAccent
+                                )
                             ) {
-                                Text("Retry", color = Color.White, fontWeight = FontWeight.SemiBold)
+                                Text("Retry", color = ZenithTheme.colors.onAccent, fontWeight = FontWeight.SemiBold)
                             }
                         }
                     }

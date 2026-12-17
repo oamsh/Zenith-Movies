@@ -38,6 +38,8 @@ import com.oam.zenithmovies.core.network.CookieSyncManager
 import com.oam.zenithmovies.core.network.NetworkClient
 import com.oam.zenithmovies.core.network.RemoteSourceFailures
 import com.oam.zenithmovies.core.network.UserAgent
+import com.oam.zenithmovies.data.repository.AppearancePreferencesManager
+import com.oam.zenithmovies.data.repository.PerformanceModePolicy
 import com.oam.zenithmovies.data.repository.PlaybackServerPreferenceManager
 import com.oam.zenithmovies.data.repository.SubtitleRepository
 import com.oam.zenithmovies.streaming.diagnostics.MediaTelemetryContext
@@ -557,12 +559,16 @@ class NativePlayerEngine(
     private var stagingReadyCheckJob: kotlinx.coroutines.Job? = null
     private var pendingStagingStream: StreamItem? = null
 
+    private fun isPerformanceModeEnabled(): Boolean =
+        AppearancePreferencesManager.getInstance(context).currentConfig.performanceModeEnabled
+
     private fun buildExoPlayerInstance(
         muted: Boolean = false,
         minBufferMs: Int = 20_000,
         maxBufferMs: Int = 60_000,
         bufferForPlaybackMs: Int = 1_500,
-        bufferForPlaybackAfterRebufferMs: Int = 3_000
+        bufferForPlaybackAfterRebufferMs: Int = 3_000,
+        backBufferMs: Int = 15_000
     ): ExoPlayer {
         val renderersFactory = DelayRenderersFactory(context, delays)
             .setExtensionRendererMode(DefaultRenderersFactory.EXTENSION_RENDERER_MODE_PREFER)
@@ -575,7 +581,7 @@ class NativePlayerEngine(
                 bufferForPlaybackMs,
                 bufferForPlaybackAfterRebufferMs
             )
-            .setBackBuffer(15_000, true)
+            .setBackBuffer(backBufferMs, true)
             .setPrioritizeTimeOverSizeThresholds(true)
             .build()
 
@@ -592,10 +598,20 @@ class NativePlayerEngine(
     }
 
     private fun initializePlayer() {
+        val perfMode = isPerformanceModeEnabled()
+        val exoProfile = PerformanceModePolicy.exoPlayerProfile(perfMode)
         ParallelDataSource.setEnabled(
-            PlaybackServerPreferenceManager.getInstance(context).isParallelStreamingEnabled()
+            PlaybackServerPreferenceManager.getInstance(context).isParallelStreamingEnabled() &&
+                exoProfile.allowParallelRangeStreams
         )
-        val created = buildExoPlayerInstance(muted = false).apply {
+        val created = buildExoPlayerInstance(
+            muted = false,
+            minBufferMs = exoProfile.minBufferMs,
+            maxBufferMs = exoProfile.maxBufferMs,
+            bufferForPlaybackMs = exoProfile.bufferForPlaybackMs,
+            bufferForPlaybackAfterRebufferMs = exoProfile.bufferForPlaybackAfterRebufferMs,
+            backBufferMs = exoProfile.backBufferMs
+        ).apply {
             playWhenReady = true
             addListener(playerListener)
             addAnalyticsListener(diagnosticAnalyticsListener)
@@ -725,7 +741,8 @@ class NativePlayerEngine(
         lastBandwidthSampleElapsedMs = 0L
 
         val prefMgr = PlaybackServerPreferenceManager.getInstance(context)
-        val parallelEnabled = prefMgr.isParallelStreamingEnabled()
+        val exoProfile = PerformanceModePolicy.exoPlayerProfile(isPerformanceModeEnabled())
+        val parallelEnabled = prefMgr.isParallelStreamingEnabled() && exoProfile.allowParallelRangeStreams
         ParallelDataSource.setEnabled(parallelEnabled)
 
         activeDiagnosticSessionId = StreamingDiagnostics.startSession(
@@ -1636,12 +1653,15 @@ class NativePlayerEngine(
             return
         }
 
+        val perfMode = isPerformanceModeEnabled()
+        val exoProfile = PerformanceModePolicy.exoPlayerProfile(perfMode)
         val canHotSwap = SeamlessSwitchPolicy.canUseDualPlayerHotSwap(
             isMainPlayerReady = mainPlayer?.playbackState == Player.STATE_READY,
             currentUrl = activeUrl,
             targetUrl = candidates.first().url,
             isBuffering = _uiState.value.isBuffering,
-            isCurrentErrored = currentStreamErrored
+            isCurrentErrored = currentStreamErrored,
+            allowDualPlayerHotSwap = exoProfile.allowDualPlayerHotSwap
         )
 
         val fromQuality = currentStream?.qualityBadge.orEmpty()
@@ -1684,7 +1704,8 @@ class NativePlayerEngine(
         pendingStagingStream = candidate
 
         val prefMgr = PlaybackServerPreferenceManager.getInstance(context)
-        val parallelEnabled = prefMgr.isParallelStreamingEnabled()
+        val exoProfile = PerformanceModePolicy.exoPlayerProfile(isPerformanceModeEnabled())
+        val parallelEnabled = prefMgr.isParallelStreamingEnabled() && exoProfile.allowParallelRangeStreams
         ParallelDataSource.setEnabled(parallelEnabled)
 
         val globalPreferred = prefMgr.getPreferredAudioLanguage()
@@ -1698,10 +1719,11 @@ class NativePlayerEngine(
         val candidatePlayer = try {
             buildExoPlayerInstance(
                 muted = true,
-                minBufferMs = 15_000,
-                maxBufferMs = 60_000,
-                bufferForPlaybackMs = 1_200,
-                bufferForPlaybackAfterRebufferMs = 2_500
+                minBufferMs = 15_000.coerceAtMost(exoProfile.minBufferMs),
+                maxBufferMs = exoProfile.maxBufferMs,
+                bufferForPlaybackMs = exoProfile.bufferForPlaybackMs,
+                bufferForPlaybackAfterRebufferMs = exoProfile.bufferForPlaybackAfterRebufferMs,
+                backBufferMs = exoProfile.backBufferMs
             )
         } catch (e: Exception) {
             Log.w(TAG, "Staging ExoPlayer init failed (${e.message}); falling back to single-player switch")
@@ -2486,9 +2508,11 @@ object SeamlessSwitchPolicy {
         currentUrl: String?,
         targetUrl: String,
         isBuffering: Boolean,
-        isCurrentErrored: Boolean
+        isCurrentErrored: Boolean,
+        allowDualPlayerHotSwap: Boolean = true
     ): Boolean {
-        return isMainPlayerReady &&
+        return allowDualPlayerHotSwap &&
+            isMainPlayerReady &&
             !isBuffering &&
             !isCurrentErrored &&
             !currentUrl.isNullOrBlank() &&

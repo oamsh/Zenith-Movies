@@ -67,7 +67,7 @@ import java.util.Locale
 @Composable
 fun OtaUpdateModalHost(
     backdrop: LayerBackdrop? = null,
-    accentColor: Color = Color(0xFFE50914),
+    accentColor: Color = ZenithTheme.colors.accent,
     showUpToDateModal: Boolean = false,
     onDismissUpToDateModal: () -> Unit = {}
 ) {

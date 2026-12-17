@@ -421,12 +421,12 @@ fun PaginationBar(
                     isPrimaryGlass = isCurrent,
                     shape = CircleShape,
                     surfaceTint = if (isCurrent) {
-                        Color(0xFFE50914).copy(alpha = if (zenithColors.isDark) 0.56f else 0.88f)
+                        zenithColors.accent.copy(alpha = if (zenithColors.isDark) 0.56f else 0.88f)
                     } else {
                         zenithColors.glassSurfaceTint
                     },
                     fallbackTint = if (isCurrent) {
-                        Color(0xFFE50914).copy(alpha = 0.90f)
+                        zenithColors.accent.copy(alpha = 0.90f)
                     } else {
                         zenithColors.glassFallbackTint
                     },
@@ -437,7 +437,7 @@ fun PaginationBar(
                 ) {
                     Text(
                         text = page.toString(),
-                        color = if (isCurrent) Color.White else zenithColors.textSecondary,
+                        color = if (isCurrent) zenithColors.onAccent else zenithColors.textSecondary,
                         fontSize = 13.sp,
                         fontWeight = if (isCurrent) FontWeight.Bold else FontWeight.Medium
                     )

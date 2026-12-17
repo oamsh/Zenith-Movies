@@ -131,9 +131,76 @@ fun Modifier.liquidGlassSurface(
 ): Modifier {
     val isApi33Plus = Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU
     val isApi31Plus = Build.VERSION.SDK_INT >= Build.VERSION_CODES.S
-    val isDark = ZenithTheme.colors.isDark
+    val zenithColors = ZenithTheme.colors
+    val isDark = zenithColors.isDark
+    val useLiquidGlass = zenithColors.liquidGlassEnabled
     val effectiveShadowAlpha = if (isDark) shadowAlpha else (shadowAlpha * 0.36f)
     val effectiveHighlightAlpha = if (isDark) highlightAlpha else (highlightAlpha * 0.75f)
+
+    if (zenithColors.performanceMode) {
+        // Low-end device Performance Mode: flat crisp surface, zero GPU blur or offscreen shader passes
+        return this
+            .clip(shape)
+            .background(fallbackTint, shape)
+            .then(
+                if (borderWidth > 0.dp) {
+                    Modifier.border(
+                        width = borderWidth,
+                        color = if (isDark) Color.White.copy(alpha = 0.14f) else Color.Black.copy(alpha = 0.08f),
+                        shape = shape
+                    )
+                } else {
+                    Modifier
+                }
+            )
+    }
+
+    if (!useLiquidGlass) {
+        // Battery & performance matte blur mode: lightweight frosted blur (no vibrancy/lens/refraction shaders)
+        val matteBlurRadius = (blurRadius * 0.7f).coerceIn(6.dp, 18.dp)
+        val matteSurfaceTint = androidx.compose.ui.graphics.lerp(
+            surfaceTint,
+            fallbackTint,
+            0.55f
+        )
+        return this
+            .drawBackdrop(
+                backdrop = backdrop,
+                shape = { shape },
+                effects = {
+                    if (isApi31Plus && matteBlurRadius > 0.dp) {
+                        blur(matteBlurRadius.toPx())
+                    }
+                },
+                highlight = { null },
+                shadow = {
+                    if (shadowRadius > 0.dp && effectiveShadowAlpha > 0f) {
+                        Shadow(
+                            radius = (shadowRadius * 0.65f),
+                            offset = DpOffset(0.dp, 3.dp),
+                            color = Color.Black.copy(alpha = effectiveShadowAlpha * 0.7f)
+                        )
+                    } else {
+                        null
+                    }
+                },
+                innerShadow = { null },
+                onDrawSurface = {
+                    drawRect(if (isApi31Plus) matteSurfaceTint else fallbackTint)
+                }
+            )
+            .then(
+                if (borderWidth > 0.dp) {
+                    Modifier.border(
+                        width = borderWidth,
+                        color = if (isDark) Color.White.copy(alpha = 0.14f) else Color.Black.copy(alpha = 0.08f),
+                        shape = shape
+                    )
+                } else {
+                    Modifier
+                }
+            )
+    }
 
     return this
         .drawBackdrop(
@@ -435,7 +502,7 @@ fun LiquidGlassSearchField(
                     fontSize = 14.sp,
                     fontWeight = FontWeight.Medium
                 ),
-                cursorBrush = SolidColor(Color(0xFFE50914)),
+                cursorBrush = SolidColor(zenithColors.accent),
                 modifier = Modifier.fillMaxWidth()
             )
         }
@@ -526,18 +593,18 @@ fun LiquidGlassFilterChipBar(
         }
     }
 
+    val zenithColors = ZenithTheme.colors
     val isApi33Plus = Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU
     val isApi31Plus = Build.VERSION.SDK_INT >= Build.VERSION_CODES.S
-    val fallbackRedBorder = remember {
+    val activeChipAccent = zenithColors.accent
+    val fallbackRedBorder = remember(activeChipAccent) {
         Brush.verticalGradient(
             colors = listOf(
                 Color.White.copy(alpha = 0.45f),
-                Color(0xFFE50914).copy(alpha = 0.35f)
+                activeChipAccent.copy(alpha = 0.35f)
             )
         )
     }
-
-    val zenithColors = ZenithTheme.colors
     Box(
         modifier = modifier
             .fillMaxWidth()
@@ -585,7 +652,7 @@ fun LiquidGlassFilterChipBar(
                 labels.forEachIndexed { index, label ->
                     val isSelected = index == safeSelected
                     val textColor by animateColorAsState(
-                        targetValue = if (isSelected) Color.White else zenithColors.textSecondary,
+                        targetValue = if (isSelected) zenithColors.onAccent else zenithColors.textSecondary,
                         animationSpec = tween(durationMillis = 180),
                         label = "FilterChipTextColor"
                     )
@@ -616,8 +683,19 @@ fun LiquidGlassFilterChipBar(
                 }
             }
 
-            // Sliding Liquid Glass Droplet Pill refracting both dock background and chip text
+            // Sliding Liquid Glass / Matte Pill indicator over dock background and chip text
             if (animatedWidthPx.value > 0f) {
+                if (!zenithColors.liquidGlassEnabled) {
+                    Box(
+                        modifier = Modifier
+                            .offset { IntOffset(animatedLeftPx.value.roundToInt(), 0) }
+                            .width(with(density) { animatedWidthPx.value.toDp() })
+                            .height(34.dp)
+                            .clip(pillShape)
+                            .background(activeChipAccent.copy(alpha = 0.85f))
+                            .border(0.85.dp, Color.White.copy(alpha = 0.22f), pillShape)
+                    )
+                } else {
                 Box(
                     modifier = Modifier
                         .offset { IntOffset(animatedLeftPx.value.roundToInt(), 0) }
@@ -667,7 +745,7 @@ fun LiquidGlassFilterChipBar(
                                 } else {
                                     lerp(0.68f, 0.45f, motionStrength)
                                 }
-                                drawRect(Color(0xFFE50914).copy(alpha = alpha))
+                                drawRect(activeChipAccent.copy(alpha = alpha))
                             }
                         )
                         .then(
@@ -678,6 +756,7 @@ fun LiquidGlassFilterChipBar(
                             }
                         )
                 )
+                }
             }
         }
     }
@@ -874,8 +953,8 @@ fun LiquidGlassCardItem(
     modifier: Modifier = Modifier,
     shape: Shape = RoundedCornerShape(14.dp),
     isSelected: Boolean = false,
-    accentColor: Color = Color(0xFF9D7BFF),
-    selectedTint: Color = Color(0xFF281F4D).copy(alpha = 0.54f),
+    accentColor: Color = ZenithTheme.colors.accent,
+    selectedTint: Color = androidx.compose.ui.graphics.lerp(accentColor, Color(0xFF14151E), 0.72f).copy(alpha = 0.56f),
     defaultTint: Color = Color(0xFF1A1C28).copy(alpha = 0.44f),
     selectedBorderColor: Color = accentColor.copy(alpha = 0.85f),
     defaultBorderColor: Color = Color.White.copy(alpha = 0.14f),

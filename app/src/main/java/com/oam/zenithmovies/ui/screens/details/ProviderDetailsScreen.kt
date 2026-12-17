@@ -206,7 +206,7 @@ fun ProviderDetailsScreen(
                 Spacer(modifier = Modifier.height(14.dp))
                 Button(
                     onClick = { loadMeta() },
-                    colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFE50914))
+                    colors = ButtonDefaults.buttonColors(containerColor = zenithColors.accent)
                 ) {
                     Icon(imageVector = Icons.Default.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
                     Spacer(modifier = Modifier.width(6.dp))
@@ -256,8 +256,8 @@ fun ProviderDetailsScreen(
                     ) {
                         Surface(
                             shape = RoundedCornerShape(999.dp),
-                            color = Color(0xFFE50914).copy(alpha = 0.22f),
-                            border = BorderStroke(1.dp, Color(0xFFE50914).copy(alpha = 0.55f))
+                            color = zenithColors.accent.copy(alpha = 0.22f),
+                            border = BorderStroke(1.dp, zenithColors.accent.copy(alpha = 0.55f))
                         ) {
                             Text(
                                 text = providerDisplayName,
@@ -421,10 +421,10 @@ fun ProviderDetailsScreen(
                                 val selected = idx == selectedGroupIndex
                                 Surface(
                                     shape = RoundedCornerShape(999.dp),
-                                    color = if (selected) Color(0xFFE50914) else zenithColors.chipUnselected,
+                                    color = if (selected) zenithColors.accent else zenithColors.chipUnselected,
                                     border = BorderStroke(
                                         1.dp,
-                                        if (selected) Color(0xFFE50914) else zenithColors.chipBorder
+                                        if (selected) zenithColors.accent else zenithColors.chipBorder
                                     ),
                                     modifier = Modifier.clickable {
                                         ZenithHaptics.tick(context)
@@ -433,7 +433,7 @@ fun ProviderDetailsScreen(
                                 ) {
                                     Text(
                                         text = group.title,
-                                        color = if (selected) Color.White else zenithColors.textPrimary,
+                                        color = if (selected) zenithColors.onAccent else zenithColors.textPrimary,
                                         fontSize = 12.5.sp,
                                         fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
                                         modifier = Modifier.padding(horizontal = 14.dp, vertical = 7.dp)
@@ -451,7 +451,7 @@ fun ProviderDetailsScreen(
                             modifier = Modifier.padding(vertical = 14.dp)
                         ) {
                             CircularProgressIndicator(
-                                color = Color(0xFFE50914),
+                                color = zenithColors.accent,
                                 modifier = Modifier.size(18.dp),
                                 strokeWidth = 2.dp
                             )
@@ -531,13 +531,13 @@ fun ProviderDetailsScreen(
                                             modifier = Modifier
                                                 .size(34.dp)
                                                 .clip(CircleShape)
-                                                .background(Color(0xFFE50914).copy(alpha = 0.2f)),
+                                                .background(zenithColors.accent.copy(alpha = 0.2f)),
                                             contentAlignment = Alignment.Center
                                         ) {
                                             Icon(
                                                 imageVector = TablerIcons.PlayerPlay,
                                                 contentDescription = "Play",
-                                                tint = Color(0xFFE50914),
+                                                tint = zenithColors.accent,
                                                 modifier = Modifier.size(17.dp)
                                             )
                                         }
@@ -594,7 +594,7 @@ fun ProviderDetailsScreen(
                                         Icon(
                                             imageVector = TablerIcons.PlayerPlay,
                                             contentDescription = "Play",
-                                            tint = Color(0xFFE50914),
+                                            tint = zenithColors.accent,
                                             modifier = Modifier.size(18.dp)
                                         )
                                     }

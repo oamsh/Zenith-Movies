@@ -221,7 +221,7 @@ fun VegaCategoryDetailScreen(
     ) {
         if (isLoading && posts.isEmpty()) {
             Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                CircularProgressIndicator(color = Color(0xFFE50914))
+                CircularProgressIndicator(color = zenithColors.accent)
             }
         } else {
             LazyVerticalGrid(

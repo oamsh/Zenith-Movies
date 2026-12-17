@@ -4,6 +4,7 @@ import android.app.Application
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.os.Build
+import coil.Coil
 import coil.ImageLoader
 import coil.ImageLoaderFactory
 import coil.disk.DiskCache
@@ -11,11 +12,16 @@ import coil.memory.MemoryCache
 import coil.request.CachePolicy
 import com.oam.zenithmovies.core.network.NetworkClient
 import com.oam.zenithmovies.data.remoteconfig.RemoteConfigManager
+import com.oam.zenithmovies.data.repository.AppearancePreferencesManager
+import com.oam.zenithmovies.data.repository.PerformanceModePolicy
 import com.oam.zenithmovies.data.update.OtaAndConfigSyncWorker
 import com.oam.zenithmovies.streaming.download.HlsDownloadService
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.drop
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 
 class ZenithApp : Application(), ImageLoaderFactory {
@@ -41,31 +47,53 @@ class ZenithApp : Application(), ImageLoaderFactory {
         com.oam.zenithmovies.ui.common.ZenithToastManager.init(this)
         val remoteConfigMgr = RemoteConfigManager.getInstance(this)
         OtaAndConfigSyncWorker.schedule(this)
+        val appearanceMgr = AppearancePreferencesManager.getInstance(this)
         CoroutineScope(SupervisorJob() + Dispatchers.IO).launch {
             launch { runCatching { com.oam.zenithmovies.data.provider.ProviderCloudSupport.prefetchDynamicUrls() } }
+            launch {
+                appearanceMgr.configFlow
+                    .map { it.performanceModeEnabled }
+                    .distinctUntilChanged()
+                    .drop(1)
+                    .collect { perfEnabled ->
+                        runCatching {
+                            Coil.imageLoader(this@ZenithApp).memoryCache?.clear()
+                            Coil.setImageLoader(buildImageLoader(perfEnabled))
+                        }
+                    }
+            }
             runCatching { remoteConfigMgr.fetchAndApply(force = false) }
         }
     }
 
     override fun newImageLoader(): ImageLoader {
+        val perfMode = runCatching {
+            AppearancePreferencesManager.getInstance(this).currentConfig.performanceModeEnabled
+        }.getOrDefault(false)
+        return buildImageLoader(perfMode)
+    }
+
+    private fun buildImageLoader(performanceMode: Boolean): ImageLoader {
+        val profile = PerformanceModePolicy.imageLoaderProfile(performanceMode)
         return ImageLoader.Builder(this)
             .okHttpClient { NetworkClient.defaultOkHttpClient }
             .memoryCache {
                 MemoryCache.Builder(this)
-                    .maxSizePercent(0.25)
+                    .maxSizePercent(profile.memoryCachePercent)
                     .build()
             }
             .diskCache {
                 DiskCache.Builder()
                     .directory(cacheDir.resolve("image_cache"))
-                    .maxSizeBytes(250L * 1024 * 1024) // 250 MB generous disk cache for offline posters
+                    .maxSizeBytes(profile.diskCacheMaxBytes)
                     .build()
             }
+            .allowRgb565(profile.allowRgb565)
             .respectCacheHeaders(false) // Ensures posters remain cached on disk for true offline display regardless of CDN headers
             .diskCachePolicy(CachePolicy.ENABLED)
             .memoryCachePolicy(CachePolicy.ENABLED)
             .networkCachePolicy(CachePolicy.ENABLED)
-            .crossfade(true)
+            .crossfade(profile.crossfadeEnabled)
             .build()
     }
 

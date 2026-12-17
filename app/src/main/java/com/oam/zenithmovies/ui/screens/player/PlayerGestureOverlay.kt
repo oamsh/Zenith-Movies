@@ -57,6 +57,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
@@ -66,6 +67,7 @@ import androidx.compose.ui.unit.sp
 import com.kyant.backdrop.Backdrop
 import com.oam.zenithmovies.core.haptics.ZenithHaptics
 import com.oam.zenithmovies.ui.common.liquidGlassSurface
+import com.oam.zenithmovies.ui.theme.ZenithTheme
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
@@ -379,9 +381,10 @@ private fun GestureIndicatorPill(
     modifier: Modifier = Modifier
 ) {
     val pillShape = RoundedCornerShape(24.dp)
+    val activeAccent = ZenithTheme.colors.accent
     val trackFillBrush = if (isVolume) {
         Brush.verticalGradient(
-            colors = listOf(Color(0xFFDA70FF), Color(0xFF7B4DFF))
+            colors = listOf(lerp(activeAccent, Color.White, 0.32f), activeAccent)
         )
     } else {
         Brush.verticalGradient(

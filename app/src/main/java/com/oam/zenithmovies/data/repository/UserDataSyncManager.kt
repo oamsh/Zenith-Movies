@@ -50,7 +50,12 @@ data class BackupAmbientSettings(
 )
 
 data class BackupAppearanceSettings(
-    val immersiveStickyScroll: Boolean = false
+    val immersiveStickyScroll: Boolean = false,
+    val seekbarStyleId: String? = null,
+    val accentModeId: String? = null,
+    val customAccentArgb: Int? = null,
+    val liquidGlassEnabled: Boolean? = null,
+    val performanceModeEnabled: Boolean? = null
 )
 
 data class BackupAppSettings(
@@ -245,7 +250,12 @@ class UserDataSyncManager private constructor(context: Context) {
                 intensityId = ambientConfig.intensity.id
             ),
             appearance = BackupAppearanceSettings(
-                immersiveStickyScroll = appearanceConfig.immersiveStickyScroll
+                immersiveStickyScroll = appearanceConfig.immersiveStickyScroll,
+                seekbarStyleId = appearanceConfig.seekbarStyle.id,
+                accentModeId = appearanceConfig.accentMode.id,
+                customAccentArgb = appearanceConfig.customAccentArgb,
+                liquidGlassEnabled = appearanceConfig.liquidGlassEnabled,
+                performanceModeEnabled = appearanceConfig.performanceModeEnabled
             ),
             downloadMetadata = downloadMetaMap
         )
@@ -337,6 +347,21 @@ class UserDataSyncManager private constructor(context: Context) {
                 settings.appearance?.let { ap ->
                     val appearanceMgr = AppearancePreferencesManager.getInstance(appContext)
                     appearanceMgr.setImmersiveStickyScroll(ap.immersiveStickyScroll)
+                    ap.seekbarStyleId?.let { styleId ->
+                        appearanceMgr.setSeekbarStyle(PlayerSeekbarStyle.fromId(styleId))
+                    }
+                    ap.customAccentArgb?.let { argb ->
+                        appearanceMgr.setCustomAccentArgb(argb)
+                    }
+                    ap.accentModeId?.let { modeId ->
+                        appearanceMgr.setAccentMode(AppAccentMode.fromId(modeId))
+                    }
+                    ap.liquidGlassEnabled?.let { enabled ->
+                        appearanceMgr.setLiquidGlassEnabled(enabled)
+                    }
+                    ap.performanceModeEnabled?.let { enabled ->
+                        appearanceMgr.setPerformanceModeEnabled(enabled)
+                    }
                 }
 
                 settings.downloadMetadata?.let { metaMap ->

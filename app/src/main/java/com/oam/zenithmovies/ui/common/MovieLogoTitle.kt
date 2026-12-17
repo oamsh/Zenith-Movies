@@ -187,12 +187,13 @@ private fun TheatricalEmblemTitleFallback(
             )
         )
     }
-    val crimsonBrush = remember {
+    val activeAccent = com.oam.zenithmovies.ui.theme.ZenithTheme.colors.accent
+    val crimsonBrush = remember(activeAccent) {
         Brush.verticalGradient(
             colors = listOf(
-                Color(0xFFFF2A36),
-                Color(0xFFE50914),
-                Color(0xFF99050D)
+                androidx.compose.ui.graphics.lerp(activeAccent, Color.White, 0.25f),
+                activeAccent,
+                androidx.compose.ui.graphics.lerp(activeAccent, Color.Black, 0.35f)
             )
         )
     }
@@ -235,7 +236,7 @@ private fun TheatricalEmblemTitleFallback(
                         modifier = Modifier
                             .width(18.dp)
                             .height(2.dp)
-                            .background(Color(0xFFE50914))
+                            .background(activeAccent)
                     )
                     Spacer(modifier = Modifier.width(8.dp))
                     Text(

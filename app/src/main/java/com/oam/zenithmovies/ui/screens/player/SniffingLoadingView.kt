@@ -88,44 +88,60 @@ fun SniffingLoadingView(
         posterUrl?.takeIf { it.isNotBlank() } ?: backdropUrl?.takeIf { it.isNotBlank() }
     }
     val artBackdrop = rememberLayerBackdrop()
+    val performanceMode = com.oam.zenithmovies.ui.theme.ZenithTheme.colors.performanceMode
 
-    val infiniteTransition = rememberInfiniteTransition(label = "liveSearch")
-    val radarRotation by infiniteTransition.animateFloat(
-        initialValue = 0f,
-        targetValue = 360f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = 1900, easing = LinearEasing),
-            repeatMode = RepeatMode.Restart
-        ),
-        label = "radarRotation"
-    )
-    val rippleOne by infiniteTransition.animateFloat(
-        initialValue = 0f,
-        targetValue = 1f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = 2000, easing = FastOutSlowInEasing),
-            repeatMode = RepeatMode.Restart
-        ),
-        label = "rippleOne"
-    )
-    val rippleTwo by infiniteTransition.animateFloat(
-        initialValue = 0f,
-        targetValue = 1f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = 2000, delayMillis = 1000, easing = FastOutSlowInEasing),
-            repeatMode = RepeatMode.Restart
-        ),
-        label = "rippleTwo"
-    )
-    val liveDotAlpha by infiniteTransition.animateFloat(
-        initialValue = 0.35f,
-        targetValue = 1f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = 700, easing = FastOutSlowInEasing),
-            repeatMode = RepeatMode.Reverse
-        ),
-        label = "liveDotAlpha"
-    )
+    val radarRotation: Float
+    val rippleOne: Float
+    val rippleTwo: Float
+    val liveDotAlpha: Float
+    if (performanceMode) {
+        radarRotation = 45f
+        rippleOne = 0f
+        rippleTwo = 0f
+        liveDotAlpha = 1f
+    } else {
+        val infiniteTransition = rememberInfiniteTransition(label = "liveSearch")
+        val animRotation by infiniteTransition.animateFloat(
+            initialValue = 0f,
+            targetValue = 360f,
+            animationSpec = infiniteRepeatable(
+                animation = tween(durationMillis = 1900, easing = LinearEasing),
+                repeatMode = RepeatMode.Restart
+            ),
+            label = "radarRotation"
+        )
+        val animRippleOne by infiniteTransition.animateFloat(
+            initialValue = 0f,
+            targetValue = 1f,
+            animationSpec = infiniteRepeatable(
+                animation = tween(durationMillis = 2000, easing = FastOutSlowInEasing),
+                repeatMode = RepeatMode.Restart
+            ),
+            label = "rippleOne"
+        )
+        val animRippleTwo by infiniteTransition.animateFloat(
+            initialValue = 0f,
+            targetValue = 1f,
+            animationSpec = infiniteRepeatable(
+                animation = tween(durationMillis = 2000, delayMillis = 1000, easing = FastOutSlowInEasing),
+                repeatMode = RepeatMode.Restart
+            ),
+            label = "rippleTwo"
+        )
+        val animDotAlpha by infiniteTransition.animateFloat(
+            initialValue = 0.35f,
+            targetValue = 1f,
+            animationSpec = infiniteRepeatable(
+                animation = tween(durationMillis = 700, easing = FastOutSlowInEasing),
+                repeatMode = RepeatMode.Reverse
+            ),
+            label = "liveDotAlpha"
+        )
+        radarRotation = animRotation
+        rippleOne = animRippleOne
+        rippleTwo = animRippleTwo
+        liveDotAlpha = animDotAlpha
+    }
 
     var elapsedSeconds by remember { mutableIntStateOf(0) }
     LaunchedEffect(Unit) {
@@ -157,7 +173,7 @@ fun SniffingLoadingView(
                     modifier = Modifier
                         .fillMaxSize()
                         .scale(1.16f)
-                        .blur(30.dp)
+                        .then(if (!performanceMode) Modifier.blur(30.dp) else Modifier)
                 )
             } else {
                 Box(

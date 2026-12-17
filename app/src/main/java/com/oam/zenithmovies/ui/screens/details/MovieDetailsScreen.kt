@@ -543,7 +543,7 @@ fun MovieDetailsScreen(
                     )
                     Text(
                         text = progress.formattedRemainingTime,
-                        color = Color(0xFFE50914),
+                        color = ZenithTheme.colors.accent,
                         fontSize = 12.sp,
                         fontWeight = FontWeight.Bold
                     )
@@ -562,7 +562,7 @@ fun MovieDetailsScreen(
                         modifier = Modifier
                             .fillMaxWidth(progress.progressFraction)
                             .fillMaxHeight()
-                            .background(Color(0xFFE50914))
+                            .background(ZenithTheme.colors.accent)
                     )
                 }
             }
@@ -713,7 +713,7 @@ fun MovieDetailsScreen(
                 ) {
                     if (isCheckingEarly) {
                         CircularProgressIndicator(
-                            color = Color(0xFFE50914),
+                            color = ZenithTheme.colors.accent,
                             strokeWidth = 2.dp,
                             modifier = Modifier.size(18.dp)
                         )
@@ -721,7 +721,7 @@ fun MovieDetailsScreen(
                         Icon(
                             imageVector = Icons.Default.Schedule,
                             contentDescription = "Coming Soon",
-                            tint = Color(0xFFE50914),
+                            tint = ZenithTheme.colors.accent,
                             modifier = Modifier.size(20.dp)
                         )
                     }
@@ -965,7 +965,7 @@ internal fun StylishHeroTitle(title: String) {
             withStyle(SpanStyle(color = Color.White)) {
                 append(prefix)
             }
-            withStyle(SpanStyle(color = Color(0xFFE50914))) {
+            withStyle(SpanStyle(color = ZenithTheme.colors.accent)) {
                 append(lastWord)
             }
         } else {

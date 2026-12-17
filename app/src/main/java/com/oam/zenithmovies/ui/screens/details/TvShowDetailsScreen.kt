@@ -593,7 +593,7 @@ fun TvShowDetailsScreen(
                     Spacer(modifier = Modifier.width(6.dp))
                     Text(
                         text = progress.formattedRemainingTime,
-                        color = Color(0xFFE50914),
+                        color = ZenithTheme.colors.accent,
                         fontSize = 12.sp,
                         fontWeight = FontWeight.Bold
                     )
@@ -612,7 +612,7 @@ fun TvShowDetailsScreen(
                         modifier = Modifier
                             .fillMaxWidth(progress.progressFraction)
                             .fillMaxHeight()
-                            .background(Color(0xFFE50914))
+                            .background(ZenithTheme.colors.accent)
                     )
                 }
             }
@@ -769,7 +769,7 @@ fun TvShowDetailsScreen(
             ) {
                 if (isCheckingEarly) {
                     CircularProgressIndicator(
-                        color = Color(0xFFE50914),
+                        color = ZenithTheme.colors.accent,
                         strokeWidth = 2.dp,
                         modifier = Modifier.size(18.dp)
                     )
@@ -777,7 +777,7 @@ fun TvShowDetailsScreen(
                     Icon(
                         imageVector = Icons.Default.Schedule,
                         contentDescription = "Coming Soon",
-                        tint = Color(0xFFE50914),
+                        tint = ZenithTheme.colors.accent,
                         modifier = Modifier.size(20.dp)
                     )
                 }
@@ -960,11 +960,11 @@ fun TvShowDetailsScreen(
                 items(availableSeasons, key = { it.seasonNumber }) { season ->
                     val isSelected = season.seasonNumber == selectedSeasonNumber
                     Surface(
-                        color = if (isSelected) Color(0xFFE50914) else ZenithTheme.colors.chipUnselected,
+                        color = if (isSelected) ZenithTheme.colors.accent else ZenithTheme.colors.chipUnselected,
                         shape = RoundedCornerShape(10.dp),
                         border = androidx.compose.foundation.BorderStroke(
                             width = 1.dp,
-                            color = if (isSelected) Color(0xFFE50914) else ZenithTheme.colors.chipBorder
+                            color = if (isSelected) ZenithTheme.colors.accent else ZenithTheme.colors.chipBorder
                         ),
                         modifier = Modifier.clickable {
                             if (selectedSeasonNumber != season.seasonNumber) {
@@ -979,7 +979,7 @@ fun TvShowDetailsScreen(
                         ) {
                             Text(
                                 text = "Season ${season.seasonNumber}",
-                                color = if (isSelected) Color.White else ZenithTheme.colors.textPrimary,
+                                color = if (isSelected) ZenithTheme.colors.onAccent else ZenithTheme.colors.textPrimary,
                                 fontSize = 13.sp,
                                 fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium
                             )
@@ -987,7 +987,7 @@ fun TvShowDetailsScreen(
                                 Spacer(modifier = Modifier.width(6.dp))
                                 Text(
                                     text = "(${season.episodeCount})",
-                                    color = if (isSelected) Color.White.copy(alpha = 0.85f) else ZenithTheme.colors.textSecondary,
+                                    color = if (isSelected) ZenithTheme.colors.onAccent.copy(alpha = 0.85f) else ZenithTheme.colors.textSecondary,
                                     fontSize = 11.5.sp
                                 )
                             }
@@ -1016,7 +1016,7 @@ fun TvShowDetailsScreen(
                 )
                 Text(
                     text = "Selected: E$selectedEpisodeNumber",
-                    color = Color(0xFFE50914),
+                    color = ZenithTheme.colors.accent,
                     fontSize = 12.5.sp,
                     fontWeight = FontWeight.Bold
                 )
@@ -1032,7 +1032,7 @@ fun TvShowDetailsScreen(
                     contentAlignment = Alignment.Center
                 ) {
                     CircularProgressIndicator(
-                        color = Color(0xFFE50914),
+                        color = ZenithTheme.colors.accent,
                         modifier = Modifier.size(28.dp),
                         strokeWidth = 2.5.dp
                     )
@@ -1052,11 +1052,11 @@ fun TvShowDetailsScreen(
                     items((1..fallbackCount).toList()) { epNum ->
                         val isSelected = epNum == selectedEpisodeNumber
                         Surface(
-                            color = if (isSelected) Color(0xFFE50914) else ZenithTheme.colors.chipUnselected,
+                            color = if (isSelected) ZenithTheme.colors.accent else ZenithTheme.colors.chipUnselected,
                             shape = RoundedCornerShape(10.dp),
                             border = androidx.compose.foundation.BorderStroke(
                                 1.dp,
-                                if (isSelected) Color(0xFFE50914) else ZenithTheme.colors.chipBorder
+                                if (isSelected) ZenithTheme.colors.accent else ZenithTheme.colors.chipBorder
                             ),
                             modifier = Modifier.clickable {
                                 ZenithHaptics.click(context)
@@ -1297,14 +1297,14 @@ private fun EpisodeSelectorCard(
     val zenithColors = ZenithTheme.colors
     Surface(
         color = if (isSelected) {
-            Color(0xFFE50914).copy(alpha = if (zenithColors.isDark) 0.14f else 0.08f)
+            ZenithTheme.colors.accent.copy(alpha = if (zenithColors.isDark) 0.14f else 0.08f)
         } else {
             zenithColors.surface
         },
         shape = RoundedCornerShape(12.dp),
         border = androidx.compose.foundation.BorderStroke(
             width = if (isSelected) 1.5.dp else 1.dp,
-            color = if (isSelected) Color(0xFFE50914) else zenithColors.cardBorder
+            color = if (isSelected) ZenithTheme.colors.accent else zenithColors.cardBorder
         ),
         modifier = Modifier
             .width(230.dp)
@@ -1339,7 +1339,7 @@ private fun EpisodeSelectorCard(
 
                 // Episode Number Badge
                 Surface(
-                    color = if (isSelected) Color(0xFFE50914) else Color.Black.copy(alpha = 0.75f),
+                    color = if (isSelected) ZenithTheme.colors.accent else Color.Black.copy(alpha = 0.75f),
                     shape = RoundedCornerShape(6.dp),
                     modifier = Modifier
                         .align(Alignment.TopStart)
@@ -1358,7 +1358,7 @@ private fun EpisodeSelectorCard(
                     Icon(
                         imageVector = Icons.Default.CheckCircle,
                         contentDescription = "Selected Episode",
-                        tint = Color(0xFFE50914),
+                        tint = ZenithTheme.colors.accent,
                         modifier = Modifier
                             .align(Alignment.TopEnd)
                             .padding(8.dp)
@@ -1381,7 +1381,7 @@ private fun EpisodeSelectorCard(
                     val upcomingText = episode.formattedAirDate?.let { "Airs $it" } ?: "Upcoming"
                     Text(
                         text = upcomingText,
-                        color = Color(0xFFE50914),
+                        color = ZenithTheme.colors.accent,
                         fontSize = 10.5.sp,
                         fontWeight = FontWeight.Bold,
                         modifier = Modifier

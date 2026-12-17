@@ -58,6 +58,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalConfiguration
@@ -81,9 +82,12 @@ import com.oam.zenithmovies.ui.common.LiquidGlassCardItem
 import com.oam.zenithmovies.ui.common.LiquidGlassIconButton
 import com.oam.zenithmovies.ui.common.LiquidGlassModalOverlay
 import com.oam.zenithmovies.ui.common.LiquidGlassPillButton
+import com.oam.zenithmovies.ui.theme.ZenithTheme
 import java.util.Locale
 
-private val AccentPurple = Color(0xFF9D7BFF)
+private val AccentPurple: Color
+    @Composable
+    get() = ZenithTheme.colors.accent
 
 /**
  * Shared responsive card bounds for all player modal option cards (`Server`, `Quality`,
@@ -238,7 +242,7 @@ fun PlaybackSpeedDialog(
                             ) {
                                 Text(
                                     text = "Reset",
-                                    color = Color(0xFFE0D5FF),
+                                    color = lerp(ZenithTheme.colors.accent, Color.White, 0.72f),
                                     fontSize = 12.sp,
                                     fontWeight = FontWeight.SemiBold
                                 )
@@ -601,7 +605,7 @@ private fun EpisodeRowCard(
                         ) {
                             Text(
                                 text = "Playing",
-                                color = Color(0xFFE0D6FF),
+                                color = lerp(ZenithTheme.colors.accent, Color.White, 0.72f),
                                 fontSize = 10.sp,
                                 fontWeight = FontWeight.Bold,
                                 modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp)
@@ -1112,7 +1116,7 @@ private fun CastDeviceRow(
             ) {
                 Text(
                     text = if (device.type == CastDeviceType.DLNA_TV) "DLNA" else "Cast",
-                    color = Color(0xFFE0D6FF),
+                    color = lerp(ZenithTheme.colors.accent, Color.White, 0.72f),
                     fontSize = 10.sp,
                     fontWeight = FontWeight.Bold,
                     modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)

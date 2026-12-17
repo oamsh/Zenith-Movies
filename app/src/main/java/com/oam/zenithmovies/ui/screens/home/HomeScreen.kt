@@ -111,6 +111,7 @@ import com.oam.zenithmovies.data.remoteconfig.RemoteUiConfig
 import com.oam.zenithmovies.data.repository.AmbientBackdropPreferenceManager
 import com.oam.zenithmovies.data.repository.AppearancePreferencesManager
 import com.oam.zenithmovies.data.repository.CatalogProviderManager
+import com.oam.zenithmovies.data.repository.PerformanceModePolicy
 import com.oam.zenithmovies.data.repository.WatchProgressItem
 import com.oam.zenithmovies.data.repository.WatchProgressRepository
 import com.oam.zenithmovies.ui.common.AmbientPosterBackdropLayer
@@ -173,7 +174,10 @@ fun HomeScreen(
     val ambientConfig by ambientPrefManager.configFlow.collectAsState()
     val appearanceManager = remember(context) { AppearancePreferencesManager.getInstance(context) }
     val appearanceConfig by appearanceManager.configFlow.collectAsState()
-    val immersiveStickyScroll = appearanceConfig.immersiveStickyScroll
+    val immersiveStickyScroll = PerformanceModePolicy.effectiveStickyScrollEnabled(
+        userStickyScrollEnabled = appearanceConfig.immersiveStickyScroll,
+        performanceMode = zenithColors.performanceMode
+    )
 
     var activeHeroImageUrl by remember { mutableStateOf<String?>(null) }
     val homeHeroHeight = if (isSingleProviderMode) 500.dp else 510.dp
@@ -199,7 +203,7 @@ fun HomeScreen(
     }
     val remoteConfigManager = remember(context) { RemoteConfigManager.getInstance(context) }
     val remoteConfig by remoteConfigManager.config.collectAsState()
-    val accentColor = remember(remoteConfig.accentColorHex) { remoteConfig.resolvedAccentColor() }
+    val accentColor = ZenithTheme.colors.accent
     val heroPlayLabel = remember(remoteConfig.uiLabels) {
         remoteConfig.uiLabels["hero_play"]?.takeIf { it.isNotBlank() }
             ?: remoteConfig.uiLabels["hero_watch_now"]?.takeIf { it.isNotBlank() && it != "Watch Now" }
@@ -1014,11 +1018,11 @@ private fun SearchResultRow(
 
         Surface(
             shape = RoundedCornerShape(4.dp),
-            color = if (badgeText == "MOVIE") Color(0xFFE50914).copy(alpha = 0.2f) else Color(0xFF2196F3).copy(alpha = 0.2f)
+            color = if (badgeText == "MOVIE") ZenithTheme.colors.accentSoft else Color(0xFF2196F3).copy(alpha = 0.2f)
         ) {
             Text(
                 text = badgeText,
-                color = if (badgeText == "MOVIE") Color(0xFFE50914) else Color(0xFF64B5F6),
+                color = if (badgeText == "MOVIE") ZenithTheme.colors.accent else Color(0xFF64B5F6),
                 fontSize = 10.sp,
                 fontWeight = FontWeight.ExtraBold,
                 modifier = Modifier.padding(horizontal = 6.dp, vertical = 3.dp)
@@ -1082,7 +1086,7 @@ private fun StickySheetRowContainer(
 @Composable
 private fun HeroBannerSection(
     items: List<HeroBannerItem>,
-    accentColor: Color = Color(0xFFE50914),
+    accentColor: Color = ZenithTheme.colors.accent,
     showPlayButton: Boolean = true,
     playLabel: String = "Play",
     ambientEnabled: Boolean = false,
@@ -1099,9 +1103,10 @@ private fun HeroBannerSection(
         onActiveImageChanged(current?.fullBackdropUrl ?: current?.fullPosterUrl)
     }
 
-    // Auto-advance every 5 seconds
-    LaunchedEffect(pagerState.pageCount) {
-        if (pagerState.pageCount > 1) {
+    // Auto-advance every 5 seconds (disabled in Performance Mode to save CPU/GPU)
+    val performanceMode = ZenithTheme.colors.performanceMode
+    LaunchedEffect(pagerState.pageCount, performanceMode) {
+        if (pagerState.pageCount > 1 && !performanceMode) {
             while (true) {
                 delay(5000)
                 val nextPage = (pagerState.currentPage + 1) % pagerState.pageCount
@@ -1398,7 +1403,7 @@ private fun MediaCategoryRow(
     title: String,
     items: List<HomeMediaItem>,
     showTop10Badges: Boolean = false,
-    accentColor: Color = Color(0xFFE50914),
+    accentColor: Color = ZenithTheme.colors.accent,
     onSeeAllClick: () -> Unit,
     onItemClick: (HomeMediaItem) -> Unit
 ) {
@@ -1601,7 +1606,7 @@ private fun ContinueWatchingCard(
                     modifier = Modifier
                         .fillMaxWidth(item.progressFraction)
                         .fillMaxHeight()
-                        .background(Color(0xFFE50914))
+                        .background(ZenithTheme.colors.accent)
                 )
             }
         }
@@ -1700,7 +1705,7 @@ private fun ResumeOrStartOverDialog(
                     Spacer(modifier = Modifier.height(4.dp))
                     Text(
                         text = "Season ${item.season}, Episode ${item.episode}${item.episodeTitle?.let { " • $it" } ?: ""}",
-                        color = Color(0xFFE50914),
+                        color = zenithColors.accent,
                         fontSize = 13.sp,
                         fontWeight = FontWeight.SemiBold
                     )
@@ -1745,7 +1750,7 @@ private fun ResumeOrStartOverDialog(
                             modifier = Modifier
                                 .fillMaxWidth(item.progressFraction)
                                 .fillMaxHeight()
-                                .background(Color(0xFFE50914))
+                                .background(zenithColors.accent)
                         )
                     }
                 }
@@ -1826,7 +1831,7 @@ private fun ResumeOrStartOverDialog(
 private fun VegaProviderHeroSection(
     posts: List<VegaPost>,
     providerName: String,
-    accentColor: Color = Color(0xFFE50914),
+    accentColor: Color = ZenithTheme.colors.accent,
     showPlayButton: Boolean = true,
     playLabel: String = "Play",
     ambientEnabled: Boolean = false,
@@ -1841,8 +1846,9 @@ private fun VegaProviderHeroSection(
         onActiveImageChanged(posts.getOrNull(pagerState.currentPage)?.imageUrl?.takeIf { it.isNotBlank() })
     }
 
-    LaunchedEffect(pagerState.pageCount) {
-        if (pagerState.pageCount > 1) {
+    val providerPerformanceMode = ZenithTheme.colors.performanceMode
+    LaunchedEffect(pagerState.pageCount, providerPerformanceMode) {
+        if (pagerState.pageCount > 1 && !providerPerformanceMode) {
             while (true) {
                 delay(5000)
                 val nextPage = (pagerState.currentPage + 1) % pagerState.pageCount
@@ -2001,7 +2007,7 @@ private fun VegaProviderHeroSection(
 private fun VegaCategoryRow(
     title: String,
     posts: List<VegaPost>,
-    accentColor: Color = Color(0xFFE50914),
+    accentColor: Color = ZenithTheme.colors.accent,
     onSeeAllClick: () -> Unit,
     onPostClick: (VegaPost) -> Unit
 ) {

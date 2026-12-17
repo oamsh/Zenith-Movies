@@ -49,6 +49,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
@@ -67,9 +68,12 @@ import com.oam.zenithmovies.ui.common.LiquidGlassCardItem
 import com.oam.zenithmovies.ui.common.LiquidGlassIconButton
 import com.oam.zenithmovies.ui.common.LiquidGlassModalOverlay
 import com.oam.zenithmovies.ui.common.LiquidGlassPillButton
+import com.oam.zenithmovies.ui.theme.ZenithTheme
 import java.util.Locale
 
-private val PlayerTrackPurple = Color(0xFF9D7BFF)
+private val PlayerTrackPurple: Color
+    @Composable
+    get() = ZenithTheme.colors.accent
 
 @Composable
 fun ServerSelectionDialog(
@@ -180,7 +184,7 @@ fun ServerSelectionDialog(
                                         Surface(
                                             shape = RoundedCornerShape(6.dp),
                                             color = if (badge.equals("4K", true) || badge.contains("2160")) {
-                                                Color(0xFFE50914).copy(alpha = 0.28f)
+                                                com.oam.zenithmovies.ui.theme.ZenithTheme.colors.accent.copy(alpha = 0.28f)
                                             } else {
                                                 Color.White.copy(alpha = 0.14f)
                                             },
@@ -982,7 +986,7 @@ fun AudioTrackDialog(
                         ) {
                             Text(
                                 text = "Reset",
-                                color = Color(0xFFE0D5FF),
+                                color = lerp(ZenithTheme.colors.accent, Color.White, 0.72f),
                                 fontSize = 11.5.sp,
                                 fontWeight = FontWeight.SemiBold
                             )

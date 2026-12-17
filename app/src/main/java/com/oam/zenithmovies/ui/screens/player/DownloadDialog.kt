@@ -320,7 +320,7 @@ private fun DownloadDialogCard(
                         ) {
                             Column(horizontalAlignment = Alignment.CenterHorizontally) {
                                 CircularProgressIndicator(
-                                    color = Color(0xFFE50914),
+                                    color = com.oam.zenithmovies.ui.theme.ZenithTheme.colors.accent,
                                     modifier = Modifier.size(36.dp),
                                     strokeWidth = 3.dp
                                 )
@@ -361,7 +361,7 @@ private fun DownloadDialogCard(
                                 Icon(
                                     imageVector = if (isUnreleased) Icons.Default.Schedule else Icons.Default.Info,
                                     contentDescription = null,
-                                    tint = if (isUnreleased) Color(0xFFE50914) else Color(0xFF989AB0),
+                                    tint = if (isUnreleased) com.oam.zenithmovies.ui.theme.ZenithTheme.colors.accent else Color(0xFF989AB0),
                                     modifier = Modifier.size(42.dp)
                                 )
                                 Spacer(modifier = Modifier.height(12.dp))
@@ -426,12 +426,12 @@ private fun DownloadDialogCard(
                                     isPrimaryGlass = isSelected,
                                     shape = RoundedCornerShape(16.dp),
                                     surfaceTint = if (isSelected) {
-                                        Color(0xFFE50914).copy(alpha = 0.34f)
+                                        com.oam.zenithmovies.ui.theme.ZenithTheme.colors.accent.copy(alpha = 0.34f)
                                     } else {
                                         Color(0xFF202230).copy(alpha = 0.56f)
                                     },
                                     fallbackTint = if (isSelected) {
-                                        Color(0xFFE50914).copy(alpha = 0.44f)
+                                        com.oam.zenithmovies.ui.theme.ZenithTheme.colors.accent.copy(alpha = 0.44f)
                                     } else {
                                         Color(0xFF202230).copy(alpha = 0.88f)
                                     },
@@ -599,7 +599,7 @@ private fun DownloadDialogCard(
                         ) {
                             if (isResolvingExternal) {
                                 CircularProgressIndicator(
-                                    color = Color(0xFFE50914),
+                                    color = com.oam.zenithmovies.ui.theme.ZenithTheme.colors.accent,
                                     strokeWidth = 2.dp,
                                     modifier = Modifier.size(16.dp)
                                 )

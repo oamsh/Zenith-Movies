@@ -2664,7 +2664,7 @@ private fun NextEpisodeCountdownOverlay(
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     CircularProgressIndicator(
                         progress = { countdown / 5f },
-                        color = Color(0xFFE50914),
+                        color = com.oam.zenithmovies.ui.theme.ZenithTheme.colors.accent,
                         trackColor = Color.White.copy(alpha = 0.18f),
                         modifier = Modifier.size(24.dp),
                         strokeWidth = 2.5.dp
@@ -2809,8 +2809,8 @@ private fun SeasonCompletedOverlay(
                         onClick = onDismiss,
                         shape = RoundedCornerShape(10.dp),
                         isPrimaryGlass = true,
-                        surfaceTint = Color(0xFFE50914).copy(alpha = 0.72f),
-                        fallbackTint = Color(0xFFE50914),
+                        surfaceTint = com.oam.zenithmovies.ui.theme.ZenithTheme.colors.accent.copy(alpha = 0.72f),
+                        fallbackTint = com.oam.zenithmovies.ui.theme.ZenithTheme.colors.accent,
                         contentPadding = PaddingValues(vertical = 10.dp),
                         modifier = Modifier.weight(1f)
                     ) {
@@ -2835,7 +2835,7 @@ private fun NextEpisodeLoadingOverlay(
     ) {
         Column(horizontalAlignment = Alignment.CenterHorizontally) {
             CircularProgressIndicator(
-                color = Color(0xFFE50914),
+                color = com.oam.zenithmovies.ui.theme.ZenithTheme.colors.accent,
                 strokeWidth = 3.dp,
                 modifier = Modifier.size(42.dp)
             )

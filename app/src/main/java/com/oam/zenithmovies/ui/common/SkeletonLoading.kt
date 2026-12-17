@@ -44,6 +44,13 @@ import com.oam.zenithmovies.ui.theme.ZenithTheme
 fun Modifier.shimmerEffect(
     shape: Shape = RoundedCornerShape(8.dp)
 ): Modifier {
+    val zenithColors = ZenithTheme.colors
+    if (zenithColors.performanceMode) {
+        return this
+            .clip(shape)
+            .background(zenithColors.shimmerBase)
+    }
+
     val transition = rememberInfiniteTransition(label = "shimmerTransition")
     val translateAnim by transition.animateFloat(
         initialValue = -800f,
@@ -55,7 +62,6 @@ fun Modifier.shimmerEffect(
         label = "shimmerTranslate"
     )
 
-    val zenithColors = ZenithTheme.colors
     val shimmerColors = listOf(
         zenithColors.shimmerBase,
         zenithColors.shimmerHighlight,

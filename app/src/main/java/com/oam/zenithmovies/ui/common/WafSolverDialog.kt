@@ -151,13 +151,13 @@ fun WafSolverDialog() {
                     Box(
                         modifier = Modifier
                             .size(36.dp)
-                            .background(Color(0xFFE50914).copy(alpha = 0.15f), CircleShape),
+                            .background(ZenithTheme.colors.accentSoft, CircleShape),
                         contentAlignment = Alignment.Center
                     ) {
                         Icon(
                             imageVector = Icons.Default.Security,
                             contentDescription = null,
-                            tint = Color(0xFFE50914),
+                            tint = ZenithTheme.colors.accent,
                             modifier = Modifier.size(20.dp)
                         )
                     }
@@ -181,7 +181,7 @@ fun WafSolverDialog() {
 
                     if (isLoading) {
                         CircularProgressIndicator(
-                            color = Color(0xFFE50914),
+                            color = ZenithTheme.colors.accent,
                             strokeWidth = 2.dp,
                             modifier = Modifier
                                 .size(20.dp)
@@ -289,20 +289,23 @@ fun WafSolverDialog() {
                             }
                         }
                     },
-                    colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFE50914)),
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = ZenithTheme.colors.accent,
+                        contentColor = ZenithTheme.colors.onAccent
+                    ),
                     shape = RoundedCornerShape(10.dp),
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     Icon(
                         imageVector = Icons.Default.Check,
                         contentDescription = null,
-                        tint = Color.White,
+                        tint = ZenithTheme.colors.onAccent,
                         modifier = Modifier.size(18.dp)
                     )
                     Spacer(modifier = Modifier.width(8.dp))
                     Text(
                         text = "Done & Continue",
-                        color = Color.White,
+                        color = ZenithTheme.colors.onAccent,
                         fontWeight = FontWeight.Bold,
                         fontSize = 14.sp
                     )

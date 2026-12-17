@@ -2,17 +2,91 @@ package com.oam.zenithmovies.data.repository
 
 import android.content.Context
 import android.content.SharedPreferences
+import com.oam.zenithmovies.ui.theme.MaterialYouAccentResolver
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 
+enum class AppAccentMode(
+    val id: String,
+    val displayName: String,
+    val description: String
+) {
+    DEFAULT_RED(
+        id = "default_red",
+        displayName = "Zenith Red (Default)",
+        description = "Classic signature crimson theme"
+    ),
+    MATERIAL_YOU(
+        id = "material_you",
+        displayName = "Material You (Wallpaper)",
+        description = "Matches your phone wallpaper across HyperOS, OxygenOS, OriginOS, One UI & Pixel"
+    ),
+    CUSTOM(
+        id = "custom",
+        displayName = "Custom Color",
+        description = "Pick any accent color from presets or the color picker"
+    );
+
+    companion object {
+        fun fromId(id: String?): AppAccentMode =
+            entries.firstOrNull { it.id.equals(id, ignoreCase = true) } ?: DEFAULT_RED
+    }
+}
+
+enum class PlayerSeekbarStyle(
+    val id: String,
+    val displayName: String,
+    val description: String
+) {
+    ZENITH_GLOW(
+        id = "zenith_glow",
+        displayName = "Zenith Glow",
+        description = "Sleek purple gradient rail with a glowing white thumb"
+    ),
+    CINEMA_CRIMSON(
+        id = "cinema_crimson",
+        displayName = "Cinema Crimson",
+        description = "Bold crimson theater track with a haloed red-white handle"
+    ),
+    LIQUID_CAPSULE(
+        id = "liquid_capsule",
+        displayName = "Liquid Capsule",
+        description = "Frosted capsule rail with cyan-to-violet neon fill & needle"
+    ),
+    WAVEFORM_BARS(
+        id = "waveform_bars",
+        displayName = "Waveform Bars",
+        description = "Dynamic equalizer bars that illuminate as playback advances"
+    ),
+    MINIMAL_PILL(
+        id = "minimal_pill",
+        displayName = "Minimal Pill",
+        description = "Borderless frosted glass rail that expands smoothly on scrub"
+    ),
+    LASER_COMET(
+        id = "laser_comet",
+        displayName = "Laser Comet",
+        description = "Ultra-thin neon beam with a luminous comet head at playhead"
+    );
+
+    companion object {
+        fun fromId(id: String?): PlayerSeekbarStyle =
+            entries.firstOrNull { it.id.equals(id, ignoreCase = true) } ?: ZENITH_GLOW
+    }
+}
+
 data class AppearancePreferencesConfig(
-    val immersiveStickyScroll: Boolean = false
+    val immersiveStickyScroll: Boolean = false,
+    val seekbarStyle: PlayerSeekbarStyle = PlayerSeekbarStyle.ZENITH_GLOW,
+    val accentMode: AppAccentMode = AppAccentMode.DEFAULT_RED,
+    val customAccentArgb: Int = MaterialYouAccentResolver.DEFAULT_RED_ARGB,
+    val liquidGlassEnabled: Boolean = true,
+    val performanceModeEnabled: Boolean = false
 )
 
 /**
- * Persists Home and navigation scroll behavior preference
- * (Classic stock scrolling by default vs Immersive Sticky Scroll).
+ * Persists Home/navigation scroll behavior, player seekbar, and app accent/Material You preferences.
  */
 class AppearancePreferencesManager private constructor(context: Context) {
 
@@ -29,7 +103,12 @@ class AppearancePreferencesManager private constructor(context: Context) {
 
     private fun loadConfig(): AppearancePreferencesConfig {
         return parseConfig(
-            immersiveStickyScroll = prefs.getBoolean(KEY_IMMERSIVE_SCROLL, false)
+            immersiveStickyScroll = prefs.getBoolean(KEY_IMMERSIVE_SCROLL, false),
+            seekbarStyleId = prefs.getString(KEY_SEEKBAR_STYLE, PlayerSeekbarStyle.ZENITH_GLOW.id),
+            accentModeId = prefs.getString(KEY_ACCENT_MODE, AppAccentMode.DEFAULT_RED.id),
+            customAccentArgb = prefs.getInt(KEY_CUSTOM_ACCENT_ARGB, MaterialYouAccentResolver.DEFAULT_RED_ARGB),
+            liquidGlassEnabled = prefs.getBoolean(KEY_LIQUID_GLASS_ENABLED, true),
+            performanceModeEnabled = prefs.getBoolean(KEY_PERFORMANCE_MODE, false)
         )
     }
 
@@ -38,9 +117,46 @@ class AppearancePreferencesManager private constructor(context: Context) {
         _configFlow.value = _configFlow.value.copy(immersiveStickyScroll = enabled)
     }
 
+    fun setSeekbarStyle(style: PlayerSeekbarStyle) {
+        prefs.edit().putString(KEY_SEEKBAR_STYLE, style.id).apply()
+        _configFlow.value = _configFlow.value.copy(seekbarStyle = style)
+    }
+
+    fun setAccentMode(mode: AppAccentMode) {
+        prefs.edit().putString(KEY_ACCENT_MODE, mode.id).apply()
+        _configFlow.value = _configFlow.value.copy(accentMode = mode)
+    }
+
+    fun setCustomAccentArgb(argb: Int) {
+        val safeArgb = MaterialYouAccentResolver.sanitizeCustomAccentForDarkUi(argb)
+        prefs.edit()
+            .putString(KEY_ACCENT_MODE, AppAccentMode.CUSTOM.id)
+            .putInt(KEY_CUSTOM_ACCENT_ARGB, safeArgb)
+            .apply()
+        _configFlow.value = _configFlow.value.copy(
+            accentMode = AppAccentMode.CUSTOM,
+            customAccentArgb = safeArgb
+        )
+    }
+
+    fun setLiquidGlassEnabled(enabled: Boolean) {
+        prefs.edit().putBoolean(KEY_LIQUID_GLASS_ENABLED, enabled).apply()
+        _configFlow.value = _configFlow.value.copy(liquidGlassEnabled = enabled)
+    }
+
+    fun setPerformanceModeEnabled(enabled: Boolean) {
+        prefs.edit().putBoolean(KEY_PERFORMANCE_MODE, enabled).apply()
+        _configFlow.value = _configFlow.value.copy(performanceModeEnabled = enabled)
+    }
+
     companion object {
         private const val PREFS_NAME = "zenith_appearance_prefs"
         private const val KEY_IMMERSIVE_SCROLL = "immersive_sticky_scroll"
+        private const val KEY_SEEKBAR_STYLE = "player_seekbar_style"
+        private const val KEY_ACCENT_MODE = "app_accent_mode"
+        private const val KEY_CUSTOM_ACCENT_ARGB = "app_custom_accent_argb"
+        private const val KEY_LIQUID_GLASS_ENABLED = "liquid_glass_enabled"
+        private const val KEY_PERFORMANCE_MODE = "performance_mode_enabled"
 
         @Volatile
         private var instance: AppearancePreferencesManager? = null
@@ -52,10 +168,20 @@ class AppearancePreferencesManager private constructor(context: Context) {
         }
 
         fun parseConfig(
-            immersiveStickyScroll: Boolean
+            immersiveStickyScroll: Boolean,
+            seekbarStyleId: String? = null,
+            accentModeId: String? = null,
+            customAccentArgb: Int = MaterialYouAccentResolver.DEFAULT_RED_ARGB,
+            liquidGlassEnabled: Boolean = true,
+            performanceModeEnabled: Boolean = false
         ): AppearancePreferencesConfig {
             return AppearancePreferencesConfig(
-                immersiveStickyScroll = immersiveStickyScroll
+                immersiveStickyScroll = immersiveStickyScroll,
+                seekbarStyle = PlayerSeekbarStyle.fromId(seekbarStyleId),
+                accentMode = AppAccentMode.fromId(accentModeId),
+                customAccentArgb = MaterialYouAccentResolver.sanitizeCustomAccentForDarkUi(customAccentArgb),
+                liquidGlassEnabled = liquidGlassEnabled,
+                performanceModeEnabled = performanceModeEnabled
             )
         }
     }

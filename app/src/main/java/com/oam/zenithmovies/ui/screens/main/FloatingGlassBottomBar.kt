@@ -8,6 +8,7 @@ import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
+import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
@@ -44,6 +45,7 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
@@ -149,6 +151,7 @@ fun FloatingGlassBottomBar(
     val isApi31Plus = Build.VERSION.SDK_INT >= Build.VERSION_CODES.S
     val zenithColors = ZenithTheme.colors
     val isDark = zenithColors.isDark
+    val useLiquidGlass = zenithColors.liquidGlassEnabled
 
     val fallbackOuterBorderBrush = remember(isDark) {
         if (isDark) {
@@ -200,63 +203,117 @@ fun FloatingGlassBottomBar(
                 .fillMaxWidth()
                 .height(64.dp)
         ) {
-            // Layer 1: Outer refractive Liquid Glass dock panel captured for the sliding droplet
+            // Layer 1: Outer Liquid Glass / Matte Blur dock panel
             Box(
                 modifier = Modifier
                     .fillMaxSize()
                     .layerBackdrop(panelBackdrop)
-                    .drawBackdrop(
-                        backdrop = backdrop,
-                        shape = { FloatingBarOuterShape },
-                        effects = {
-                            vibrancy()
-                            blur(9f.dp.toPx())
-                            lens(
-                                refractionHeight = 12f.dp.toPx(),
-                                refractionAmount = 24f.dp.toPx(),
-                                depthEffect = true,
-                                chromaticAberration = true
-                            )
-                        },
-                        highlight = {
-                            if (isApi33Plus) {
-                                Highlight(
-                                    width = 0.85.dp,
-                                    blurRadius = 1.dp,
-                                    alpha = 0.58f,
-                                    style = HighlightStyle.Default
-                                )
-                            } else {
-                                null
-                            }
-                        },
-                        shadow = {
-                            Shadow(
-                                radius = 20.dp,
-                                offset = DpOffset(0.dp, 6.dp),
-                                color = if (isDark) Color.Black.copy(alpha = 0.58f) else Color(0xFF101320).copy(alpha = 0.16f)
-                            )
-                        },
-                        onDrawSurface = {
-                            drawRect(
-                                color = when {
-                                    isDark && isApi31Plus -> GlassDockDarkSurfaceTint
-                                    isDark -> GlassDockDarkFallbackTint
-                                    isApi31Plus -> GlassDockLightSurfaceTint
-                                    else -> GlassDockLightFallbackTint
-                                }
-                            )
-                        }
-                    )
                     .then(
-                        if (!isApi33Plus) {
-                            Modifier.border(
-                                width = 0.85.dp,
-                                brush = fallbackOuterBorderBrush,
-                                shape = FloatingBarOuterShape
-                            )
+                        if (useLiquidGlass) {
+                            Modifier
+                                .drawBackdrop(
+                                    backdrop = backdrop,
+                                    shape = { FloatingBarOuterShape },
+                                    effects = {
+                                        vibrancy()
+                                        blur(9f.dp.toPx())
+                                        lens(
+                                            refractionHeight = 12f.dp.toPx(),
+                                            refractionAmount = 24f.dp.toPx(),
+                                            depthEffect = true,
+                                            chromaticAberration = true
+                                        )
+                                    },
+                                    highlight = {
+                                        if (isApi33Plus) {
+                                            Highlight(
+                                                width = 0.85.dp,
+                                                blurRadius = 1.dp,
+                                                alpha = 0.58f,
+                                                style = HighlightStyle.Default
+                                            )
+                                        } else {
+                                            null
+                                        }
+                                    },
+                                    shadow = {
+                                        Shadow(
+                                            radius = 20.dp,
+                                            offset = DpOffset(0.dp, 6.dp),
+                                            color = if (isDark) Color.Black.copy(alpha = 0.58f) else Color(0xFF101320).copy(alpha = 0.16f)
+                                        )
+                                    },
+                                    onDrawSurface = {
+                                        drawRect(
+                                            color = when {
+                                                isDark && isApi31Plus -> GlassDockDarkSurfaceTint
+                                                isDark -> GlassDockDarkFallbackTint
+                                                isApi31Plus -> GlassDockLightSurfaceTint
+                                                else -> GlassDockLightFallbackTint
+                                            }
+                                        )
+                                    }
+                                )
+                                .then(
+                                    if (!isApi33Plus) {
+                                        Modifier.border(
+                                            width = 0.85.dp,
+                                            brush = fallbackOuterBorderBrush,
+                                            shape = FloatingBarOuterShape
+                                        )
+                                    } else {
+                                        Modifier
+                                    }
+                                )
+                        } else if (zenithColors.performanceMode) {
+                            Modifier
+                                .clip(FloatingBarOuterShape)
+                                .background(
+                                    color = if (isDark) {
+                                        GlassDockDarkFallbackTint.copy(alpha = 0.94f)
+                                    } else {
+                                        GlassDockLightFallbackTint
+                                    },
+                                    shape = FloatingBarOuterShape
+                                )
+                                .border(
+                                    width = 0.85.dp,
+                                    color = if (isDark) Color.White.copy(alpha = 0.14f) else Color.Black.copy(alpha = 0.08f),
+                                    shape = FloatingBarOuterShape
+                                )
                         } else {
                             Modifier
+                                .drawBackdrop(
+                                    backdrop = backdrop,
+                                    shape = { FloatingBarOuterShape },
+                                    effects = {
+                                        if (isApi31Plus) {
+                                            blur(8.dp.toPx())
+                                        }
+                                    },
+                                    highlight = { null },
+                                    shadow = {
+                                        Shadow(
+                                            radius = 14.dp,
+                                            offset = DpOffset(0.dp, 4.dp),
+                                            color = Color.Black.copy(alpha = 0.42f)
+                                        )
+                                    },
+                                    onDrawSurface = {
+                                        drawRect(
+                                            color = if (isDark) {
+                                                GlassDockDarkFallbackTint.copy(alpha = 0.86f)
+                                            } else {
+                                                GlassDockLightFallbackTint
+                                            }
+                                        )
+                                    }
+                                )
+                                .border(
+                                    width = 0.85.dp,
+                                    color = if (isDark) Color.White.copy(alpha = 0.14f) else Color.Black.copy(alpha = 0.08f),
+                                    shape = FloatingBarOuterShape
+                                )
                         }
                     )
             )
@@ -474,7 +531,26 @@ private fun LiquidGlassDropletOverlay(
     isApi31Plus: Boolean,
     fallbackBorderBrush: Brush
 ) {
-    val isDark = ZenithTheme.colors.isDark
+    val zenithColors = ZenithTheme.colors
+    val isDark = zenithColors.isDark
+    if (!zenithColors.liquidGlassEnabled) {
+        Box(
+            modifier = Modifier
+                .offset { IntOffset(offsetXPx, 0) }
+                .width(widthDp)
+                .fillMaxHeight()
+                .clip(FloatingBarInnerPillShape)
+                .background(
+                    if (isDark) Color.White.copy(alpha = 0.14f) else Color(0xFF111319).copy(alpha = 0.10f)
+                )
+                .border(
+                    width = 0.8.dp,
+                    color = if (isDark) Color.White.copy(alpha = 0.18f) else Color.Black.copy(alpha = 0.10f),
+                    shape = FloatingBarInnerPillShape
+                )
+        )
+        return
+    }
     Box(
         modifier = Modifier
             .offset { IntOffset(offsetXPx, 0) }

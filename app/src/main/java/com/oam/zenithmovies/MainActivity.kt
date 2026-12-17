@@ -57,8 +57,9 @@ class MainActivity : ComponentActivity() {
             val remoteConfigState = RemoteConfigManager.getInstance(this@MainActivity)
                 .config
                 .collectAsState()
-            val accentColor = remoteConfigState.value.resolvedAccentColor()
-            ZenithMoviesTheme(accentColorOverride = accentColor) {
+            val remoteAccent = remoteConfigState.value.resolvedAccentColor()
+            ZenithMoviesTheme(accentColorOverride = remoteAccent) {
+                val themeAccent = com.oam.zenithmovies.ui.theme.ZenithTheme.colors.accent
                 val appBackdrop = rememberLayerBackdrop()
                 val otaManager = remember { OtaUpdateManager.getInstance(this@MainActivity) }
 
@@ -99,7 +100,7 @@ class MainActivity : ComponentActivity() {
                     com.oam.zenithmovies.ui.common.WafSolverDialog()
                     OtaUpdateModalHost(
                         backdrop = appBackdrop,
-                        accentColor = accentColor,
+                        accentColor = themeAccent,
                         showUpToDateModal = false
                     )
                     LiquidGlassToastHost(

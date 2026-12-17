@@ -20,9 +20,12 @@ import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -44,6 +47,10 @@ import androidx.compose.material.icons.filled.Apps
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.scale
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import coil.compose.AsyncImage
 import com.oam.zenithmovies.data.repository.CatalogProviderInfo
@@ -56,6 +63,7 @@ import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.ArrowDownward
 import androidx.compose.material.icons.filled.ArrowUpward
+import androidx.compose.material.icons.filled.BlurOn
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.FilterAlt
 import androidx.compose.material.icons.filled.Speed
@@ -67,6 +75,8 @@ import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.filled.FileUpload
 import androidx.compose.material.icons.filled.HighQuality
 import androidx.compose.material.icons.filled.Info
+import androidx.compose.material.icons.filled.LinearScale
+import androidx.compose.material.icons.filled.Palette
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Public
 import androidx.compose.material.icons.filled.RestartAlt
@@ -88,8 +98,12 @@ import com.oam.zenithmovies.ui.screens.main.floatingBottomBarClearance
 import com.oam.zenithmovies.data.repository.AmbientBackdropPreferenceManager
 import com.oam.zenithmovies.data.repository.AmbientGlowIntensity
 import com.oam.zenithmovies.data.repository.AmbientGlowStyle
+import com.oam.zenithmovies.data.repository.AppAccentMode
 import com.oam.zenithmovies.data.repository.AppearancePreferencesManager
 import com.oam.zenithmovies.data.repository.ContentRegion
+import com.oam.zenithmovies.data.repository.PlayerSeekbarStyle
+import com.oam.zenithmovies.ui.screens.player.PlayerSeekbarCanvas
+import com.oam.zenithmovies.ui.theme.MaterialYouAccentResolver
 import com.oam.zenithmovies.ui.theme.ZenithTheme
 import com.oam.zenithmovies.data.repository.ContentRegionManager
 import com.oam.zenithmovies.data.repository.FeedCacheManager
@@ -158,6 +172,8 @@ fun SettingsScreen() {
 
     var showRestartDialog by remember { mutableStateOf(false) }
     var lastRestoreSummary by remember { mutableStateOf<BackupRestoreResult?>(null) }
+    var showSeekbarStyleDialog by remember { mutableStateOf(false) }
+    var showAccentThemeDialog by remember { mutableStateOf(false) }
 
     var selectedQuality by remember { mutableStateOf("Auto (Adaptive)") }
     var selectedSubtitleLang by remember { mutableStateOf("English") }
@@ -332,6 +348,9 @@ fun SettingsScreen() {
 
         // Section: Appearance & Behavior
         item {
+            val isRecommendedLowEnd = remember(context) {
+                com.oam.zenithmovies.data.repository.PerformanceModePolicy.detectLowEndDevice(context)
+            }
             SettingsCategoryHeader(title = "Appearance & Behavior")
 
             Card(
@@ -341,12 +360,55 @@ fun SettingsScreen() {
             ) {
                 Column {
                     SettingsSwitchRow(
+                        icon = Icons.Default.Speed,
+                        title = "Performance Mode (Low-End Devices)",
+                        subtitle = when {
+                            appearanceConfig.performanceModeEnabled ->
+                                "Active • GPU blurs, ambient glow, heavy animations & multi-decoder caching disabled"
+                            isRecommendedLowEnd ->
+                                "Recommended for your device • Disables blurs, ambient glow & reduces RAM/player buffers"
+                            else ->
+                                "Off • Auto-optimizes RAM, removes GPU blurs & caps video/image buffers for smoother playback"
+                        },
+                        checked = appearanceConfig.performanceModeEnabled,
+                        onCheckedChange = { enabled ->
+                            ZenithHaptics.tick(context)
+                            appearanceManager.setPerformanceModeEnabled(enabled)
+                        }
+                    )
+
+                    HorizontalDivider(color = zenithColors.divider, thickness = 0.8.dp)
+
+                    SettingsSwitchRow(
+                        icon = Icons.Default.BlurOn,
+                        title = "Liquid Glass Effects",
+                        subtitle = when {
+                            appearanceConfig.performanceModeEnabled ->
+                                "Paused while Performance Mode is active"
+                            appearanceConfig.liquidGlassEnabled ->
+                                "On • Refractive glass blur across navigation, buttons, modals & player"
+                            else ->
+                                "Off • Matte blur mode enabled to save battery & improve performance"
+                        },
+                        checked = appearanceConfig.liquidGlassEnabled,
+                        onCheckedChange = { enabled ->
+                            ZenithHaptics.tick(context)
+                            appearanceManager.setLiquidGlassEnabled(enabled)
+                        }
+                    )
+
+                    HorizontalDivider(color = zenithColors.divider, thickness = 0.8.dp)
+
+                    SettingsSwitchRow(
                         icon = Icons.Default.Tune,
                         title = "Immersive Sticky Scroll",
-                        subtitle = if (appearanceConfig.immersiveStickyScroll) {
-                            "Pins Hero & Search Bar on Home as Trending rises over it, and auto-hides the bottom bar while scrolling"
-                        } else {
-                            "Off (Classic stock scrolling)"
+                        subtitle = when {
+                            appearanceConfig.performanceModeEnabled ->
+                                "Paused while Performance Mode is active (using classic stock scrolling)"
+                            appearanceConfig.immersiveStickyScroll ->
+                                "Pins Hero & Search Bar on Home as Trending rises over it, and auto-hides the bottom bar while scrolling"
+                            else ->
+                                "Off (Classic stock scrolling)"
                         },
                         checked = appearanceConfig.immersiveStickyScroll,
                         onCheckedChange = { enabled ->
@@ -360,10 +422,13 @@ fun SettingsScreen() {
                     SettingsSwitchRow(
                         icon = Icons.Default.AutoAwesome,
                         title = "Poster Ambient Glow & Reflection",
-                        subtitle = if (ambientConfig.enabled) {
-                            "${ambientConfig.style.displayName} • ${ambientConfig.intensity.displayName}"
-                        } else {
-                            "Off (Clean solid background)"
+                        subtitle = when {
+                            appearanceConfig.performanceModeEnabled ->
+                                "Paused while Performance Mode is active"
+                            ambientConfig.enabled ->
+                                "${ambientConfig.style.displayName} • ${ambientConfig.intensity.displayName}"
+                            else ->
+                                "Off (Clean solid background)"
                         },
                         checked = ambientConfig.enabled,
                         onCheckedChange = { enabled ->
@@ -390,7 +455,7 @@ fun SettingsScreen() {
                                     Icon(
                                         imageVector = Icons.Default.Tune,
                                         contentDescription = null,
-                                        tint = Color(0xFFE50914),
+                                        tint = zenithColors.accent,
                                         modifier = Modifier.size(18.dp)
                                     )
                                     Spacer(modifier = Modifier.width(8.dp))
@@ -403,7 +468,7 @@ fun SettingsScreen() {
                                 }
                                 Text(
                                     text = ambientConfig.style.displayName,
-                                    color = Color(0xFFE50914),
+                                    color = zenithColors.accent,
                                     fontSize = 12.sp,
                                     fontWeight = FontWeight.Bold
                                 )
@@ -430,7 +495,7 @@ fun SettingsScreen() {
                                             ambientPrefManager.setStyle(styleOption)
                                         },
                                         shape = RoundedCornerShape(8.dp),
-                                        color = if (isSelected) Color(0xFFE50914) else zenithColors.chipUnselected,
+                                        color = if (isSelected) zenithColors.accent else zenithColors.chipUnselected,
                                         border = if (isSelected) null else BorderStroke(1.dp, zenithColors.chipBorder),
                                         modifier = Modifier.weight(1f)
                                     ) {
@@ -440,7 +505,7 @@ fun SettingsScreen() {
                                         ) {
                                             Text(
                                                 text = styleOption.shortLabel,
-                                                color = if (isSelected) Color.White else zenithColors.textSecondary,
+                                                color = if (isSelected) zenithColors.onAccent else zenithColors.textSecondary,
                                                 fontSize = 12.sp,
                                                 fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Normal
                                             )
@@ -467,7 +532,7 @@ fun SettingsScreen() {
                                     Icon(
                                         imageVector = Icons.Default.AutoAwesome,
                                         contentDescription = null,
-                                        tint = Color(0xFFE50914),
+                                        tint = zenithColors.accent,
                                         modifier = Modifier.size(18.dp)
                                     )
                                     Spacer(modifier = Modifier.width(8.dp))
@@ -480,7 +545,7 @@ fun SettingsScreen() {
                                 }
                                 Text(
                                     text = ambientConfig.intensity.displayName,
-                                    color = Color(0xFFE50914),
+                                    color = zenithColors.accent,
                                     fontSize = 12.sp,
                                     fontWeight = FontWeight.Bold
                                 )
@@ -500,7 +565,7 @@ fun SettingsScreen() {
                                             ambientPrefManager.setIntensity(preset)
                                         },
                                         shape = RoundedCornerShape(8.dp),
-                                        color = if (isSelected) Color(0xFFE50914) else zenithColors.chipUnselected,
+                                        color = if (isSelected) zenithColors.accent else zenithColors.chipUnselected,
                                         border = if (isSelected) null else BorderStroke(1.dp, zenithColors.chipBorder),
                                         modifier = Modifier.weight(1f)
                                     ) {
@@ -510,7 +575,7 @@ fun SettingsScreen() {
                                         ) {
                                             Text(
                                                 text = preset.displayName,
-                                                color = if (isSelected) Color.White else zenithColors.textSecondary,
+                                                color = if (isSelected) zenithColors.onAccent else zenithColors.textSecondary,
                                                 fontSize = 12.sp,
                                                 fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Normal
                                             )
@@ -519,6 +584,76 @@ fun SettingsScreen() {
                                 }
                             }
                         }
+                    }
+
+                    HorizontalDivider(color = zenithColors.divider, thickness = 0.8.dp)
+
+                    SettingsClickableRow(
+                        icon = Icons.Default.LinearScale,
+                        title = "Player Seekbar Style",
+                        subtitle = "${appearanceConfig.seekbarStyle.displayName} • ${appearanceConfig.seekbarStyle.description}",
+                        onClick = {
+                            ZenithHaptics.tick(context)
+                            showSeekbarStyleDialog = true
+                        }
+                    )
+
+                    HorizontalDivider(color = zenithColors.divider, thickness = 0.8.dp)
+
+                    val accentSubtitle = when (appearanceConfig.accentMode) {
+                        AppAccentMode.DEFAULT_RED -> "Zenith Red (Default) • #E50914"
+                        AppAccentMode.MATERIAL_YOU -> {
+                            val oem = MaterialYouAccentResolver.detectOemUiLabel()
+                            "Material You • Live wallpaper colors ($oem)"
+                        }
+                        AppAccentMode.CUSTOM -> {
+                            "Custom Color • ${MaterialYouAccentResolver.formatHexRgb(appearanceConfig.customAccentArgb)}"
+                        }
+                    }
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable {
+                                ZenithHaptics.tick(context)
+                                showAccentThemeDialog = true
+                            }
+                            .padding(horizontal = 16.dp, vertical = 14.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Palette,
+                            contentDescription = null,
+                            tint = zenithColors.textSecondary,
+                            modifier = Modifier.size(22.dp)
+                        )
+                        Spacer(modifier = Modifier.width(14.dp))
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "App Accent & Material You",
+                                color = zenithColors.textPrimary,
+                                fontSize = 14.sp,
+                                fontWeight = FontWeight.Medium
+                            )
+                            Text(
+                                text = accentSubtitle,
+                                color = zenithColors.textSecondary,
+                                fontSize = 12.sp
+                            )
+                        }
+                        Box(
+                            modifier = Modifier
+                                .size(20.dp)
+                                .clip(CircleShape)
+                                .background(zenithColors.accent)
+                                .border(1.5.dp, Color.White.copy(alpha = 0.55f), CircleShape)
+                        )
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
+                            contentDescription = null,
+                            tint = zenithColors.textMuted,
+                            modifier = Modifier.size(18.dp)
+                        )
                     }
                 }
             }
@@ -581,7 +716,7 @@ fun SettingsScreen() {
                                 }
                                 Text(
                                     text = hapticConfig.level.displayName,
-                                    color = Color(0xFFE50914),
+                                    color = zenithColors.accent,
                                     fontSize = 12.sp,
                                     fontWeight = FontWeight.Bold
                                 )
@@ -601,7 +736,7 @@ fun SettingsScreen() {
                                             ZenithHaptics.testPulse(context, level, hapticConfig.duration)
                                         },
                                         shape = RoundedCornerShape(8.dp),
-                                        color = if (isSelected) Color(0xFFE50914) else zenithColors.chipUnselected,
+                                        color = if (isSelected) zenithColors.accent else zenithColors.chipUnselected,
                                         border = if (isSelected) null else BorderStroke(1.dp, zenithColors.chipBorder),
                                         modifier = Modifier.weight(1f)
                                     ) {
@@ -611,7 +746,7 @@ fun SettingsScreen() {
                                         ) {
                                             Text(
                                                 text = level.displayName,
-                                                color = if (isSelected) Color.White else zenithColors.textSecondary,
+                                                color = if (isSelected) zenithColors.onAccent else zenithColors.textSecondary,
                                                 fontSize = 12.sp,
                                                 fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Normal
                                             )
@@ -651,7 +786,7 @@ fun SettingsScreen() {
                                 }
                                 Text(
                                     text = hapticConfig.duration.displayName,
-                                    color = Color(0xFFE50914),
+                                    color = zenithColors.accent,
                                     fontSize = 12.sp,
                                     fontWeight = FontWeight.Bold
                                 )
@@ -671,7 +806,7 @@ fun SettingsScreen() {
                                             ZenithHaptics.testPulse(context, hapticConfig.level, dur)
                                         },
                                         shape = RoundedCornerShape(8.dp),
-                                        color = if (isSelected) Color(0xFFE50914) else zenithColors.chipUnselected,
+                                        color = if (isSelected) zenithColors.accent else zenithColors.chipUnselected,
                                         border = if (isSelected) null else BorderStroke(1.dp, zenithColors.chipBorder),
                                         modifier = Modifier.weight(1f)
                                     ) {
@@ -681,7 +816,7 @@ fun SettingsScreen() {
                                         ) {
                                             Text(
                                                 text = dur.displayName,
-                                                color = if (isSelected) Color.White else zenithColors.textSecondary,
+                                                color = if (isSelected) zenithColors.onAccent else zenithColors.textSecondary,
                                                 fontSize = 12.sp,
                                                 fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Normal
                                             )
@@ -746,7 +881,7 @@ fun SettingsScreen() {
                             Icon(
                                 imageVector = Icons.Default.Vibration,
                                 contentDescription = null,
-                                tint = Color(0xFFE50914),
+                                tint = zenithColors.accent,
                                 modifier = Modifier.size(20.dp)
                             )
                             Spacer(modifier = Modifier.width(12.dp))
@@ -1110,7 +1245,7 @@ fun SettingsScreen() {
                     Icon(
                         imageVector = Icons.Default.Info,
                         contentDescription = null,
-                        tint = Color(0xFFE50914),
+                        tint = zenithColors.accent,
                         modifier = Modifier.size(20.dp)
                     )
                     Spacer(modifier = Modifier.width(10.dp))
@@ -1125,16 +1260,21 @@ fun SettingsScreen() {
 
             Spacer(modifier = Modifier.height(22.dp))
 
-            val heartTransition = rememberInfiniteTransition(label = "madeWithHeartPulse")
-            val heartScale by heartTransition.animateFloat(
-                initialValue = 0.88f,
-                targetValue = 1.24f,
-                animationSpec = infiniteRepeatable(
-                    animation = tween(durationMillis = 700, easing = FastOutSlowInEasing),
-                    repeatMode = RepeatMode.Reverse
-                ),
-                label = "heartScale"
-            )
+            val heartScale: Float = if (zenithColors.performanceMode) {
+                1f
+            } else {
+                val heartTransition = rememberInfiniteTransition(label = "madeWithHeartPulse")
+                val animatedHeartScale by heartTransition.animateFloat(
+                    initialValue = 0.88f,
+                    targetValue = 1.24f,
+                    animationSpec = infiniteRepeatable(
+                        animation = tween(durationMillis = 700, easing = FastOutSlowInEasing),
+                        repeatMode = RepeatMode.Reverse
+                    ),
+                    label = "heartScale"
+                )
+                animatedHeartScale
+            }
 
             Row(
                 modifier = Modifier
@@ -1152,7 +1292,7 @@ fun SettingsScreen() {
                 Icon(
                     imageVector = Icons.Default.Favorite,
                     contentDescription = "Heart",
-                    tint = Color(0xFFE50914),
+                    tint = zenithColors.accent,
                     modifier = Modifier
                         .size(16.dp)
                         .scale(heartScale)
@@ -1276,6 +1416,51 @@ fun SettingsScreen() {
             onDismiss = { showCatalogProviderDialog = false }
         )
     }
+
+    if (showSeekbarStyleDialog) {
+        PlayerSeekbarStyleSelectionDialog(
+            currentStyle = appearanceConfig.seekbarStyle,
+            backdrop = settingsBackdrop,
+            onSelect = { style ->
+                ZenithHaptics.click(context)
+                appearanceManager.setSeekbarStyle(style)
+                showSeekbarStyleDialog = false
+                ZenithToastManager.show(context, "Player seekbar set to ${style.displayName}")
+            },
+            onDismiss = { showSeekbarStyleDialog = false }
+        )
+    }
+
+    if (showAccentThemeDialog) {
+        AppAccentSelectionDialog(
+            currentMode = appearanceConfig.accentMode,
+            customAccentArgb = appearanceConfig.customAccentArgb,
+            backdrop = settingsBackdrop,
+            onSelectDefaultRed = {
+                ZenithHaptics.click(context)
+                appearanceManager.setAccentMode(AppAccentMode.DEFAULT_RED)
+                showAccentThemeDialog = false
+                ZenithToastManager.show(context, "Accent set to Zenith Red")
+            },
+            onSelectMaterialYou = {
+                ZenithHaptics.click(context)
+                appearanceManager.setAccentMode(AppAccentMode.MATERIAL_YOU)
+                showAccentThemeDialog = false
+                val resolved = MaterialYouAccentResolver.resolveDynamicAccent(context)
+                ZenithToastManager.show(context, "Material You enabled (${resolved.sourceLabel})")
+            },
+            onApplyCustomColor = { argb ->
+                ZenithHaptics.click(context)
+                appearanceManager.setCustomAccentArgb(argb)
+                showAccentThemeDialog = false
+                ZenithToastManager.show(
+                    context,
+                    "Custom accent set to ${MaterialYouAccentResolver.formatHexRgb(argb)}"
+                )
+            },
+            onDismiss = { showAccentThemeDialog = false }
+        )
+    }
     }
 }
 
@@ -1357,13 +1542,13 @@ private fun CatalogProviderSelectionDialog(
                     Box(
                         modifier = Modifier
                             .size(36.dp)
-                            .background(Color(0xFFE50914).copy(alpha = 0.15f), CircleShape),
+                            .background(zenithColors.accent.copy(alpha = 0.15f), CircleShape),
                         contentAlignment = Alignment.Center
                     ) {
                         Icon(
                             imageVector = Icons.Default.Apps,
                             contentDescription = null,
-                            tint = Color(0xFFE50914),
+                            tint = zenithColors.accent,
                             modifier = Modifier.size(20.dp)
                         )
                     }
@@ -1412,7 +1597,7 @@ private fun CatalogProviderSelectionDialog(
                     colors = OutlinedTextFieldDefaults.colors(
                         focusedTextColor = zenithColors.textPrimary,
                         unfocusedTextColor = zenithColors.textPrimary,
-                        focusedBorderColor = Color(0xFFE50914),
+                        focusedBorderColor = zenithColors.accent,
                         unfocusedBorderColor = zenithColors.cardBorder,
                         focusedContainerColor = zenithColors.surfaceElevated.copy(alpha = 0.65f),
                         unfocusedContainerColor = zenithColors.surfaceElevated.copy(alpha = 0.45f)
@@ -1431,16 +1616,16 @@ private fun CatalogProviderSelectionDialog(
                         val active = selectedCategory == key
                         Surface(
                             shape = RoundedCornerShape(999.dp),
-                            color = if (active) Color(0xFFE50914) else zenithColors.chipUnselected,
+                            color = if (active) zenithColors.accent else zenithColors.chipUnselected,
                             border = BorderStroke(
                                 1.dp,
-                                if (active) Color(0xFFE50914) else zenithColors.chipBorder
+                                if (active) zenithColors.accent else zenithColors.chipBorder
                             ),
                             modifier = Modifier.clickable { selectedCategory = key }
                         ) {
                             Text(
                                 text = label,
-                                color = if (active) Color.White else zenithColors.textPrimary,
+                                color = if (active) zenithColors.onAccent else zenithColors.textPrimary,
                                 fontSize = 12.sp,
                                 fontWeight = if (active) FontWeight.SemiBold else FontWeight.Medium,
                                 modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
@@ -1462,10 +1647,10 @@ private fun CatalogProviderSelectionDialog(
                             val isSelected = selectedProviderId == CatalogProviderManager.ALL_DEFAULT
                             Surface(
                                 shape = RoundedCornerShape(12.dp),
-                                color = if (isSelected) Color(0xFFE50914).copy(alpha = 0.16f) else zenithColors.surfaceElevated.copy(alpha = 0.55f),
+                                color = if (isSelected) zenithColors.accent.copy(alpha = 0.16f) else zenithColors.surfaceElevated.copy(alpha = 0.55f),
                                 border = BorderStroke(
                                     1.dp,
-                                    if (isSelected) Color(0xFFE50914) else zenithColors.cardBorder
+                                    if (isSelected) zenithColors.accent else zenithColors.cardBorder
                                 ),
                                 modifier = Modifier
                                     .fillMaxWidth()
@@ -1478,13 +1663,13 @@ private fun CatalogProviderSelectionDialog(
                                     Box(
                                         modifier = Modifier
                                             .size(34.dp)
-                                            .background(Color(0xFFE50914).copy(alpha = 0.2f), RoundedCornerShape(8.dp)),
+                                            .background(zenithColors.accent.copy(alpha = 0.2f), RoundedCornerShape(8.dp)),
                                         contentAlignment = Alignment.Center
                                     ) {
                                         Icon(
                                             imageVector = Icons.Default.Public,
                                             contentDescription = null,
-                                            tint = Color(0xFFE50914),
+                                            tint = zenithColors.accent,
                                             modifier = Modifier.size(18.dp)
                                         )
                                     }
@@ -1506,7 +1691,7 @@ private fun CatalogProviderSelectionDialog(
                                         Icon(
                                             imageVector = Icons.Default.CheckCircle,
                                             contentDescription = "Selected",
-                                            tint = Color(0xFFE50914),
+                                            tint = zenithColors.accent,
                                             modifier = Modifier.size(20.dp)
                                         )
                                     }
@@ -1519,10 +1704,10 @@ private fun CatalogProviderSelectionDialog(
                         val isSelected = selectedProviderId == provider.value
                         Surface(
                             shape = RoundedCornerShape(12.dp),
-                            color = if (isSelected) Color(0xFFE50914).copy(alpha = 0.16f) else zenithColors.surfaceElevated.copy(alpha = 0.55f),
+                            color = if (isSelected) zenithColors.accent.copy(alpha = 0.16f) else zenithColors.surfaceElevated.copy(alpha = 0.55f),
                             border = BorderStroke(
                                 1.dp,
-                                if (isSelected) Color(0xFFE50914) else zenithColors.cardBorder
+                                if (isSelected) zenithColors.accent else zenithColors.cardBorder
                             ),
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -1580,7 +1765,7 @@ private fun CatalogProviderSelectionDialog(
                                     Icon(
                                         imageVector = Icons.Default.CheckCircle,
                                         contentDescription = "Selected",
-                                        tint = Color(0xFFE50914),
+                                        tint = zenithColors.accent,
                                         modifier = Modifier.size(20.dp)
                                     )
                                 }
@@ -1621,13 +1806,13 @@ private fun ContentRegionSelectionDialog(
                     Box(
                         modifier = Modifier
                             .size(36.dp)
-                            .background(Color(0xFFE50914).copy(alpha = 0.15f), CircleShape),
+                            .background(zenithColors.accent.copy(alpha = 0.15f), CircleShape),
                         contentAlignment = Alignment.Center
                     ) {
                         Icon(
                             imageVector = Icons.Default.Public,
                             contentDescription = null,
-                            tint = Color(0xFFE50914),
+                            tint = zenithColors.accent,
                             modifier = Modifier.size(20.dp)
                         )
                     }
@@ -1681,10 +1866,10 @@ private fun ContentRegionSelectionDialog(
                         Surface(
                             onClick = { onSelect(region) },
                             shape = RoundedCornerShape(12.dp),
-                            color = if (isSelected) Color(0xFFE50914).copy(alpha = 0.15f) else zenithColors.surfaceElevated.copy(alpha = 0.55f),
+                            color = if (isSelected) zenithColors.accent.copy(alpha = 0.15f) else zenithColors.surfaceElevated.copy(alpha = 0.55f),
                             border = BorderStroke(
                                 1.dp,
-                                if (isSelected) Color(0xFFE50914) else zenithColors.cardBorder
+                                if (isSelected) zenithColors.accent else zenithColors.cardBorder
                             ),
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -1714,7 +1899,7 @@ private fun ContentRegionSelectionDialog(
                                     Icon(
                                         imageVector = Icons.Default.CheckCircle,
                                         contentDescription = "Selected",
-                                        tint = Color(0xFFE50914),
+                                        tint = zenithColors.accent,
                                         modifier = Modifier.size(20.dp)
                                     )
                                 }
@@ -1754,13 +1939,13 @@ private fun DnsSelectionDialog(
                     Box(
                         modifier = Modifier
                             .size(36.dp)
-                            .background(Color(0xFFE50914).copy(alpha = 0.15f), CircleShape),
+                            .background(zenithColors.accent.copy(alpha = 0.15f), CircleShape),
                         contentAlignment = Alignment.Center
                     ) {
                         Icon(
                             imageVector = Icons.Default.Dns,
                             contentDescription = null,
-                            tint = Color(0xFFE50914),
+                            tint = zenithColors.accent,
                             modifier = Modifier.size(20.dp)
                         )
                     }
@@ -1804,10 +1989,10 @@ private fun DnsSelectionDialog(
                     Surface(
                         onClick = { onSelect(provider) },
                         shape = RoundedCornerShape(12.dp),
-                        color = if (isSelected) Color(0xFFE50914).copy(alpha = 0.15f) else zenithColors.surfaceElevated.copy(alpha = 0.55f),
+                        color = if (isSelected) zenithColors.accent.copy(alpha = 0.15f) else zenithColors.surfaceElevated.copy(alpha = 0.55f),
                         border = androidx.compose.foundation.BorderStroke(
                             1.dp,
-                            if (isSelected) Color(0xFFE50914) else zenithColors.cardBorder
+                            if (isSelected) zenithColors.accent else zenithColors.cardBorder
                         ),
                         modifier = Modifier
                             .fillMaxWidth()
@@ -1837,7 +2022,7 @@ private fun DnsSelectionDialog(
                                 Icon(
                                     imageVector = Icons.Default.CheckCircle,
                                     contentDescription = "Selected",
-                                    tint = Color(0xFFE50914),
+                                    tint = zenithColors.accent,
                                     modifier = Modifier.size(20.dp)
                                 )
                             }
@@ -1874,13 +2059,13 @@ fun RestartAppDialog(
                     modifier = Modifier
                         .size(52.dp)
                         .clip(CircleShape)
-                        .background(Color(0xFFE50914).copy(alpha = 0.14f)),
+                        .background(zenithColors.accent.copy(alpha = 0.14f)),
                     contentAlignment = Alignment.Center
                 ) {
                     Icon(
                         imageVector = Icons.Default.RestartAlt,
                         contentDescription = "Restart",
-                        tint = Color(0xFFE50914),
+                        tint = zenithColors.accent,
                         modifier = Modifier.size(30.dp)
                     )
                 }
@@ -1931,7 +2116,7 @@ fun RestartAppDialog(
                         modifier = Modifier
                             .weight(1.3f)
                             .height(46.dp),
-                        colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFE50914)),
+                        colors = ButtonDefaults.buttonColors(containerColor = zenithColors.accent),
                         shape = RoundedCornerShape(8.dp)
                     ) {
                         Icon(
@@ -2056,8 +2241,8 @@ private fun SettingsSwitchRow(
             checked = checked,
             onCheckedChange = onCheckedChange,
             colors = SwitchDefaults.colors(
-                checkedThumbColor = Color.White,
-                checkedTrackColor = Color(0xFFE50914),
+                checkedThumbColor = zenithColors.onAccent,
+                checkedTrackColor = zenithColors.accent,
                 uncheckedThumbColor = if (zenithColors.isDark) Color(0xFFA0A0A0) else Color.White,
                 uncheckedTrackColor = zenithColors.chipBorder
             )
@@ -2121,8 +2306,8 @@ private fun ExcludedQualitiesDialog(
                             checked = isExcluded,
                             onCheckedChange = { onToggleQuality(tag) },
                             colors = SwitchDefaults.colors(
-                                checkedThumbColor = Color.White,
-                                checkedTrackColor = Color(0xFFE50914),
+                                checkedThumbColor = zenithColors.onAccent,
+                                checkedTrackColor = zenithColors.accent,
                                 uncheckedThumbColor = if (zenithColors.isDark) Color(0xFFA0A0A0) else Color.White,
                                 uncheckedTrackColor = zenithColors.chipBorder
                             )
@@ -2140,9 +2325,9 @@ private fun ExcludedQualitiesDialog(
                     }
                     Button(
                         onClick = onDismiss,
-                        colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFE50914))
+                        colors = ButtonDefaults.buttonColors(containerColor = zenithColors.accent)
                     ) {
-                        Text("Done", color = Color.White, fontWeight = FontWeight.Bold)
+                        Text("Done", color = zenithColors.onAccent, fontWeight = FontWeight.Bold)
                     }
                 }
             }
@@ -2253,8 +2438,8 @@ private fun StreamProvidersPreferenceDialog(
                                     checked = enabled,
                                     onCheckedChange = { isChecked -> onToggleProvider(providerId, isChecked) },
                                     colors = SwitchDefaults.colors(
-                                        checkedThumbColor = Color.White,
-                                        checkedTrackColor = Color(0xFFE50914),
+                                        checkedThumbColor = zenithColors.onAccent,
+                                        checkedTrackColor = zenithColors.accent,
                                         uncheckedThumbColor = if (zenithColors.isDark) Color(0xFFA0A0A0) else Color.White,
                                         uncheckedTrackColor = zenithColors.chipBorder
                                     )
@@ -2274,11 +2459,607 @@ private fun StreamProvidersPreferenceDialog(
                     }
                     Button(
                         onClick = onDismiss,
-                        colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFE50914))
+                        colors = ButtonDefaults.buttonColors(containerColor = zenithColors.accent)
                     ) {
-                        Text("Done", color = Color.White, fontWeight = FontWeight.Bold)
+                        Text("Done", color = zenithColors.onAccent, fontWeight = FontWeight.Bold)
                     }
                 }
             }
         }
     }
+
+/**
+ * Liquid Glass picker modal for choosing among the 6 player seekbar styles with live previews.
+ */
+@Composable
+private fun PlayerSeekbarStyleSelectionDialog(
+    currentStyle: PlayerSeekbarStyle,
+    backdrop: LayerBackdrop? = null,
+    onSelect: (PlayerSeekbarStyle) -> Unit,
+    onDismiss: () -> Unit
+) {
+    val zenithColors = ZenithTheme.colors
+    SettingsGlassModal(
+        backdrop = backdrop,
+        onDismiss = onDismiss,
+        widthFraction = 0.92f
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(20.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(36.dp)
+                        .background(zenithColors.accent.copy(alpha = 0.15f), CircleShape),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.LinearScale,
+                        contentDescription = null,
+                        tint = zenithColors.accent,
+                        modifier = Modifier.size(20.dp)
+                    )
+                }
+                Spacer(modifier = Modifier.width(12.dp))
+                Text(
+                    text = "Player Seekbar Style",
+                    color = zenithColors.textPrimary,
+                    fontSize = 17.sp,
+                    fontWeight = FontWeight.Bold,
+                    modifier = Modifier.weight(1f)
+                )
+                IconButton(onClick = onDismiss, modifier = Modifier.size(32.dp)) {
+                    Icon(
+                        imageVector = Icons.Default.Close,
+                        contentDescription = "Close",
+                        tint = zenithColors.textSecondary,
+                        modifier = Modifier.size(20.dp)
+                    )
+                }
+            }
+
+            Spacer(modifier = Modifier.height(6.dp))
+
+            Text(
+                text = "Choose how the playback timeline looks on the player screen",
+                color = zenithColors.textSecondary,
+                fontSize = 12.sp
+            )
+
+            Spacer(modifier = Modifier.height(14.dp))
+
+            LazyColumn(
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(max = 420.dp)
+            ) {
+                items(PlayerSeekbarStyle.entries, key = { it.id }) { style ->
+                    val isSelected = style == currentStyle
+                    Surface(
+                        shape = RoundedCornerShape(12.dp),
+                        color = if (isSelected) zenithColors.accent.copy(alpha = 0.14f) else zenithColors.surfaceElevated.copy(alpha = 0.55f),
+                        border = BorderStroke(
+                            1.dp,
+                            if (isSelected) zenithColors.accent else zenithColors.cardBorder
+                        ),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable { onSelect(style) }
+                    ) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 14.dp, vertical = 12.dp)
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Text(
+                                    text = style.displayName,
+                                    color = zenithColors.textPrimary,
+                                    fontSize = 14.sp,
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                                if (isSelected) {
+                                    Icon(
+                                        imageVector = Icons.Default.CheckCircle,
+                                        contentDescription = "Selected",
+                                        tint = zenithColors.accent,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                }
+                            }
+
+                            Spacer(modifier = Modifier.height(3.dp))
+
+                            Text(
+                                text = style.description,
+                                color = zenithColors.textSecondary,
+                                fontSize = 11.5.sp
+                            )
+
+                            Spacer(modifier = Modifier.height(10.dp))
+
+                            // Live visual preview of this seekbar style on a dark player strip
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .background(Color(0xFF0A0A10))
+                                    .padding(horizontal = 12.dp, vertical = 6.dp),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                PlayerSeekbarCanvas(
+                                    style = style,
+                                    progressFraction = 0.62f,
+                                    bufferedFraction = 0.80f,
+                                    isDragging = isSelected
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+private val ACCENT_PRESET_COLORS = listOf(
+    MaterialYouAccentResolver.DEFAULT_RED_ARGB,
+    0xFF7C4DFF.toInt(), // Electric Violet
+    0xFF2979FF.toInt(), // Ocean Blue
+    0xFF00E5FF.toInt(), // Cyan Teal
+    0xFF00E676.toInt(), // Emerald Mint
+    0xFFFFB300.toInt(), // Gold Amber
+    0xFFFF6D00.toInt(), // Sunset Orange
+    0xFFFF2E93.toInt()  // Neon Rose
+)
+
+/**
+ * Liquid Glass modal allowing users to switch between Zenith Red (Default),
+ * OEM-universal Material You (Wallpaper Colors), or a full Custom Color Picker.
+ */
+@Composable
+private fun AppAccentSelectionDialog(
+    currentMode: AppAccentMode,
+    customAccentArgb: Int,
+    backdrop: LayerBackdrop? = null,
+    onSelectDefaultRed: () -> Unit,
+    onSelectMaterialYou: () -> Unit,
+    onApplyCustomColor: (Int) -> Unit,
+    onDismiss: () -> Unit
+) {
+    val context = LocalContext.current
+    val zenithColors = ZenithTheme.colors
+    val dynamicInfo = remember(context) { MaterialYouAccentResolver.resolveDynamicAccent(context) }
+
+    val initialHsv = remember(customAccentArgb) {
+        MaterialYouAccentResolver.rgbToHsv(
+            MaterialYouAccentResolver.sanitizeCustomAccentForDarkUi(customAccentArgb)
+        )
+    }
+    var selectedMode by remember { mutableStateOf(currentMode) }
+    var hue by remember { mutableStateOf(initialHsv[0]) }
+    var sat by remember { mutableStateOf(initialHsv[1].coerceAtLeast(0.25f)) }
+    var brightness by remember { mutableStateOf(initialHsv[2].coerceAtLeast(0.55f)) }
+    var hexInput by remember {
+        mutableStateOf(MaterialYouAccentResolver.formatHexRgb(customAccentArgb).removePrefix("#"))
+    }
+    val pickerArgb = remember(hue, sat, brightness) {
+        MaterialYouAccentResolver.sanitizeCustomAccentForDarkUi(
+            MaterialYouAccentResolver.hsvToRgb(hue, sat, brightness)
+        )
+    }
+
+    fun updatePickerFromArgb(argb: Int) {
+        val safe = MaterialYouAccentResolver.sanitizeCustomAccentForDarkUi(argb)
+        val hsv = MaterialYouAccentResolver.rgbToHsv(safe)
+        hue = hsv[0]
+        sat = hsv[1]
+        brightness = hsv[2]
+        hexInput = MaterialYouAccentResolver.formatHexRgb(safe).removePrefix("#")
+        selectedMode = AppAccentMode.CUSTOM
+    }
+
+    SettingsGlassModal(
+        backdrop = backdrop,
+        onDismiss = onDismiss,
+        widthFraction = 0.92f
+    ) {
+        LazyColumn(
+            modifier = Modifier
+                .fillMaxWidth()
+                .heightIn(max = 580.dp)
+                .padding(20.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            item {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(36.dp)
+                            .background(zenithColors.accentSoft, CircleShape),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Palette,
+                            contentDescription = null,
+                            tint = zenithColors.accent,
+                            modifier = Modifier.size(20.dp)
+                        )
+                    }
+                    Spacer(modifier = Modifier.width(12.dp))
+                    Text(
+                        text = "App Accent & Material You",
+                        color = zenithColors.textPrimary,
+                        fontSize = 17.sp,
+                        fontWeight = FontWeight.Bold,
+                        modifier = Modifier.weight(1f)
+                    )
+                    IconButton(onClick = onDismiss, modifier = Modifier.size(32.dp)) {
+                        Icon(
+                            imageVector = Icons.Default.Close,
+                            contentDescription = "Close",
+                            tint = zenithColors.textSecondary,
+                            modifier = Modifier.size(20.dp)
+                        )
+                    }
+                }
+                Spacer(modifier = Modifier.height(6.dp))
+                Text(
+                    text = "Matches wallpaper colors on HyperOS, OxygenOS, OriginOS, One UI & Pixel, or use a custom accent.",
+                    color = zenithColors.textSecondary,
+                    fontSize = 12.sp,
+                    lineHeight = 16.sp
+                )
+            }
+
+            // 1. Default Red
+            item {
+                AccentModeCard(
+                    title = AppAccentMode.DEFAULT_RED.displayName,
+                    subtitle = "Classic signature crimson (#E50914)",
+                    swatchColor = Color(MaterialYouAccentResolver.DEFAULT_RED_ARGB),
+                    isSelected = selectedMode == AppAccentMode.DEFAULT_RED,
+                    activeAccent = zenithColors.accent,
+                    onClick = { onSelectDefaultRed() }
+                )
+            }
+
+            // 2. Material You (Wallpaper)
+            item {
+                val materialSubtitle = if (dynamicInfo.isSystemWallpaperSupported) {
+                    "Wallpaper • ${dynamicInfo.oemUiLabel} (${dynamicInfo.sourceLabel})"
+                } else {
+                    "Requires Android 8.1+ (falls back cleanly on older versions)"
+                }
+                AccentModeCard(
+                    title = AppAccentMode.MATERIAL_YOU.displayName,
+                    subtitle = materialSubtitle,
+                    swatchColor = Color(dynamicInfo.accentArgb),
+                    isSelected = selectedMode == AppAccentMode.MATERIAL_YOU,
+                    activeAccent = zenithColors.accent,
+                    onClick = { onSelectMaterialYou() }
+                )
+            }
+
+            // 3. Custom Color Option + Color Picker
+            item {
+                AccentModeCard(
+                    title = AppAccentMode.CUSTOM.displayName,
+                    subtitle = "Selected: ${MaterialYouAccentResolver.formatHexRgb(pickerArgb)}",
+                    swatchColor = Color(pickerArgb),
+                    isSelected = selectedMode == AppAccentMode.CUSTOM,
+                    activeAccent = zenithColors.accent,
+                    onClick = { selectedMode = AppAccentMode.CUSTOM }
+                )
+            }
+
+            item {
+                Surface(
+                    shape = RoundedCornerShape(14.dp),
+                    color = zenithColors.surfaceElevated.copy(alpha = 0.55f),
+                    border = BorderStroke(1.dp, zenithColors.cardBorder),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(14.dp),
+                        verticalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        Text(
+                            text = "Color Swatches & Custom Picker",
+                            color = zenithColors.textPrimary,
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.SemiBold
+                        )
+
+                        // Quick Preset Swatches
+                        LazyRow(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                            items(ACCENT_PRESET_COLORS) { swatchArgb ->
+                                val isCurrentSwatch = selectedMode == AppAccentMode.CUSTOM &&
+                                    (swatchArgb and 0xFFFFFF) == (pickerArgb and 0xFFFFFF)
+                                Box(
+                                    modifier = Modifier
+                                        .size(34.dp)
+                                        .clip(CircleShape)
+                                        .background(Color(swatchArgb))
+                                        .border(
+                                            width = if (isCurrentSwatch) 2.5.dp else 1.dp,
+                                            color = if (isCurrentSwatch) Color.White else Color.White.copy(alpha = 0.25f),
+                                            shape = CircleShape
+                                        )
+                                        .clickable {
+                                            ZenithHaptics.tick(context)
+                                            updatePickerFromArgb(swatchArgb)
+                                        },
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    if (isCurrentSwatch) {
+                                        val checkTint = Color(
+                                            MaterialYouAccentResolver.computeOnAccentArgb(swatchArgb)
+                                        )
+                                        Icon(
+                                            imageVector = Icons.Default.Check,
+                                            contentDescription = null,
+                                            tint = checkTint,
+                                            modifier = Modifier.size(16.dp)
+                                        )
+                                    }
+                                }
+                            }
+                        }
+
+                        // Rainbow Hue Slider
+                        ColorSpectrumBar(
+                            label = "Hue",
+                            valueText = "${hue.toInt()}°",
+                            fraction = (hue / 360f).coerceIn(0f, 1f),
+                            gradientColors = listOf(
+                                Color.Red, Color.Yellow, Color.Green, Color.Cyan, Color.Blue, Color.Magenta, Color.Red
+                            ),
+                            thumbColor = Color(MaterialYouAccentResolver.hsvToRgb(hue, 1f, 1f)),
+                            onFractionChange = { f ->
+                                hue = (f * 360f).coerceIn(0f, 360f)
+                                val next = MaterialYouAccentResolver.hsvToRgb(hue, sat, brightness)
+                                hexInput = MaterialYouAccentResolver.formatHexRgb(next).removePrefix("#")
+                                selectedMode = AppAccentMode.CUSTOM
+                            }
+                        )
+
+                        // Saturation Slider
+                        ColorSpectrumBar(
+                            label = "Saturation",
+                            valueText = "${(sat * 100).toInt()}%",
+                            fraction = sat.coerceIn(0f, 1f),
+                            gradientColors = listOf(
+                                Color(MaterialYouAccentResolver.hsvToRgb(hue, 0.08f, brightness)),
+                                Color(MaterialYouAccentResolver.hsvToRgb(hue, 1f, brightness))
+                            ),
+                            thumbColor = Color(pickerArgb),
+                            onFractionChange = { f ->
+                                sat = f.coerceIn(0.08f, 1f)
+                                val next = MaterialYouAccentResolver.hsvToRgb(hue, sat, brightness)
+                                hexInput = MaterialYouAccentResolver.formatHexRgb(next).removePrefix("#")
+                                selectedMode = AppAccentMode.CUSTOM
+                            }
+                        )
+
+                        // Brightness Slider
+                        ColorSpectrumBar(
+                            label = "Brightness",
+                            valueText = "${(brightness * 100).toInt()}%",
+                            fraction = ((brightness - 0.35f) / 0.65f).coerceIn(0f, 1f),
+                            gradientColors = listOf(
+                                Color(MaterialYouAccentResolver.hsvToRgb(hue, sat, 0.35f)),
+                                Color(MaterialYouAccentResolver.hsvToRgb(hue, sat, 1f))
+                            ),
+                            thumbColor = Color(pickerArgb),
+                            onFractionChange = { f ->
+                                brightness = (0.35f + f * 0.65f).coerceIn(0.35f, 1f)
+                                val next = MaterialYouAccentResolver.hsvToRgb(hue, sat, brightness)
+                                hexInput = MaterialYouAccentResolver.formatHexRgb(next).removePrefix("#")
+                                selectedMode = AppAccentMode.CUSTOM
+                            }
+                        )
+
+                        // Hex Input + Live Button Preview
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            OutlinedTextField(
+                                value = hexInput,
+                                onValueChange = { raw ->
+                                    val cleaned = raw.uppercase().filter { it in '0'..'9' || it in 'A'..'F' }.take(6)
+                                    hexInput = cleaned
+                                    if (cleaned.length == 6) {
+                                        MaterialYouAccentResolver.parseHexColorArgb(cleaned)?.let { parsed ->
+                                            val hsv = MaterialYouAccentResolver.rgbToHsv(
+                                                MaterialYouAccentResolver.sanitizeCustomAccentForDarkUi(parsed)
+                                            )
+                                            hue = hsv[0]
+                                            sat = hsv[1]
+                                            brightness = hsv[2]
+                                            selectedMode = AppAccentMode.CUSTOM
+                                        }
+                                    }
+                                },
+                                singleLine = true,
+                                prefix = { Text("#", color = zenithColors.textSecondary, fontSize = 13.sp) },
+                                label = { Text("Hex Color", fontSize = 11.sp) },
+                                colors = OutlinedTextFieldDefaults.colors(
+                                    focusedTextColor = zenithColors.textPrimary,
+                                    unfocusedTextColor = zenithColors.textPrimary,
+                                    focusedBorderColor = Color(pickerArgb),
+                                    unfocusedBorderColor = zenithColors.cardBorder
+                                ),
+                                shape = RoundedCornerShape(10.dp),
+                                modifier = Modifier.weight(1f)
+                            )
+
+                            val previewOnAccent = Color(MaterialYouAccentResolver.computeOnAccentArgb(pickerArgb))
+                            Button(
+                                onClick = { onApplyCustomColor(pickerArgb) },
+                                colors = ButtonDefaults.buttonColors(
+                                    containerColor = Color(pickerArgb),
+                                    contentColor = previewOnAccent
+                                ),
+                                shape = RoundedCornerShape(10.dp),
+                                modifier = Modifier.height(50.dp)
+                            ) {
+                                Text(
+                                    text = "Apply Color",
+                                    color = previewOnAccent,
+                                    fontSize = 13.sp,
+                                    fontWeight = FontWeight.Bold
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun AccentModeCard(
+    title: String,
+    subtitle: String,
+    swatchColor: Color,
+    isSelected: Boolean,
+    activeAccent: Color,
+    onClick: () -> Unit
+) {
+    val zenithColors = ZenithTheme.colors
+    Surface(
+        shape = RoundedCornerShape(12.dp),
+        color = if (isSelected) activeAccent.copy(alpha = 0.14f) else zenithColors.surfaceElevated.copy(alpha = 0.55f),
+        border = BorderStroke(1.dp, if (isSelected) activeAccent else zenithColors.cardBorder),
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable { onClick() }
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 14.dp, vertical = 12.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(26.dp)
+                    .clip(CircleShape)
+                    .background(swatchColor)
+                    .border(1.5.dp, Color.White.copy(alpha = 0.50f), CircleShape)
+            )
+            Spacer(modifier = Modifier.width(12.dp))
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = title,
+                    color = zenithColors.textPrimary,
+                    fontSize = 14.sp,
+                    fontWeight = FontWeight.SemiBold
+                )
+                Text(
+                    text = subtitle,
+                    color = zenithColors.textSecondary,
+                    fontSize = 11.5.sp
+                )
+            }
+            if (isSelected) {
+                Icon(
+                    imageVector = Icons.Default.CheckCircle,
+                    contentDescription = "Selected",
+                    tint = activeAccent,
+                    modifier = Modifier.size(18.dp)
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun ColorSpectrumBar(
+    label: String,
+    valueText: String,
+    fraction: Float,
+    gradientColors: List<Color>,
+    thumbColor: Color,
+    onFractionChange: (Float) -> Unit
+) {
+    val zenithColors = ZenithTheme.colors
+    Column(modifier = Modifier.fillMaxWidth()) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(
+                text = label,
+                color = zenithColors.textSecondary,
+                fontSize = 11.5.sp,
+                fontWeight = FontWeight.Medium
+            )
+            Text(
+                text = valueText,
+                color = zenithColors.textPrimary,
+                fontSize = 11.5.sp,
+                fontWeight = FontWeight.SemiBold
+            )
+        }
+        Spacer(modifier = Modifier.height(5.dp))
+        Canvas(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(22.dp)
+                .pointerInput(Unit) {
+                    detectTapGestures { offset ->
+                        onFractionChange((offset.x / size.width.coerceAtLeast(1)).coerceIn(0f, 1f))
+                    }
+                }
+                .pointerInput(Unit) {
+                    detectDragGestures { change, _ ->
+                        change.consume()
+                        onFractionChange((change.position.x / size.width.coerceAtLeast(1)).coerceIn(0f, 1f))
+                    }
+                }
+        ) {
+            val barH = 10.dp.toPx()
+            val centerY = size.height / 2f
+            val corner = CornerRadius(barH / 2f, barH / 2f)
+            drawRoundRect(
+                brush = Brush.horizontalGradient(gradientColors),
+                topLeft = Offset(0f, centerY - barH / 2f),
+                size = androidx.compose.ui.geometry.Size(size.width, barH),
+                cornerRadius = corner
+            )
+            val thumbX = (size.width * fraction.coerceIn(0f, 1f))
+            drawCircle(
+                color = Color.White,
+                radius = 9.5.dp.toPx(),
+                center = Offset(thumbX, centerY)
+            )
+            drawCircle(
+                color = thumbColor,
+                radius = 6.8.dp.toPx(),
+                center = Offset(thumbX, centerY)
+            )
+        }
+    }
+}

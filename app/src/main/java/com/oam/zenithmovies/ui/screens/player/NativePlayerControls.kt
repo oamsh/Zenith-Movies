@@ -6,7 +6,6 @@ import androidx.compose.animation.core.spring
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -61,6 +60,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
@@ -72,15 +72,13 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
@@ -90,10 +88,13 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.kyant.backdrop.Backdrop
 import com.oam.zenithmovies.core.haptics.ZenithHaptics
+import com.oam.zenithmovies.data.repository.AppearancePreferencesManager
+import com.oam.zenithmovies.data.repository.PlayerSeekbarStyle
 import com.oam.zenithmovies.streaming.player.NativePlayerEngine
 import com.oam.zenithmovies.ui.common.LiquidGlassIconButton
 import com.oam.zenithmovies.ui.common.LiquidGlassPillButton
 import com.oam.zenithmovies.ui.common.liquidGlassSurface
+import com.oam.zenithmovies.ui.theme.ZenithTheme
 import compose.icons.TablerIcons
 import compose.icons.tablericons.AspectRatio
 import compose.icons.tablericons.Headphones
@@ -102,11 +103,7 @@ import compose.icons.tablericons.PlayerPlay
 import kotlinx.coroutines.delay
 import java.util.Locale
 
-private val PlayerPurple = Color(0xFF9D7BFF)
-private val PlayerPurpleStart = Color(0xFF7B4DFF)
-private val PlayerPurpleEnd = Color(0xFFDA70FF)
 private val GlassPillFill = Color(0xFF17171F).copy(alpha = 0.78f)
-private val GlassAccentFill = Color(0xFF1F1938).copy(alpha = 0.86f)
 
 @Composable
 fun NativePlayerControls(
@@ -141,6 +138,12 @@ fun NativePlayerControls(
     onControlsVisibilityChanged: ((Boolean) -> Unit)? = null
 ) {
     val context = LocalContext.current
+    val zenithColors = ZenithTheme.colors
+    val playerAccent = zenithColors.accent
+    val playerAccentLight = remember(playerAccent) { lerp(playerAccent, Color.White, 0.72f) }
+    val playerAccentPillTint = remember(playerAccent) { lerp(playerAccent, Color(0xFF14141C), 0.72f) }
+    val appearanceManager = remember(context) { AppearancePreferencesManager.getInstance(context) }
+    val appearanceConfig by appearanceManager.configFlow.collectAsState()
     var controlsVisible by remember { mutableStateOf(true) }
     var isDraggingSlider by remember { mutableStateOf(false) }
     var sliderPosition by remember { mutableFloatStateOf(0f) }
@@ -196,7 +199,7 @@ fun NativePlayerControls(
             ) {
                 CircularProgressIndicator(
                     modifier = Modifier.size(50.dp),
-                    color = PlayerPurple,
+                    color = playerAccent,
                     strokeWidth = 3.5.dp
                 )
             }
@@ -288,13 +291,13 @@ fun NativePlayerControls(
                                     },
                                     shape = RoundedCornerShape(8.dp),
                                     isPrimaryGlass = true,
-                                    surfaceTint = Color(0xFF2D2256).copy(alpha = 0.52f),
-                                    fallbackTint = Color(0xFF2D2256).copy(alpha = 0.85f),
+                                    surfaceTint = playerAccentPillTint.copy(alpha = 0.56f),
+                                    fallbackTint = playerAccentPillTint.copy(alpha = 0.88f),
                                     contentPadding = PaddingValues(horizontal = 9.dp, vertical = 2.5.dp)
                                 ) {
                                     Text(
                                         text = resolvedQualityText,
-                                        color = Color(0xFFE4DBFF),
+                                        color = playerAccentLight,
                                         fontSize = 10.5.sp,
                                         fontWeight = FontWeight.SemiBold
                                     )
@@ -324,7 +327,7 @@ fun NativePlayerControls(
                                 )
                                 Text(
                                     text = "Casting: $castDeviceName",
-                                    color = PlayerPurple,
+                                    color = playerAccent,
                                     fontSize = 11.5.sp,
                                     fontWeight = FontWeight.SemiBold,
                                     maxLines = 1,
@@ -351,7 +354,7 @@ fun NativePlayerControls(
                             Icon(
                                 imageVector = if (isCasting) Icons.Rounded.CastConnected else Icons.Rounded.Cast,
                                 contentDescription = "Cast",
-                                tint = if (isCasting) PlayerPurple else Color.White,
+                                tint = if (isCasting) playerAccent else Color.White,
                                 modifier = Modifier.size(22.dp)
                             )
                         }
@@ -368,7 +371,7 @@ fun NativePlayerControls(
                             Icon(
                                 imageVector = if (isSubtitleActive) Icons.Rounded.Subtitles else Icons.Outlined.Subtitles,
                                 contentDescription = "Subtitles",
-                                tint = if (isSubtitleActive) PlayerPurple else Color.White,
+                                tint = if (isSubtitleActive) playerAccent else Color.White,
                                 modifier = Modifier.size(22.dp)
                             )
                         }
@@ -402,7 +405,7 @@ fun NativePlayerControls(
                             Icon(
                                 imageVector = TablerIcons.AspectRatio,
                                 contentDescription = "Resize ($aspectRatioLabel)",
-                                tint = if (aspectRatioLabel != "Fit") PlayerPurple else Color.White,
+                                tint = if (aspectRatioLabel != "Fit") playerAccent else Color.White,
                                 modifier = Modifier.size(22.dp)
                             )
                         }
@@ -448,10 +451,11 @@ fun NativePlayerControls(
                         fallbackTint = Color(0xFF14131E).copy(alpha = 0.82f)
                     )
 
-                    // Center Glowing Purple Liquid Glass Play / Pause
+                    // Center Glowing Accent Liquid Glass Play / Pause
                     PlayerCenterPlayGlassButton(
                         isPlaying = uiState.isPlaying,
                         isBuffering = uiState.isBuffering,
+                        accentColor = playerAccent,
                         backdrop = backdrop,
                         onClick = {
                             ZenithHaptics.click(context, isPlayer = true)
@@ -512,6 +516,7 @@ fun NativePlayerControls(
                         Spacer(modifier = Modifier.width(12.dp))
 
                         SleekPlayerSeekbar(
+                            style = appearanceConfig.seekbarStyle,
                             progressFraction = progressFraction,
                             bufferedFraction = bufferedFraction,
                             isDragging = isDraggingSlider,
@@ -688,7 +693,10 @@ fun NativePlayerControls(
                                     ZenithHaptics.click(context, isPlayer = true)
                                     onOpenExternalPlayer()
                                 },
-                                colors = ButtonDefaults.buttonColors(containerColor = PlayerPurpleStart),
+                                colors = ButtonDefaults.buttonColors(
+                                    containerColor = playerAccent,
+                                    contentColor = zenithColors.onAccent
+                                ),
                                 modifier = Modifier.fillMaxWidth(),
                                 shape = RoundedCornerShape(12.dp)
                             ) {
@@ -791,6 +799,7 @@ fun NativePlayerControls(
 
 @Composable
 private fun SleekPlayerSeekbar(
+    style: PlayerSeekbarStyle,
     progressFraction: Float,
     bufferedFraction: Float,
     isDragging: Boolean,
@@ -799,7 +808,6 @@ private fun SleekPlayerSeekbar(
     onDragEnd: (Float) -> Unit,
     modifier: Modifier = Modifier
 ) {
-    var widthPx by remember { mutableIntStateOf(1) }
     var activeFraction by remember { mutableFloatStateOf(progressFraction) }
     val currentOnDragStart by rememberUpdatedState(onDragStart)
     val currentOnDragUpdate by rememberUpdatedState(onDragUpdate)
@@ -814,7 +822,6 @@ private fun SleekPlayerSeekbar(
     Box(
         modifier = modifier
             .height(34.dp)
-            .onSizeChanged { widthPx = it.width.coerceAtLeast(1) }
             .pointerInput(Unit) {
                 awaitEachGesture {
                     val down = awaitFirstDown(requireUnconsumed = false)
@@ -845,66 +852,12 @@ private fun SleekPlayerSeekbar(
         contentAlignment = Alignment.Center
     ) {
         val displayFraction = if (isDragging) activeFraction else progressFraction
-        Canvas(
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(20.dp)
-        ) {
-            val trackHeight = if (isDragging) 5.dp.toPx() else 3.5.dp.toPx()
-            val centerY = size.height / 2f
-            val topY = centerY - trackHeight / 2f
-            val cornerRadius = CornerRadius(trackHeight / 2f, trackHeight / 2f)
-
-            // 1. Background Inactive Track
-            drawRoundRect(
-                color = Color.White.copy(alpha = 0.22f),
-                topLeft = Offset(0f, topY),
-                size = Size(size.width, trackHeight),
-                cornerRadius = cornerRadius
-            )
-
-            // 2. Buffered Track
-            val bufferedW = (size.width * bufferedFraction).coerceIn(0f, size.width)
-            if (bufferedW > 0f) {
-                drawRoundRect(
-                    color = Color.White.copy(alpha = 0.34f),
-                    topLeft = Offset(0f, topY),
-                    size = Size(bufferedW, trackHeight),
-                    cornerRadius = cornerRadius
-                )
-            }
-
-            // 3. Active Gradient Track
-            val activeW = (size.width * displayFraction).coerceIn(0f, size.width)
-            if (activeW > 0f) {
-                drawRoundRect(
-                    brush = Brush.horizontalGradient(
-                        colors = listOf(PlayerPurpleStart, PlayerPurpleEnd),
-                        startX = 0f,
-                        endX = activeW.coerceAtLeast(1f)
-                    ),
-                    topLeft = Offset(0f, topY),
-                    size = Size(activeW, trackHeight),
-                    cornerRadius = cornerRadius
-                )
-            }
-
-            // 4. Glowing White Thumb
-            val thumbCenterX = activeW.coerceIn(0f, size.width)
-            val glowRadius = if (isDragging) 14.dp.toPx() else 11.dp.toPx()
-            val coreRadius = if (isDragging) 7.5.dp.toPx() else 6.dp.toPx()
-
-            drawCircle(
-                color = PlayerPurple.copy(alpha = 0.42f),
-                radius = glowRadius,
-                center = Offset(thumbCenterX, centerY)
-            )
-            drawCircle(
-                color = Color.White,
-                radius = coreRadius,
-                center = Offset(thumbCenterX, centerY)
-            )
-        }
+        PlayerSeekbarCanvas(
+            style = style,
+            progressFraction = displayFraction,
+            bufferedFraction = bufferedFraction,
+            isDragging = isDragging
+        )
     }
 }
 
@@ -912,9 +865,13 @@ private fun SleekPlayerSeekbar(
 private fun PlayerCenterPlayGlassButton(
     isPlaying: Boolean,
     isBuffering: Boolean,
+    accentColor: Color,
     backdrop: Backdrop,
     onClick: () -> Unit
 ) {
+    val accentSoftHighlight = remember(accentColor) { lerp(accentColor, Color.White, 0.45f) }
+    val accentDeepSurface = remember(accentColor) { lerp(accentColor, Color(0xFF101018), 0.78f) }
+    val accentBorderEnd = remember(accentColor) { lerp(accentColor, Color.White, 0.25f) }
     val interactionSource = remember { MutableInteractionSource() }
     val isPressed by interactionSource.collectIsPressedAsState()
     val pressScale by animateFloatAsState(
@@ -939,7 +896,7 @@ private fun PlayerCenterPlayGlassButton(
                 .background(
                     Brush.radialGradient(
                         listOf(
-                            PlayerPurple.copy(alpha = 0.28f),
+                            accentColor.copy(alpha = 0.30f),
                             Color.Transparent
                         )
                     ),
@@ -956,20 +913,20 @@ private fun PlayerCenterPlayGlassButton(
                     blurRadius = 14.dp,
                     refractionHeight = 11.dp,
                     refractionAmount = 24.dp,
-                    surfaceTint = Color(0xFF1A1530).copy(alpha = 0.44f),
-                    fallbackTint = Color(0xFF17132A).copy(alpha = 0.84f),
+                    surfaceTint = accentDeepSurface.copy(alpha = 0.48f),
+                    fallbackTint = accentDeepSurface.copy(alpha = 0.86f),
                     highlightAlpha = 0.82f,
                     shadowRadius = 18.dp,
                     shadowAlpha = 0.50f,
-                    innerShadowColor = Color(0xFFCBB2FF).copy(alpha = 0.24f)
+                    innerShadowColor = accentSoftHighlight.copy(alpha = 0.26f)
                 )
                 .border(
                     width = 1.6.dp,
                     brush = Brush.linearGradient(
                         listOf(
-                            Color(0xFFCBB2FF).copy(alpha = 0.82f),
-                            PlayerPurpleStart.copy(alpha = 0.68f),
-                            PlayerPurpleEnd.copy(alpha = 0.74f)
+                            accentSoftHighlight.copy(alpha = 0.84f),
+                            accentColor.copy(alpha = 0.72f),
+                            accentBorderEnd.copy(alpha = 0.78f)
                         )
                     ),
                     shape = CircleShape
@@ -1008,17 +965,19 @@ private fun GlassControlPill(
     backdrop: Backdrop,
     onClick: () -> Unit
 ) {
+    val activeAccent = ZenithTheme.colors.accent
+    val tintedSurface = remember(activeAccent) { lerp(activeAccent, Color(0xFF14151E), 0.72f) }
     LiquidGlassPillButton(
         backdrop = backdrop,
         onClick = onClick,
         shape = CircleShape,
         isPrimaryGlass = isAccent,
         surfaceTint = if (isAccent) {
-            Color(0xFF281F4D).copy(alpha = 0.52f)
+            tintedSurface.copy(alpha = 0.58f)
         } else {
             Color(0xFF14151E).copy(alpha = 0.44f)
         },
-        fallbackTint = if (isAccent) GlassAccentFill else GlassPillFill,
+        fallbackTint = if (isAccent) tintedSurface.copy(alpha = 0.88f) else GlassPillFill,
         contentPadding = PaddingValues(horizontal = 15.dp, vertical = 8.dp)
     ) {
         Icon(

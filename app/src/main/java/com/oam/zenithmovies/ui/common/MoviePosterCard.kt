@@ -78,10 +78,10 @@ private fun PosterCardContent(
                     modifier = Modifier.fillMaxSize()
                 )
 
-                // Netflix-style TOP 10 Badge in top-right corner
+                // TOP 10 Badge in top-right corner
                 if (isTop10) {
                     Surface(
-                        color = Color(0xFFE50914),
+                        color = zenithColors.accent,
                         shape = RoundedCornerShape(bottomStart = 5.dp, topEnd = 8.dp),
                         modifier = Modifier.align(Alignment.TopEnd)
                     ) {
@@ -91,14 +91,14 @@ private fun PosterCardContent(
                         ) {
                             Text(
                                 text = "TOP",
-                                color = Color.White,
+                                color = zenithColors.onAccent,
                                 fontSize = 7.sp,
                                 fontWeight = FontWeight.ExtraBold,
                                 lineHeight = 8.sp
                             )
                             Text(
                                 text = "10",
-                                color = Color.White,
+                                color = zenithColors.onAccent,
                                 fontSize = 10.sp,
                                 fontWeight = FontWeight.Black,
                                 lineHeight = 10.sp

@@ -81,7 +81,12 @@ class LocalBackupAndRestoreTest {
                     intensityId = "vivid"
                 ),
                 appearance = BackupAppearanceSettings(
-                    immersiveStickyScroll = true
+                    immersiveStickyScroll = true,
+                    seekbarStyleId = PlayerSeekbarStyle.LIQUID_CAPSULE.id,
+                    accentModeId = AppAccentMode.CUSTOM.id,
+                    customAccentArgb = 0xFF00E5FF.toInt(),
+                    liquidGlassEnabled = false,
+                    performanceModeEnabled = true
                 ),
                 downloadMetadata = mapOf(
                     "dl_1" to """{"downloadId":"dl_1","title":"Inception"}"""
@@ -118,6 +123,11 @@ class LocalBackupAndRestoreTest {
         assertEquals("color_glow", settings.ambientBackdrop?.styleId)
         assertEquals("vivid", settings.ambientBackdrop?.intensityId)
         assertEquals(true, settings.appearance?.immersiveStickyScroll)
+        assertEquals(PlayerSeekbarStyle.LIQUID_CAPSULE.id, settings.appearance?.seekbarStyleId)
+        assertEquals(AppAccentMode.CUSTOM.id, settings.appearance?.accentModeId)
+        assertEquals(0xFF00E5FF.toInt(), settings.appearance?.customAccentArgb)
+        assertEquals(false, settings.appearance?.liquidGlassEnabled)
+        assertEquals(true, settings.appearance?.performanceModeEnabled)
         assertEquals("""{"downloadId":"dl_1","title":"Inception"}""", settings.downloadMetadata?.get("dl_1"))
     }
 

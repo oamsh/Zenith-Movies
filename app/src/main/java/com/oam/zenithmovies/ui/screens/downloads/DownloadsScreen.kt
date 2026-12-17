@@ -183,7 +183,7 @@ fun DownloadsScreen(
                 item {
                     Text(
                         text = "DOWNLOADING NOW (${activeDownloads.size})",
-                        color = Color(0xFFE50914),
+                        color = zenithColors.accent,
                         fontSize = 12.sp,
                         fontWeight = FontWeight.Bold,
                         letterSpacing = 0.8.sp,
@@ -326,7 +326,7 @@ fun DownloadsScreen(
                                 Icon(
                                     imageVector = TablerIcons.Trash,
                                     contentDescription = "Delete",
-                                    tint = Color(0xFFE50914),
+                                    tint = zenithColors.accent,
                                     modifier = Modifier.size(20.dp)
                                 )
                             }
@@ -357,7 +357,7 @@ fun DownloadsScreen(
                                     Icon(
                                         imageVector = TablerIcons.Download,
                                         contentDescription = null,
-                                        tint = Color(0xFFE50914),
+                                        tint = zenithColors.accent,
                                         modifier = Modifier.size(46.dp)
                                     )
                                 }
@@ -448,7 +448,7 @@ private fun ActiveDownloadCard(
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Text(
                             text = download.qualityLabel,
-                            color = Color(0xFFE50914),
+                            color = zenithColors.accent,
                             fontSize = 12.sp,
                             fontWeight = FontWeight.SemiBold
                         )
@@ -490,7 +490,7 @@ private fun ActiveDownloadCard(
             val progressFraction = (download.percent / 100f).coerceIn(0f, 1f)
             LinearProgressIndicator(
                 progress = { progressFraction },
-                color = if (download.isPaused) Color(0xFFD99A00) else Color(0xFFE50914),
+                color = if (download.isPaused) Color(0xFFD99A00) else zenithColors.accent,
                 trackColor = zenithColors.divider,
                 modifier = Modifier
                     .fillMaxWidth()
@@ -651,7 +651,7 @@ private fun ActiveDownloadCard(
                         onCancel()
                     },
                     shape = RoundedCornerShape(8.dp),
-                    color = Color(0xFFE50914).copy(alpha = 0.14f)
+                    color = zenithColors.accent.copy(alpha = 0.14f)
                 ) {
                     Row(
                         modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
@@ -660,13 +660,13 @@ private fun ActiveDownloadCard(
                         Icon(
                             imageVector = Icons.Default.Close,
                             contentDescription = "Cancel",
-                            tint = Color(0xFFE50914),
+                            tint = zenithColors.accent,
                             modifier = Modifier.size(14.dp)
                         )
                         Spacer(modifier = Modifier.width(6.dp))
                         Text(
                             text = "Cancel",
-                            color = Color(0xFFE50914),
+                            color = zenithColors.accent,
                             fontSize = 12.sp,
                             fontWeight = FontWeight.SemiBold
                         )
