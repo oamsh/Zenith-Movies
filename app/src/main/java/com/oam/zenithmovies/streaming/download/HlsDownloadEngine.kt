@@ -13,6 +13,7 @@ import android.os.ParcelFileDescriptor
 import android.provider.MediaStore
 import android.util.Log
 import com.oam.zenithmovies.core.network.NetworkClient
+import com.oam.zenithmovies.data.repository.AppearancePreferencesManager
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -96,6 +97,7 @@ class HlsDownloadEngine(
         val outputUri: Uri? = null,
         val filePath: String? = null,
         val totalBytes: Long = 0L,
+        val subtitleFilePath: String? = null,
         val error: Throwable? = null
     )
 
@@ -146,7 +148,8 @@ class HlsDownloadEngine(
         val headers: Map<String, String>,
         val connections: Int,
         val isCancelled: () -> Boolean,
-        val isPaused: () -> Boolean
+        val isPaused: () -> Boolean,
+        val onWaitingForNetwork: (waiting: Boolean, reason: String) -> Unit = { _, _ -> }
     ) {
         val calls: MutableSet<Call> = ConcurrentHashMap.newKeySet()
         val monitor = Object()
@@ -167,6 +170,10 @@ class HlsDownloadEngine(
         audioInfo: String = "",
         headers: Map<String, String> = emptyMap(),
         estimatedSizeBytes: Long = 0L,
+        audioTrackUri: String? = null,
+        subtitleUrl: String? = null,
+        subtitleLabel: String = "",
+        onWaitingForNetwork: (waiting: Boolean, reason: String) -> Unit = { _, _ -> },
         onProgress: (percent: Int, downloadedBytes: Long, totalEstimatedBytes: Long, speedBytesPerSec: Long, currentSegment: Int, totalSegments: Int) -> Unit,
         isCancelled: () -> Boolean,
         isPaused: () -> Boolean = { false }
@@ -177,6 +184,16 @@ class HlsDownloadEngine(
         val audioSuffix = if (sanitizedAudio.isNotBlank()) "_$sanitizedAudio" else ""
         val fileName = "${sanitizedTitle}_${sanitizedQuality}${audioSuffix}.mp4"
         val downloadId = "${sanitizedTitle}_${sanitizedQuality}".lowercase(Locale.ROOT)
+
+        // Wait if Wi-Fi Only / Offline before initiating connections
+        waitForEligibleNetwork(isCancelled, isPaused, onWaitingForNetwork)
+
+        // Download optional offline subtitle sidecar concurrently/upfront
+        val savedSubtitlePath = if (!subtitleUrl.isNullOrBlank()) {
+            downloadOfflineSubtitle(downloadId, subtitleUrl, headers)
+        } else {
+            null
+        }
 
         var activeUrl = downloadUrl
         val activeHeaders = LinkedHashMap(headers)
@@ -249,17 +266,19 @@ class HlsDownloadEngine(
 
             val totalBytes: Long
             if (isHls) {
-                // ENGINE 2: Multi-Worker Concurrent HLS Downloader
-                Log.i(TAG, "Starting Engine 2: HLS Multi-Worker Concurrent Downloader for $fileName")
+                // ENGINE 2: Disk-Backed Resumable Multi-Worker Concurrent HLS Downloader + MediaMuxer
+                Log.i(TAG, "Starting Engine 2: Resumable Multi-Audio HLS Downloader for $fileName")
                 totalBytes = downloadHlsConcurrent(
                     jobId = downloadId,
                     initialContent = probeBodyText,
                     manifestUrl = activeUrl,
                     qualityLabel = qualityLabel,
                     audioInfo = audioInfo,
+                    explicitAudioTrackUri = audioTrackUri,
                     headers = activeHeaders,
                     pfd = pfd,
                     estimatedSizeBytes = estimatedSizeBytes,
+                    onWaitingForNetwork = onWaitingForNetwork,
                     onProgress = onProgress,
                     isCancelled = isCancelled,
                     isPaused = isPaused
@@ -273,7 +292,8 @@ class HlsDownloadEngine(
                     headers = activeHeaders,
                     connections = MAX_CONNECTIONS,
                     isCancelled = isCancelled,
-                    isPaused = isPaused
+                    isPaused = isPaused,
+                    onWaitingForNetwork = onWaitingForNetwork
                 )
                 totalBytes = downloadSegmentedParallel(job, pfd, onProgress)
             }
@@ -286,19 +306,20 @@ class HlsDownloadEngine(
                 success = true,
                 outputUri = if (finalizedFile != null) Uri.fromFile(finalizedFile) else outputUri,
                 filePath = finalizedFile?.absolutePath ?: outputFile?.absolutePath ?: outputUri?.toString(),
-                totalBytes = totalBytes
+                totalBytes = totalBytes,
+                subtitleFilePath = savedSubtitlePath
             )
         } catch (ce: CancellationException) {
             Log.i(TAG, "Download cancelled: ${ce.message}. Cleaning up...")
-            cleanupDestination(pfd, outputUri, outputFile, downloadId)
+            cleanupDestination(pfd, outputUri, outputFile, downloadId, deleteHlsJobDir = true)
             DownloadResult(success = false, outputUri = null, filePath = null, totalBytes = 0L, error = ce)
         } catch (de: DownloadCancelledException) {
             Log.i(TAG, "Download cancelled: ${de.message}. Cleaning up...")
-            cleanupDestination(pfd, outputUri, outputFile, downloadId)
+            cleanupDestination(pfd, outputUri, outputFile, downloadId, deleteHlsJobDir = true)
             DownloadResult(success = false, outputUri = null, filePath = null, totalBytes = 0L, error = de)
         } catch (e: Exception) {
             Log.e(TAG, "Download failed: ${e.message}", e)
-            cleanupDestination(pfd, outputUri, outputFile, downloadId)
+            cleanupDestination(pfd, outputUri, outputFile, downloadId, deleteHlsJobDir = false)
             DownloadResult(success = false, outputUri = null, filePath = null, totalBytes = 0L, error = e)
         }
     }
@@ -452,13 +473,23 @@ class HlsDownloadEngine(
                         }
 
                         val error = lastError
-                        val stalled = System.currentTimeMillis() - lastProgressAt >= STALL_TIMEOUT_MS
-                        if (error != null && (!hasNetwork() || stalled)) throw error
-                        schedule()
+                        val netStatus = currentNetworkStatus()
+                        if (netStatus != DownloadNetworkStatus.OK) {
+                            job.cancelCalls()
+                        } else {
+                            val stalled = System.currentTimeMillis() - lastProgressAt >= STALL_TIMEOUT_MS
+                            if (error != null && (!hasNetwork() || stalled)) throw error
+                            schedule()
+                        }
                         lock.wait(250L)
                     }
 
                     if (job.isCancelled()) throw DownloadCancelledException()
+                    if (currentNetworkStatus() != DownloadNetworkStatus.OK) {
+                        job.cancelCalls()
+                        waitForEligibleNetworkBlocking(job.isCancelled, job.isPaused, job.onWaitingForNetwork)
+                        synchronized(lock) { lastError = null; lastProgressAt = System.currentTimeMillis() }
+                    }
                     while (job.isPaused()) {
                         job.cancelCalls()
                         Thread.sleep(400)
@@ -601,9 +632,12 @@ class HlsDownloadEngine(
             val body = response.body ?: throw IOException("Empty response body")
             val buffer = ByteArray(BUFFER_SIZE)
 
-            body.byteStream().use { input ->
+                    body.byteStream().use { input ->
                 while (true) {
                     if (job.isCancelled()) throw DownloadCancelledException()
+                    if (currentNetworkStatus() != DownloadNetworkStatus.OK) {
+                        waitForEligibleNetworkBlocking(job.isCancelled, job.isPaused, job.onWaitingForNetwork)
+                    }
                     while (job.isPaused()) {
                         Thread.sleep(400)
                         if (job.isCancelled()) throw DownloadCancelledException()
@@ -694,15 +728,18 @@ class HlsDownloadEngine(
         manifestUrl: String,
         qualityLabel: String,
         audioInfo: String,
+        explicitAudioTrackUri: String?,
         headers: Map<String, String>,
         pfd: ParcelFileDescriptor,
         estimatedSizeBytes: Long,
+        onWaitingForNetwork: (waiting: Boolean, reason: String) -> Unit,
         onProgress: (percent: Int, downloaded: Long, total: Long, speed: Long, currentSeg: Int, totalSeg: Int) -> Unit,
         isCancelled: () -> Boolean,
         isPaused: () -> Boolean
     ): Long = withContext(Dispatchers.IO) {
         var mediaPlaylistContent = initialContent
         var mediaPlaylistBaseUrl = manifestUrl
+        var selectedAudioPlaylistUri: String? = explicitAudioTrackUri?.takeIf { it.isNotBlank() }
 
         // Handle Master Playlist & Multi-Audio Detection
         if (HlsPlaylistParser.isMasterPlaylist(initialContent)) {
@@ -713,6 +750,23 @@ class HlsDownloadEngine(
 
             Log.i(TAG, "Selected HLS variant: ${selectedVariant.uri} (${selectedVariant.resolution})")
             mediaPlaylistBaseUrl = selectedVariant.uri
+
+            if (selectedAudioPlaylistUri == null && masterData.audioTracks.isNotEmpty()) {
+                val matchedByLabel = masterData.audioTracks.firstOrNull {
+                    audioInfo.isNotBlank() && (
+                        audioInfo.contains(it.name, ignoreCase = true) ||
+                            (it.language.isNotBlank() && audioInfo.contains(it.language, ignoreCase = true))
+                        )
+                }
+                val matchedByGroup = masterData.audioTracks.firstOrNull {
+                    !selectedVariant.audioGroupId.isNullOrBlank() &&
+                        it.groupId == selectedVariant.audioGroupId &&
+                        it.isDefault
+                } ?: masterData.audioTracks.firstOrNull {
+                    !selectedVariant.audioGroupId.isNullOrBlank() && it.groupId == selectedVariant.audioGroupId
+                }
+                selectedAudioPlaylistUri = (matchedByLabel ?: matchedByGroup ?: masterData.audioTracks.firstOrNull { it.isDefault } ?: masterData.audioTracks.firstOrNull())?.uri
+            }
 
             val variantReq = Request.Builder().url(selectedVariant.uri).apply {
                 headers.forEach { (k, v) -> header(k, v) }
@@ -726,98 +780,175 @@ class HlsDownloadEngine(
             mediaPlaylistContent = variantResp.body?.string().orEmpty()
         }
 
-        // Parse Media Playlist
+        // Parse Video Media Playlist
         val mediaPlaylist = HlsPlaylistParser.parseMediaPlaylist(mediaPlaylistContent, mediaPlaylistBaseUrl)
-        val segments = mediaPlaylist.segments
-        if (segments.isEmpty()) {
+        val videoSegments = mediaPlaylist.segments
+        if (videoSegments.isEmpty()) {
             throw IOException("No playable segments found in HLS media playlist.")
         }
 
-        val totalSegments = segments.size
-        Log.i(TAG, "Ready to download $totalSegments HLS segments concurrently (fMP4=${mediaPlaylist.isFragmentedMp4})")
-
-        val channel = FileOutputStream(pfd.fileDescriptor).channel
-        var totalBytesWritten = 0L
-        val downloadedMap = ConcurrentHashMap<Int, ByteArray>()
-
-        try {
-            // 1. Download Init Segment if fMP4 (#EXT-X-MAP)
-            if (mediaPlaylist.initSegmentUri != null) {
-                if (isCancelled()) throw CancellationException()
-                Log.i(TAG, "Downloading HLS init segment: ${mediaPlaylist.initSegmentUri}")
-                val initReq = Request.Builder().url(mediaPlaylist.initSegmentUri).apply {
+        // Parse optional demuxed Audio Media Playlist
+        val audioMediaPlaylist = if (!selectedAudioPlaylistUri.isNullOrBlank()) {
+            runCatching {
+                val req = Request.Builder().url(selectedAudioPlaylistUri).apply {
                     headers.forEach { (k, v) -> header(k, v) }
                 }.build()
-
-                client.newCall(initReq).execute().use { resp ->
-                    if (!resp.isSuccessful) throw IOException("Failed to download init segment: HTTP ${resp.code}")
-                    val bytes = resp.body?.bytes() ?: throw IOException("Empty init segment body")
-                    val byteBuffer = ByteBuffer.wrap(bytes)
-                    while (byteBuffer.hasRemaining()) {
-                        totalBytesWritten += channel.write(byteBuffer)
-                    }
+                client.newCall(req).execute().use { resp ->
+                    if (resp.isSuccessful) {
+                        val txt = resp.body?.string().orEmpty()
+                        HlsPlaylistParser.parseMediaPlaylist(txt, selectedAudioPlaylistUri)
+                    } else null
                 }
+            }.getOrNull()?.takeIf { it.segments.isNotEmpty() }
+        } else null
+        val audioSegments = audioMediaPlaylist?.segments.orEmpty()
+
+        val totalUnits = videoSegments.size + audioSegments.size
+        val jobDir = HlsResumableJobState.jobWorkDir(context.filesDir, jobId)
+        if (!jobDir.exists()) jobDir.mkdirs()
+
+        val existingState = HlsResumableJobState.loadFromDir(jobDir)?.takeIf {
+            it.videoPlaylistUri == mediaPlaylistBaseUrl && it.totalVideoSegments == videoSegments.size
+        }
+        val completedVideo = java.util.Collections.synchronizedSet(HashSet<Int>())
+        val completedAudio = java.util.Collections.synchronizedSet(HashSet<Int>())
+
+        // Reconcile existing segments on disk for crash/pause-resilient resumption
+        val videoFiles = ArrayList<File>(videoSegments.size)
+        var initialDiskBytes = 0L
+        for (i in videoSegments.indices) {
+            val f = File(jobDir, "v_$i.seg")
+            videoFiles.add(f)
+            if (existingState?.completedVideoIndices?.contains(i) == true && f.exists()) {
+                completedVideo.add(i)
+                initialDiskBytes += f.length()
             }
+        }
+        val audioFiles = ArrayList<File>(audioSegments.size)
+        for (i in audioSegments.indices) {
+            val f = File(jobDir, "a_$i.seg")
+            audioFiles.add(f)
+            if (existingState?.completedAudioIndices?.contains(i) == true && f.exists()) {
+                completedAudio.add(i)
+                initialDiskBytes += f.length()
+            }
+        }
 
-            // 2. High-Performance Direct-Stream Worker Pool
-            // Uses an in-memory bounded queue (max 8 segments in RAM = ~16 MB total)
-            // Eliminates all temporary disk files, avoiding ENOENT errors, cache eviction, and disk thrashing!
-            val completedSegments = AtomicInteger(0)
-            val downloadedBytesCounter = AtomicLong(totalBytesWritten)
-            val nextJobIndex = AtomicInteger(0)
-            val activeWorkerCount = AtomicInteger(0)
-            val workerLimit = AtomicInteger(HLS_PARALLEL_WORKERS.coerceAtMost(totalSegments))
-            val isFailed = AtomicBoolean(false)
-            var failureException: Exception? = null
+        val vInitFile = if (mediaPlaylist.initSegmentUri != null) {
+            val f = File(jobDir, "v_init.seg")
+            if (!f.exists() || f.length() == 0L) {
+                if (isCancelled()) throw CancellationException()
+                waitForEligibleNetwork(isCancelled, isPaused, onWaitingForNetwork)
+                downloadBinaryFile(mediaPlaylist.initSegmentUri, headers, f, unwrapTs = false)
+            }
+            initialDiskBytes += f.length()
+            f
+        } else null
 
-            val segmentLock = Object()
+        val aInitFile = if (audioMediaPlaylist?.initSegmentUri != null) {
+            val f = File(jobDir, "a_init.seg")
+            if (!f.exists() || f.length() == 0L) {
+                if (isCancelled()) throw CancellationException()
+                waitForEligibleNetwork(isCancelled, isPaused, onWaitingForNetwork)
+                downloadBinaryFile(audioMediaPlaylist.initSegmentUri, headers, f, unwrapTs = false)
+            }
+            initialDiskBytes += f.length()
+            f
+        } else null
 
-            var nextWriteIndex = 0
-            var lastProgressTime = System.currentTimeMillis()
-            var previousBytesReported = totalBytesWritten
+        Log.i(
+            TAG,
+            "HLS job $jobId: ${videoSegments.size} video + ${audioSegments.size} audio segments " +
+                "(resumed ${completedVideo.size + completedAudio.size}/$totalUnits from disk)"
+        )
 
-            // Launch parallel segment workers
-            for (w in 0 until workerLimit.get()) {
+        val downloadedBytesCounter = AtomicLong(initialDiskBytes)
+        val completedCounter = AtomicInteger(completedVideo.size + completedAudio.size)
+        val nextTaskCursor = AtomicInteger(0)
+        val workerLimit = AtomicInteger(HLS_PARALLEL_WORKERS.coerceAtMost(totalUnits.coerceAtLeast(1)))
+        val checkpointLock = Object()
+
+        fun checkpointState() {
+            synchronized(checkpointLock) {
+                val vCopy = synchronized(completedVideo) { completedVideo.toSet() }
+                val aCopy = synchronized(completedAudio) { completedAudio.toSet() }
+                HlsResumableJobState.saveToDir(
+                    jobDir,
+                    HlsResumableJobState(
+                        jobId = jobId,
+                        manifestUrl = manifestUrl,
+                        videoPlaylistUri = mediaPlaylistBaseUrl,
+                        audioPlaylistUri = selectedAudioPlaylistUri.orEmpty(),
+                        totalVideoSegments = videoSegments.size,
+                        totalAudioSegments = audioSegments.size,
+                        completedVideoIndices = vCopy,
+                        completedAudioIndices = aCopy,
+                        videoBytesDownloaded = downloadedBytesCounter.get(),
+                        audioBytesDownloaded = 0L
+                    )
+                )
+            }
+        }
+
+        // Remaining tasks list: first uncompleted video segments, then uncompleted audio segments
+        data class SegTask(val isAudio: Boolean, val index: Int, val uri: String, val destFile: File)
+        val remainingTasks = ArrayList<SegTask>(totalUnits).apply {
+            for (i in videoSegments.indices) {
+                if (!completedVideo.contains(i)) add(SegTask(false, i, videoSegments[i].uri, videoFiles[i]))
+            }
+            for (i in audioSegments.indices) {
+                if (!completedAudio.contains(i)) add(SegTask(true, i, audioSegments[i].uri, audioFiles[i]))
+            }
+        }
+
+        val workersDoneLock = Object()
+        val activeWorkerCount = AtomicInteger(0)
+        val workerCount = workerLimit.get().coerceAtMost(remainingTasks.size.coerceAtLeast(1))
+
+        if (remainingTasks.isNotEmpty()) {
+            for (w in 0 until workerCount) {
                 executor.execute {
                     activeWorkerCount.incrementAndGet()
                     try {
-                        while (!isCancelled() && !isFailed.get()) {
+                        while (!isCancelled()) {
+                            waitForEligibleNetworkBlocking(isCancelled, isPaused, onWaitingForNetwork)
                             while (isPaused()) {
+                                checkpointState()
                                 Thread.sleep(400)
                                 if (isCancelled()) return@execute
                             }
 
-                            // Flow control: bound memory by keeping at most 16 segments ahead of writer (~24 MB RAM max)
-                            while (nextJobIndex.get() - nextWriteIndex > 16 && !isCancelled() && !isFailed.get()) {
-                                Thread.sleep(50)
-                            }
+                            val cursor = nextTaskCursor.getAndIncrement()
+                            if (cursor >= remainingTasks.size) break
+                            val task = remainingTasks[cursor]
 
-                            val idx = nextJobIndex.getAndIncrement()
-                            if (idx >= totalSegments) break
-
-                            val seg = segments[idx]
                             var attempt = 0
                             var segSuccess = false
-
-                            while (attempt < MAX_SEGMENT_RETRIES && !segSuccess && !isCancelled() && !isFailed.get()) {
+                            while (attempt < MAX_SEGMENT_RETRIES && !segSuccess && !isCancelled()) {
+                                waitForEligibleNetworkBlocking(isCancelled, isPaused, onWaitingForNetwork)
                                 attempt++
                                 try {
-                                    val req = Request.Builder().url(seg.uri).apply {
+                                    val req = Request.Builder().url(task.uri).apply {
                                         headers.forEach { (k, v) -> header(k, v) }
                                     }.build()
-
                                     segmentClient.newCall(req).execute().use { resp ->
                                         if (resp.isSuccessful) {
                                             val rawBytes = resp.body?.bytes() ?: throw IOException("Empty body")
                                             val bytes = HlsSegmentSanitizer.unwrapTsBytes(rawBytes)
+                                            val tmp = File(jobDir, "${task.destFile.name}.tmp")
+                                            tmp.writeBytes(bytes)
+                                            if (task.destFile.exists()) task.destFile.delete()
+                                            tmp.renameTo(task.destFile)
+
                                             downloadedBytesCounter.addAndGet(bytes.size.toLong())
-                                            downloadedMap[idx] = bytes
+                                            if (task.isAudio) completedAudio.add(task.index) else completedVideo.add(task.index)
+                                            val doneNow = completedCounter.incrementAndGet()
+                                            if (doneNow % 10 == 0) checkpointState()
                                             segSuccess = true
-                                            synchronized(segmentLock) { segmentLock.notifyAll() }
                                         } else if (resp.code == 429 || resp.code == 503) {
                                             if (resp.code == 429) {
                                                 com.oam.zenithmovies.core.network.RemoteSourceFailures.record(
-                                                    seg.uri,
+                                                    task.uri,
                                                     resp.code,
                                                     resp.header("Retry-After")
                                                 )
@@ -828,102 +959,91 @@ class HlsDownloadEngine(
                                             Thread.sleep(300L * attempt)
                                         }
                                     }
-                                } catch (e: Exception) {
-                                    if (attempt < MAX_SEGMENT_RETRIES) {
-                                        Thread.sleep(300L * attempt)
-                                    }
+                                } catch (_: Exception) {
+                                    if (attempt < MAX_SEGMENT_RETRIES) Thread.sleep(300L * attempt)
                                 }
                             }
 
-                            // GUARANTEE: If all retries failed (network error, 404, 503, 429, etc.),
-                            // ALWAYS populate downloadedMap[idx] with empty bytes so the Sequential Writer NEVER hangs!
-                            if (!segSuccess && !isCancelled() && !isFailed.get()) {
-                                Log.w(TAG, "Segment $idx failed after $MAX_SEGMENT_RETRIES attempts. Skipping gap to preserve full movie download.")
-                                downloadedMap[idx] = ByteArray(0)
-                                synchronized(segmentLock) { segmentLock.notifyAll() }
+                            if (!segSuccess && !isCancelled()) {
+                                // Preserve forward progress even if 1 segment 404s permanently
+                                task.destFile.writeBytes(ByteArray(0))
+                                if (task.isAudio) completedAudio.add(task.index) else completedVideo.add(task.index)
+                                completedCounter.incrementAndGet()
                             }
                         }
                     } finally {
                         activeWorkerCount.decrementAndGet()
-                        synchronized(segmentLock) { segmentLock.notifyAll() }
+                        synchronized(workersDoneLock) { workersDoneLock.notifyAll() }
                     }
                 }
             }
 
-            // Sequential Writer: Streams downloaded chunks to FileChannel in exact sequence 0, 1, 2, ...
-            var writerStallTimer = 0L
-
-            while (nextWriteIndex < totalSegments) {
+            var lastProgressTime = System.currentTimeMillis()
+            var prevBytesReported = downloadedBytesCounter.get()
+            while (activeWorkerCount.get() > 0) {
                 if (isCancelled()) throw CancellationException()
-                while (isPaused()) {
-                    delay(400)
-                    if (isCancelled()) throw CancellationException()
+                val now = System.currentTimeMillis()
+                val elapsed = now - lastProgressTime
+                if (elapsed >= PROGRESS_INTERVAL_MS) {
+                    val curBytes = downloadedBytesCounter.get()
+                    val doneSegs = completedCounter.get().coerceAtMost(totalUnits)
+                    val speed = (((curBytes - prevBytesReported) * 1000.0) / max(1L, elapsed)).toLong().coerceAtLeast(0L)
+                    val pct = ((doneSegs.toDouble() / totalUnits.coerceAtLeast(1)) * 96.0).toInt().coerceIn(0, 96)
+                    val dynTotal = if (doneSegs >= 5) {
+                        ((curBytes.toDouble() / doneSegs) * totalUnits).toLong()
+                    } else if (estimatedSizeBytes > 0L) {
+                        estimatedSizeBytes
+                    } else {
+                        totalUnits * 1_100_000L
+                    }
+                    onProgress(pct, curBytes, max(curBytes, dynTotal), speed, doneSegs, totalUnits)
+                    lastProgressTime = now
+                    prevBytesReported = curBytes
                 }
-                if (isFailed.get()) {
-                    throw failureException ?: IOException("Segment download worker failed.")
-                }
-
-                val segBytes = downloadedMap.remove(nextWriteIndex)
-                if (segBytes != null) {
-                    writerStallTimer = 0L // reset stall watchdog
-                    if (segBytes.isNotEmpty()) {
-                        val byteBuffer = ByteBuffer.wrap(segBytes)
-                        while (byteBuffer.hasRemaining()) {
-                            totalBytesWritten += channel.write(byteBuffer)
-                        }
-                    }
-                    val completed = completedSegments.incrementAndGet()
-                    nextWriteIndex++
-
-                    if (completed % 25 == 0 && workerLimit.get() < HLS_PARALLEL_WORKERS) {
-                        workerLimit.incrementAndGet()
-                    }
-
-                    val now = System.currentTimeMillis()
-                    val elapsed = now - lastProgressTime
-                    if (elapsed >= PROGRESS_INTERVAL_MS || nextWriteIndex == totalSegments) {
-                        val currentBytes = downloadedBytesCounter.get()
-                        val speed = (((currentBytes - previousBytesReported) * 1000.0) / max(1L, elapsed)).toLong()
-                        val percent = ((completed.toDouble() / totalSegments) * 100).toInt().coerceIn(0, 100)
-
-                        // Accurate dynamic total size: scales dynamically with actual downloaded bytes
-                        val dynamicTotalBytes = if (completed >= 5) {
-                            val avgBytesPerSeg = currentBytes.toDouble() / completed
-                            (avgBytesPerSeg * totalSegments).toLong()
-                        } else if (estimatedSizeBytes > 0) {
-                            estimatedSizeBytes
-                        } else {
-                            totalSegments * 1_200_000L
-                        }
-                        val finalTotal = max(currentBytes, dynamicTotalBytes)
-
-                        onProgress(percent, currentBytes, finalTotal, speed, completed, totalSegments)
-                        lastProgressTime = now
-                        previousBytesReported = currentBytes
-                    }
-                } else {
-                    // Wait for worker to finish downloading the next required segment
-                    if (writerStallTimer == 0L) {
-                        writerStallTimer = System.currentTimeMillis()
-                    } else if (System.currentTimeMillis() - writerStallTimer > 8000L) {
-                        Log.w(TAG, "Writer detected stall on segment $nextWriteIndex (> 8s). Skipping gap to resume pipeline.")
-                        downloadedMap[nextWriteIndex] = ByteArray(0)
-                        writerStallTimer = 0L
-                        synchronized(segmentLock) { segmentLock.notifyAll() }
-                    }
-
-                    synchronized(segmentLock) {
-                        segmentLock.wait(200)
-                    }
-                }
+                synchronized(workersDoneLock) { workersDoneLock.wait(250L) }
             }
-
-            channel.force(true)
-            pfd.fileDescriptor.sync()
-            return@withContext totalBytesWritten
-        } finally {
-            downloadedMap.clear()
         }
+
+        if (isCancelled()) throw CancellationException()
+        checkpointState()
+
+        // Assemble video + optional demuxed audio streams and stitch into single MP4 via MediaMuxer
+        onProgress(97, downloadedBytesCounter.get(), max(downloadedBytesCounter.get(), estimatedSizeBytes), 0L, totalUnits, totalUnits)
+        val mergedVideo = File(jobDir, "video_merged.bin")
+        val mergedAudio = if (audioFiles.isNotEmpty()) File(jobDir, "audio_merged.bin") else null
+        HlsMuxerHelper.concatenateSegments(vInitFile, videoFiles, mergedVideo)
+        if (mergedAudio != null) {
+            HlsMuxerHelper.concatenateSegments(aInitFile, audioFiles, mergedAudio)
+        }
+
+        val tempMuxedMp4 = File(jobDir, "muxed_output.mp4")
+        var finalBytesWritten = HlsMuxerHelper.muxTracksToMp4(
+            videoInput = mergedVideo,
+            audioInput = mergedAudio,
+            tempOutputFile = tempMuxedMp4,
+            destinationPfd = pfd
+        )
+
+        if (finalBytesWritten <= 0L) {
+            // Fallback: write assembled video stream directly if container could not be remuxed
+            var copied = 0L
+            ParcelFileDescriptor.AutoCloseOutputStream(ParcelFileDescriptor.dup(pfd.fileDescriptor)).use { destOut ->
+                mergedVideo.inputStream().use { srcIn ->
+                    val buf = ByteArray(256 * 1024)
+                    var r: Int
+                    while (srcIn.read(buf).also { r = it } != -1) {
+                        destOut.write(buf, 0, r)
+                        copied += r
+                    }
+                }
+                destOut.flush()
+            }
+            finalBytesWritten = copied
+        }
+
+        runCatching { pfd.fileDescriptor.sync() }
+        runCatching { jobDir.deleteRecursively() }
+        finalBytesWritten
     }
 
     // =========================================================================
@@ -983,14 +1103,131 @@ class HlsDownloadEngine(
         }
     }
 
-    private fun cleanupDestination(pfd: ParcelFileDescriptor?, uri: Uri?, file: File?, downloadId: String) {
+    private fun cleanupDestination(
+        pfd: ParcelFileDescriptor?,
+        uri: Uri?,
+        file: File?,
+        downloadId: String,
+        deleteHlsJobDir: Boolean = true
+    ) {
         try { pfd?.close() } catch (_: Exception) {}
         try {
             if (file != null && file.exists()) {
                 file.delete()
             }
         } catch (_: Exception) {}
-        clearMetadata(downloadId)
+        if (deleteHlsJobDir) {
+            runCatching {
+                val jobDir = HlsResumableJobState.jobWorkDir(context.filesDir, downloadId)
+                if (jobDir.exists()) jobDir.deleteRecursively()
+            }
+            clearMetadata(downloadId)
+        }
+    }
+
+    private fun downloadBinaryFile(url: String, headers: Map<String, String>, dest: File, unwrapTs: Boolean) {
+        val req = Request.Builder().url(url).apply {
+            headers.forEach { (k, v) -> header(k, v) }
+        }.build()
+        client.newCall(req).execute().use { resp ->
+            if (!resp.isSuccessful) throw IOException("Failed to fetch $url: HTTP ${resp.code}")
+            val raw = resp.body?.bytes() ?: throw IOException("Empty binary body for $url")
+            val finalBytes = if (unwrapTs) HlsSegmentSanitizer.unwrapTsBytes(raw) else raw
+            dest.writeBytes(finalBytes)
+        }
+    }
+
+    private fun downloadOfflineSubtitle(downloadId: String, subtitleUrl: String, headers: Map<String, String>): String? {
+        return runCatching {
+            val req = Request.Builder().url(subtitleUrl).apply {
+                headers.forEach { (k, v) -> header(k, v) }
+            }.build()
+            client.newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful) return@runCatching null
+                val raw = resp.body?.string().orEmpty()
+                if (raw.isBlank()) return@runCatching null
+                val cleanVtt = convertToVttIfNeeded(raw)
+                val subDir = File(context.filesDir, "offline_subtitles")
+                if (!subDir.exists()) subDir.mkdirs()
+                val safeId = downloadId.replace(Regex("""[^\w.-]"""), "_")
+                val subFile = File(subDir, "${safeId}.vtt")
+                subFile.writeText(cleanVtt)
+                subFile.absolutePath
+            }
+        }.onFailure { e ->
+            Log.w(TAG, "Offline subtitle download failed ($subtitleUrl): ${e.message}")
+        }.getOrNull()
+    }
+
+    private fun convertToVttIfNeeded(raw: String): String {
+        val trimmed = raw.removePrefix("\uFEFF").trim()
+        if (trimmed.startsWith("WEBVTT", ignoreCase = true)) return trimmed
+        val normalized = trimmed.replace(Regex("""(\d{2}:\d{2}:\d{2}),(\d{3})"""), "$1.$2")
+        return "WEBVTT\n\n$normalized"
+    }
+
+    private fun currentNetworkStatus(): DownloadNetworkStatus {
+        val network = connectivityManager.activeNetwork
+        val caps = network?.let { connectivityManager.getNetworkCapabilities(it) }
+        val hasInternet = caps != null &&
+            caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) &&
+            caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)
+        val isUnmeteredWifi = caps != null && (
+            caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_METERED) ||
+                caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)
+            )
+        val wifiOnly = AppearancePreferencesManager.getInstance(context).currentConfig.wifiOnlyDownloads
+        return DownloadNetworkPolicy.evaluate(
+            hasValidatedInternet = hasInternet,
+            isUnmeteredOrWifi = isUnmeteredWifi,
+            wifiOnlyEnabled = wifiOnly
+        )
+    }
+
+    private suspend fun waitForEligibleNetwork(
+        isCancelled: () -> Boolean,
+        isPaused: () -> Boolean,
+        onWaitingForNetwork: (waiting: Boolean, reason: String) -> Unit
+    ) {
+        var announced = false
+        while (true) {
+            if (isCancelled()) throw CancellationException()
+            val status = currentNetworkStatus()
+            if (status == DownloadNetworkStatus.OK) {
+                if (announced) onWaitingForNetwork(false, "")
+                return
+            }
+            if (!announced) {
+                onWaitingForNetwork(true, status.waitingMessage)
+                announced = true
+            } else {
+                onWaitingForNetwork(true, status.waitingMessage)
+            }
+            if (isPaused()) {
+                delay(500)
+                continue
+            }
+            delay(1000)
+        }
+    }
+
+    private fun waitForEligibleNetworkBlocking(
+        isCancelled: () -> Boolean,
+        isPaused: () -> Boolean,
+        onWaitingForNetwork: (waiting: Boolean, reason: String) -> Unit
+    ) {
+        var announced = false
+        while (true) {
+            if (isCancelled()) throw DownloadCancelledException()
+            val status = currentNetworkStatus()
+            if (status == DownloadNetworkStatus.OK) {
+                if (announced) onWaitingForNetwork(false, "")
+                return
+            }
+            onWaitingForNetwork(true, status.waitingMessage)
+            announced = true
+            Thread.sleep(1000)
+        }
     }
 
     private fun buildRangeRequest(job: HttpJob, start: Long, lastByte: Long?, validator: String?): Request {

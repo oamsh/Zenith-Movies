@@ -82,7 +82,9 @@ data class AppearancePreferencesConfig(
     val accentMode: AppAccentMode = AppAccentMode.DEFAULT_RED,
     val customAccentArgb: Int = MaterialYouAccentResolver.DEFAULT_RED_ARGB,
     val liquidGlassEnabled: Boolean = true,
-    val performanceModeEnabled: Boolean = false
+    val performanceModeEnabled: Boolean = false,
+    val cinemaFrameRateMatching: Boolean = true,
+    val wifiOnlyDownloads: Boolean = false
 )
 
 /**
@@ -108,7 +110,9 @@ class AppearancePreferencesManager private constructor(context: Context) {
             accentModeId = prefs.getString(KEY_ACCENT_MODE, AppAccentMode.DEFAULT_RED.id),
             customAccentArgb = prefs.getInt(KEY_CUSTOM_ACCENT_ARGB, MaterialYouAccentResolver.DEFAULT_RED_ARGB),
             liquidGlassEnabled = prefs.getBoolean(KEY_LIQUID_GLASS_ENABLED, true),
-            performanceModeEnabled = prefs.getBoolean(KEY_PERFORMANCE_MODE, false)
+            performanceModeEnabled = prefs.getBoolean(KEY_PERFORMANCE_MODE, false),
+            cinemaFrameRateMatching = prefs.getBoolean(KEY_CINEMA_FRAMERATE_MATCHING, true),
+            wifiOnlyDownloads = prefs.getBoolean(KEY_WIFI_ONLY_DOWNLOADS, false)
         )
     }
 
@@ -149,6 +153,16 @@ class AppearancePreferencesManager private constructor(context: Context) {
         _configFlow.value = _configFlow.value.copy(performanceModeEnabled = enabled)
     }
 
+    fun setCinemaFrameRateMatching(enabled: Boolean) {
+        prefs.edit().putBoolean(KEY_CINEMA_FRAMERATE_MATCHING, enabled).apply()
+        _configFlow.value = _configFlow.value.copy(cinemaFrameRateMatching = enabled)
+    }
+
+    fun setWifiOnlyDownloads(enabled: Boolean) {
+        prefs.edit().putBoolean(KEY_WIFI_ONLY_DOWNLOADS, enabled).apply()
+        _configFlow.value = _configFlow.value.copy(wifiOnlyDownloads = enabled)
+    }
+
     companion object {
         private const val PREFS_NAME = "zenith_appearance_prefs"
         private const val KEY_IMMERSIVE_SCROLL = "immersive_sticky_scroll"
@@ -157,6 +171,8 @@ class AppearancePreferencesManager private constructor(context: Context) {
         private const val KEY_CUSTOM_ACCENT_ARGB = "app_custom_accent_argb"
         private const val KEY_LIQUID_GLASS_ENABLED = "liquid_glass_enabled"
         private const val KEY_PERFORMANCE_MODE = "performance_mode_enabled"
+        private const val KEY_CINEMA_FRAMERATE_MATCHING = "cinema_framerate_matching"
+        private const val KEY_WIFI_ONLY_DOWNLOADS = "wifi_only_downloads"
 
         @Volatile
         private var instance: AppearancePreferencesManager? = null
@@ -173,7 +189,9 @@ class AppearancePreferencesManager private constructor(context: Context) {
             accentModeId: String? = null,
             customAccentArgb: Int = MaterialYouAccentResolver.DEFAULT_RED_ARGB,
             liquidGlassEnabled: Boolean = true,
-            performanceModeEnabled: Boolean = false
+            performanceModeEnabled: Boolean = false,
+            cinemaFrameRateMatching: Boolean = true,
+            wifiOnlyDownloads: Boolean = false
         ): AppearancePreferencesConfig {
             return AppearancePreferencesConfig(
                 immersiveStickyScroll = immersiveStickyScroll,
@@ -181,7 +199,9 @@ class AppearancePreferencesManager private constructor(context: Context) {
                 accentMode = AppAccentMode.fromId(accentModeId),
                 customAccentArgb = MaterialYouAccentResolver.sanitizeCustomAccentForDarkUi(customAccentArgb),
                 liquidGlassEnabled = liquidGlassEnabled,
-                performanceModeEnabled = performanceModeEnabled
+                performanceModeEnabled = performanceModeEnabled,
+                cinemaFrameRateMatching = cinemaFrameRateMatching,
+                wifiOnlyDownloads = wifiOnlyDownloads
             )
         }
     }

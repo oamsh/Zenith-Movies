@@ -271,6 +271,19 @@ fun MovieDetailsScreen(
                         }
 
                         multiJob.join()
+                        val finalSnapshot = synchronized(lock) { collected.toList() }
+                        if (finalSnapshot.isNotEmpty() && !com.oam.zenithmovies.data.repository.AppearancePreferencesManager.getInstance(context).currentConfig.performanceModeEnabled) {
+                            runCatching {
+                                com.oam.zenithmovies.streaming.engine.StreamFastArbiter.preWarmCandidates(
+                                    candidates = MultiProviderResolver.sortStreams(
+                                        streams = finalSnapshot,
+                                        preferredAudio = if (prefersHindi) "Hindi" else "English"
+                                    ),
+                                    preferredAudio = if (prefersHindi) "Hindi" else "English",
+                                    maxProbes = 4
+                                )
+                            }
+                        }
                         withContext(Dispatchers.Main) {
                             isReleasesLoading = false
                         }

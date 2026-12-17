@@ -77,7 +77,12 @@ import com.kyant.backdrop.backdrops.rememberLayerBackdrop
 import com.oam.zenithmovies.core.haptics.ZenithHaptics
 import com.oam.zenithmovies.streaming.download.DownloadManagerHelper
 import com.oam.zenithmovies.streaming.download.DownloadQualityOption
+import com.oam.zenithmovies.streaming.download.DownloadTracker
+import com.oam.zenithmovies.streaming.download.ProbedHlsAudioTrack
+import com.oam.zenithmovies.streaming.download.ProbedHlsMasterResult
+import com.oam.zenithmovies.streaming.download.StreamSizeProber
 import com.oam.zenithmovies.streaming.model.StreamItem
+import com.oam.zenithmovies.streaming.model.SubtitleItem
 import com.oam.zenithmovies.streaming.player.NativePlayerEngine
 import com.oam.zenithmovies.ui.common.LiquidGlassCircleBadge
 import com.oam.zenithmovies.ui.common.LiquidGlassDarkCanvas
@@ -231,7 +236,119 @@ private fun DownloadDialogCard(
     val currentSource = sources.getOrNull(selectedSourceIndex) ?: sources.firstOrNull()
 
     var selectedQualityIndex by remember(currentSource) { mutableIntStateOf(0) }
-    val currentQuality = currentSource?.qualities?.getOrNull(selectedQualityIndex)
+    var probedProgressiveSizes by remember(currentSource) { mutableStateOf<Map<String, Long>>(emptyMap()) }
+    var probedHlsMaster by remember(currentSource) { mutableStateOf<ProbedHlsMasterResult?>(null) }
+    var isProbingSizes by remember(currentSource) { mutableStateOf(false) }
+    var selectedHlsAudioIdx by remember(currentSource, probedHlsMaster) { mutableIntStateOf(0) }
+
+    val availableSubtitles = remember(stream, allStreams) {
+        val rawSubs = (listOfNotNull(stream) + allStreams)
+            .flatMap { it.subtitles }
+            .filter { it.url.startsWith("http", ignoreCase = true) }
+            .distinctBy { it.label?.lowercase() ?: it.url }
+        listOf<SubtitleItem?>(null) + rawSubs
+    }
+    var selectedSubtitleIdx by remember { mutableIntStateOf(0) }
+
+    LaunchedEffect(currentSource) {
+        val src = currentSource ?: return@LaunchedEffect
+        isProbingSizes = true
+        probedHlsMaster = null
+        probedProgressiveSizes = emptyMap()
+        try {
+            val firstOpt = src.qualities.firstOrNull()
+            val isHlsSource = firstOpt != null && (
+                firstOpt.format.contains("HLS", ignoreCase = true) ||
+                    firstOpt.downloadUrl.contains(".m3u8", ignoreCase = true)
+                )
+            if (isHlsSource) {
+                val hlsRes = StreamSizeProber.probeHlsMaster(
+                    manifestUrl = firstOpt!!.downloadUrl,
+                    headers = firstOpt.headers,
+                    fallbackDurationMs = durationMs
+                )
+                if (hlsRes != null) {
+                    probedHlsMaster = hlsRes
+                    val defIdx = hlsRes.audioTracks.indexOfFirst { it.isDefault }.takeIf { it >= 0 } ?: 0
+                    selectedHlsAudioIdx = defIdx
+                }
+            } else {
+                val probedMap = HashMap<String, Long>()
+                for (q in src.qualities.take(6)) {
+                    val res = StreamSizeProber.probeProgressiveSize(q.downloadUrl, q.headers)
+                    if (res.bytes > 0L) {
+                        probedMap[q.downloadUrl] = res.bytes
+                    }
+                }
+                probedProgressiveSizes = probedMap
+            }
+        } finally {
+            isProbingSizes = false
+        }
+    }
+
+    val effectiveQualities = remember(currentSource, probedProgressiveSizes, probedHlsMaster) {
+        val baseList = currentSource?.qualities.orEmpty()
+        val hls = probedHlsMaster
+        if (hls != null && hls.variants.isNotEmpty() && baseList.isNotEmpty()) {
+            val template = baseList.first()
+            hls.variants.map { variant ->
+                val szBytes = variant.estimatedBytes.takeIf { it > 0L } ?: template.estimatedSizeBytes
+                DownloadQualityOption(
+                    label = variant.label,
+                    resolution = "${variant.resolution} · HLS (.m3u8)",
+                    bitrateText = if (variant.bandwidth > 0L) {
+                        String.format(java.util.Locale.US, "%.1f Mbps", variant.bandwidth / 1_000_000.0)
+                    } else template.bitrateText,
+                    estimatedSizeText = DownloadTracker.DownloadItemState.formatBytes(szBytes),
+                    estimatedSizeBytes = szBytes,
+                    downloadUrl = hls.masterUrl,
+                    headers = template.headers,
+                    format = "HLS (.m3u8)",
+                    audioInfo = template.audioInfo,
+                    providerName = template.providerName
+                )
+            }
+        } else {
+            baseList.map { opt ->
+                val exactBytes = probedProgressiveSizes[opt.downloadUrl]
+                if (exactBytes != null && exactBytes > 0L) {
+                    opt.copy(
+                        estimatedSizeBytes = exactBytes,
+                        estimatedSizeText = DownloadTracker.DownloadItemState.formatBytes(exactBytes)
+                    )
+                } else {
+                    opt
+                }
+            }
+        }
+    }
+
+    val selectedHlsAudio: ProbedHlsAudioTrack? = probedHlsMaster?.audioTracks?.getOrNull(selectedHlsAudioIdx)
+    val selectedSubtitle: SubtitleItem? = availableSubtitles.getOrNull(selectedSubtitleIdx)
+    val baseQuality = effectiveQualities.getOrNull(selectedQualityIndex) ?: effectiveQualities.firstOrNull()
+    val currentQuality = remember(baseQuality, selectedHlsAudio, selectedSubtitle) {
+        baseQuality?.let { q ->
+            val combinedBytes = q.estimatedSizeBytes + (selectedHlsAudio?.estimatedBytes ?: 0L)
+            val resolvedAudio = selectedHlsAudio?.let { track ->
+                if (track.language.isNotBlank() && !track.label.contains(track.language, true)) {
+                    "${track.label} (${track.language.uppercase()})"
+                } else {
+                    track.label
+                }
+            } ?: q.audioInfo
+            q.copy(
+                estimatedSizeBytes = combinedBytes,
+                estimatedSizeText = if (combinedBytes > 0L) {
+                    DownloadTracker.DownloadItemState.formatBytes(combinedBytes)
+                } else q.estimatedSizeText,
+                audioInfo = resolvedAudio,
+                audioTrackUri = selectedHlsAudio?.uri,
+                subtitleUrl = selectedSubtitle?.url,
+                subtitleLabel = selectedSubtitle?.label.orEmpty()
+            )
+        }
+    }
 
     val cardSurfaceBackdrop = rememberLayerBackdrop()
 
@@ -459,17 +576,32 @@ private fun DownloadDialogCard(
                     }
 
                     // 3. Quality & Multi-Language Audio Header
-                    Text(
-                        text = "AVAILABLE QUALITIES & AUDIO",
-                        color = Color(0xFF989AB0),
-                        fontSize = 10.5.sp,
-                        fontWeight = FontWeight.Bold,
-                        letterSpacing = 0.9.sp,
-                        modifier = Modifier.padding(bottom = 8.dp)
-                    )
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(bottom = 8.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = "AVAILABLE QUALITIES & AUDIO",
+                            color = Color(0xFF989AB0),
+                            fontSize = 10.5.sp,
+                            fontWeight = FontWeight.Bold,
+                            letterSpacing = 0.9.sp
+                        )
+                        if (isProbingSizes) {
+                            Text(
+                                text = "Probing exact sizes...",
+                                color = Color(0xFF60A5FA),
+                                fontSize = 10.5.sp,
+                                fontWeight = FontWeight.Medium
+                            )
+                        }
+                    }
 
                     // 4. Quality Options List
-                    val qualities = currentSource?.qualities.orEmpty()
+                    val qualities = effectiveQualities
                     if (qualities.isEmpty()) {
                         Box(
                             modifier = Modifier
@@ -487,7 +619,7 @@ private fun DownloadDialogCard(
                         LazyColumn(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .heightIn(max = 260.dp),
+                                .heightIn(max = 220.dp),
                             verticalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
                             itemsIndexed(qualities) { idx, option ->
@@ -500,6 +632,109 @@ private fun DownloadDialogCard(
                                         selectedQualityIndex = idx
                                     }
                                 )
+                            }
+                        }
+                    }
+
+                    // 4b. Demuxed HLS Multi-Audio Selector (when #EXT-X-MEDIA audio tracks exist)
+                    val hlsAudioList = probedHlsMaster?.audioTracks.orEmpty()
+                    if (hlsAudioList.isNotEmpty()) {
+                        Spacer(modifier = Modifier.height(12.dp))
+                        Text(
+                            text = "AUDIO TRACK (${hlsAudioList.size})",
+                            color = Color(0xFF989AB0),
+                            fontSize = 10.5.sp,
+                            fontWeight = FontWeight.Bold,
+                            letterSpacing = 0.9.sp,
+                            modifier = Modifier.padding(bottom = 6.dp)
+                        )
+                        LazyRow(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            itemsIndexed(hlsAudioList) { idx, audio ->
+                                val isSel = idx == selectedHlsAudioIdx
+                                val audioSizeLabel = if (audio.estimatedBytes > 0L) {
+                                    " (${DownloadTracker.DownloadItemState.formatBytes(audio.estimatedBytes)})"
+                                } else ""
+                                LiquidGlassPillButton(
+                                    backdrop = innerGlassBackdrop,
+                                    onClick = {
+                                        ZenithHaptics.tick(context)
+                                        selectedHlsAudioIdx = idx
+                                    },
+                                    isPrimaryGlass = isSel,
+                                    shape = RoundedCornerShape(14.dp),
+                                    surfaceTint = if (isSel) {
+                                        Color(0xFF34D399).copy(alpha = 0.28f)
+                                    } else {
+                                        Color(0xFF202230).copy(alpha = 0.56f)
+                                    },
+                                    fallbackTint = if (isSel) {
+                                        Color(0xFF10B981).copy(alpha = 0.34f)
+                                    } else {
+                                        Color(0xFF202230).copy(alpha = 0.88f)
+                                    },
+                                    contentPadding = PaddingValues(horizontal = 11.dp, vertical = 6.dp)
+                                ) {
+                                    Text(
+                                        text = "${audio.label}$audioSizeLabel",
+                                        color = if (isSel) Color(0xFF6EE7B7) else Color(0xFFC0C2D4),
+                                        fontSize = 11.5.sp,
+                                        fontWeight = if (isSel) FontWeight.Bold else FontWeight.Medium,
+                                        maxLines = 1
+                                    )
+                                }
+                            }
+                        }
+                    }
+
+                    // 4c. Optional Offline Subtitle Selector
+                    if (availableSubtitles.size > 1) {
+                        Spacer(modifier = Modifier.height(12.dp))
+                        Text(
+                            text = "OFFLINE SUBTITLE",
+                            color = Color(0xFF989AB0),
+                            fontSize = 10.5.sp,
+                            fontWeight = FontWeight.Bold,
+                            letterSpacing = 0.9.sp,
+                            modifier = Modifier.padding(bottom = 6.dp)
+                        )
+                        LazyRow(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            itemsIndexed(availableSubtitles) { idx, sub ->
+                                val isSel = idx == selectedSubtitleIdx
+                                val label = sub?.label?.takeIf { it.isNotBlank() } ?: "None"
+                                LiquidGlassPillButton(
+                                    backdrop = innerGlassBackdrop,
+                                    onClick = {
+                                        ZenithHaptics.tick(context)
+                                        selectedSubtitleIdx = idx
+                                    },
+                                    isPrimaryGlass = isSel,
+                                    shape = RoundedCornerShape(14.dp),
+                                    surfaceTint = if (isSel) {
+                                        com.oam.zenithmovies.ui.theme.ZenithTheme.colors.accent.copy(alpha = 0.32f)
+                                    } else {
+                                        Color(0xFF202230).copy(alpha = 0.56f)
+                                    },
+                                    fallbackTint = if (isSel) {
+                                        com.oam.zenithmovies.ui.theme.ZenithTheme.colors.accent.copy(alpha = 0.40f)
+                                    } else {
+                                        Color(0xFF202230).copy(alpha = 0.88f)
+                                    },
+                                    contentPadding = PaddingValues(horizontal = 11.dp, vertical = 6.dp)
+                                ) {
+                                    Text(
+                                        text = label,
+                                        color = if (isSel) Color.White else Color(0xFFC0C2D4),
+                                        fontSize = 11.5.sp,
+                                        fontWeight = if (isSel) FontWeight.Bold else FontWeight.Medium,
+                                        maxLines = 1
+                                    )
+                                }
                             }
                         }
                     }

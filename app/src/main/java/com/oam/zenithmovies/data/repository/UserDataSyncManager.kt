@@ -55,7 +55,8 @@ data class BackupAppearanceSettings(
     val accentModeId: String? = null,
     val customAccentArgb: Int? = null,
     val liquidGlassEnabled: Boolean? = null,
-    val performanceModeEnabled: Boolean? = null
+    val performanceModeEnabled: Boolean? = null,
+    val cinemaFrameRateMatching: Boolean? = null
 )
 
 data class BackupAppSettings(
@@ -68,6 +69,7 @@ data class BackupAppSettings(
     val contentRegionCode: String? = null,
     val dnsProviderId: String? = null,
     val otaAutoCheckEnabled: Boolean? = null,
+    val wifiOnlyDownloads: Boolean? = null,
     val haptics: BackupHapticSettings? = null,
     val ambientBackdrop: BackupAmbientSettings? = null,
     val appearance: BackupAppearanceSettings? = null,
@@ -236,6 +238,7 @@ class UserDataSyncManager private constructor(context: Context) {
             contentRegionCode = ContentRegionManager.selectedRegionFlow.value.code,
             dnsProviderId = AntiCensorshipDns.activeProvider.id,
             otaAutoCheckEnabled = otaAutoCheck,
+            wifiOnlyDownloads = appearanceConfig.wifiOnlyDownloads,
             haptics = BackupHapticSettings(
                 isEnabled = hapticConfig.isEnabled,
                 level = hapticConfig.level.name,
@@ -255,7 +258,8 @@ class UserDataSyncManager private constructor(context: Context) {
                 accentModeId = appearanceConfig.accentMode.id,
                 customAccentArgb = appearanceConfig.customAccentArgb,
                 liquidGlassEnabled = appearanceConfig.liquidGlassEnabled,
-                performanceModeEnabled = appearanceConfig.performanceModeEnabled
+                performanceModeEnabled = appearanceConfig.performanceModeEnabled,
+                cinemaFrameRateMatching = appearanceConfig.cinemaFrameRateMatching
             ),
             downloadMetadata = downloadMetaMap
         )
@@ -362,6 +366,12 @@ class UserDataSyncManager private constructor(context: Context) {
                     ap.performanceModeEnabled?.let { enabled ->
                         appearanceMgr.setPerformanceModeEnabled(enabled)
                     }
+                    ap.cinemaFrameRateMatching?.let { enabled ->
+                        appearanceMgr.setCinemaFrameRateMatching(enabled)
+                    }
+                }
+                settings.wifiOnlyDownloads?.let { wifiOnly ->
+                    AppearancePreferencesManager.getInstance(appContext).setWifiOnlyDownloads(wifiOnly)
                 }
 
                 settings.downloadMetadata?.let { metaMap ->

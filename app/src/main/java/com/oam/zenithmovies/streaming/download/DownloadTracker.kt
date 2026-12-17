@@ -30,6 +30,10 @@ object DownloadTracker {
         val connections: Int = 1,
         val statusMessage: String = "",
         val isPaused: Boolean = false,
+        val isWaitingForNetwork: Boolean = false,
+        val waitingReason: String = "",
+        val mediaType: String = "movie",
+        val subtitleLabel: String = "",
         val isCancelled: Boolean = false,
         val isCompleted: Boolean = false,
         val error: String? = null,
@@ -88,7 +92,9 @@ object DownloadTracker {
         movieTitle: String,
         qualityLabel: String,
         audioInfo: String = "",
-        estimatedBytes: Long = 0L
+        estimatedBytes: Long = 0L,
+        mediaType: String = DownloadMetadataManager.inferMediaType(movieTitle),
+        subtitleLabel: String = ""
     ) {
         pauseMap[downloadId] = false
         cancelMap[downloadId] = false
@@ -97,7 +103,9 @@ object DownloadTracker {
             movieTitle = movieTitle,
             qualityLabel = qualityLabel,
             audioInfo = audioInfo,
-            totalBytes = estimatedBytes
+            totalBytes = estimatedBytes,
+            mediaType = mediaType,
+            subtitleLabel = subtitleLabel
         )
         _downloads.value = _downloads.value + (downloadId to item)
     }
@@ -123,9 +131,24 @@ object DownloadTracker {
             totalSegments = totalSegments,
             connections = connections,
             statusMessage = statusMessage,
-            isPaused = pauseMap[downloadId] ?: false
+            isPaused = pauseMap[downloadId] ?: false,
+            isWaitingForNetwork = false,
+            waitingReason = ""
         )
         _downloads.value = _downloads.value + (downloadId to updated)
+    }
+
+    fun setWaitingForNetwork(downloadId: String, waiting: Boolean, reason: String = "") {
+        val current = _downloads.value[downloadId] ?: return
+        if (current.isWaitingForNetwork == waiting && current.waitingReason == reason) return
+        _downloads.value = _downloads.value + (
+            downloadId to current.copy(
+                isWaitingForNetwork = waiting,
+                waitingReason = if (waiting) reason else "",
+                speedBytesPerSec = if (waiting) 0L else current.speedBytesPerSec,
+                statusMessage = if (waiting && reason.isNotBlank()) reason else current.statusMessage
+            )
+        )
     }
 
     fun togglePause(context: Context, downloadId: String) {
@@ -167,6 +190,9 @@ object DownloadTracker {
                 downloadedBytes = totalBytes,
                 totalBytes = totalBytes,
                 speedBytesPerSec = 0L,
+                isPaused = false,
+                isWaitingForNetwork = false,
+                waitingReason = "",
                 isCompleted = true,
                 completedUri = outputUri
             )

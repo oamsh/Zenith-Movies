@@ -49,6 +49,10 @@ class HlsDownloadService : Service() {
         const val EXTRA_HEADERS = "extra_headers"
         const val EXTRA_ESTIMATED_BYTES = "extra_estimated_bytes"
         const val EXTRA_DOWNLOAD_ID = "extra_download_id"
+        const val EXTRA_AUDIO_TRACK_URI = "extra_audio_track_uri"
+        const val EXTRA_SUBTITLE_URL = "extra_subtitle_url"
+        const val EXTRA_SUBTITLE_LABEL = "extra_subtitle_label"
+        const val EXTRA_MEDIA_TYPE = "extra_media_type"
 
         private const val BASE_NOTIFICATION_ID = 2000
 
@@ -62,7 +66,11 @@ class HlsDownloadService : Service() {
             downloadUrl: String,
             headers: Map<String, String>,
             estimatedSizeBytes: Long,
-            audioInfo: String = ""
+            audioInfo: String = "",
+            audioTrackUri: String? = null,
+            subtitleUrl: String? = null,
+            subtitleLabel: String = "",
+            mediaType: String = DownloadMetadataManager.inferMediaType(movieTitle)
         ) {
             if (downloadUrl.isBlank() || !downloadUrl.startsWith("http", ignoreCase = true)) {
                 Log.w(TAG, "Rejected startDownload for invalid URL: '$downloadUrl'")
@@ -77,6 +85,10 @@ class HlsDownloadService : Service() {
                 putExtra(EXTRA_DOWNLOAD_URL, downloadUrl)
                 putExtra(EXTRA_HEADERS, HashMap(headers))
                 putExtra(EXTRA_ESTIMATED_BYTES, estimatedSizeBytes)
+                putExtra(EXTRA_AUDIO_TRACK_URI, audioTrackUri.orEmpty())
+                putExtra(EXTRA_SUBTITLE_URL, subtitleUrl.orEmpty())
+                putExtra(EXTRA_SUBTITLE_LABEL, subtitleLabel)
+                putExtra(EXTRA_MEDIA_TYPE, mediaType)
             }
 
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
@@ -120,9 +132,26 @@ class HlsDownloadService : Service() {
                 @Suppress("UNCHECKED_CAST")
                 val headers = (intent.getSerializableExtra(EXTRA_HEADERS) as? HashMap<String, String>) ?: emptyMap()
                 val estimatedBytes = intent.getLongExtra(EXTRA_ESTIMATED_BYTES, 0L)
+                val audioTrackUri = intent.getStringExtra(EXTRA_AUDIO_TRACK_URI)?.takeIf { it.isNotBlank() }
+                val subtitleUrl = intent.getStringExtra(EXTRA_SUBTITLE_URL)?.takeIf { it.isNotBlank() }
+                val subtitleLabel = intent.getStringExtra(EXTRA_SUBTITLE_LABEL).orEmpty()
+                val mediaType = intent.getStringExtra(EXTRA_MEDIA_TYPE)
+                    ?.takeIf { it.isNotBlank() }
+                    ?: DownloadMetadataManager.inferMediaType(title)
 
                 if (url.isNotBlank() && url.startsWith("http", ignoreCase = true)) {
-                    handleStartDownload(title, quality, url, headers, estimatedBytes, audioInfo = audio)
+                    handleStartDownload(
+                        movieTitle = title,
+                        qualityLabel = quality,
+                        downloadUrl = url,
+                        headers = headers,
+                        estimatedBytes = estimatedBytes,
+                        audioInfo = audio,
+                        audioTrackUri = audioTrackUri,
+                        subtitleUrl = subtitleUrl,
+                        subtitleLabel = subtitleLabel,
+                        mediaType = mediaType
+                    )
                 } else {
                     Log.w(TAG, "Ignored ACTION_START_DOWNLOAD with invalid URL: '$url'")
                     checkStopSelf()
@@ -157,7 +186,11 @@ class HlsDownloadService : Service() {
         downloadUrl: String,
         headers: Map<String, String>,
         estimatedBytes: Long,
-        audioInfo: String = ""
+        audioInfo: String = "",
+        audioTrackUri: String? = null,
+        subtitleUrl: String? = null,
+        subtitleLabel: String = "",
+        mediaType: String = DownloadMetadataManager.inferMediaType(movieTitle)
     ) {
         val downloadId = "${movieTitle}_${qualityLabel}"
         val notifId = BASE_NOTIFICATION_ID + kotlin.math.abs(downloadId.hashCode() % 1000)
@@ -177,7 +210,15 @@ class HlsDownloadService : Service() {
         activeDownloads[downloadId] = task
 
         // Register in DownloadTracker & DownloadMetadataManager
-        DownloadTracker.startTracking(downloadId, movieTitle, qualityLabel, audioInfo, estimatedBytes)
+        DownloadTracker.startTracking(
+            downloadId = downloadId,
+            movieTitle = movieTitle,
+            qualityLabel = qualityLabel,
+            audioInfo = audioInfo,
+            estimatedBytes = estimatedBytes,
+            mediaType = mediaType,
+            subtitleLabel = subtitleLabel
+        )
         DownloadMetadataManager.saveMetadata(
             context = applicationContext,
             downloadId = downloadId,
@@ -185,7 +226,9 @@ class HlsDownloadService : Service() {
             quality = qualityLabel,
             audioInfo = audioInfo,
             sizeText = DownloadTracker.DownloadItemState.formatBytes(estimatedBytes),
-            fileFormat = "MP4"
+            fileFormat = "MP4",
+            mediaType = mediaType,
+            subtitleLabel = subtitleLabel
         )
 
         // 1. Immediately start foreground with initial notification to satisfy Android OS timing
@@ -224,6 +267,15 @@ class HlsDownloadService : Service() {
                 audioInfo = audioInfo,
                 headers = headers,
                 estimatedSizeBytes = estimatedBytes,
+                audioTrackUri = audioTrackUri,
+                subtitleUrl = subtitleUrl,
+                subtitleLabel = subtitleLabel,
+                onWaitingForNetwork = { waiting, reason ->
+                    DownloadTracker.setWaitingForNetwork(downloadId, waiting, reason)
+                    val waitStatus = if (waiting) reason else task.lastStatusText
+                    val waitNotif = buildProgressNotification(task, task.lastPercent, waitStatus, isPaused = waiting)
+                    notificationManager?.notify(notifId, waitNotif)
+                },
                 onProgress = { percent, downloaded, total, speed, currentSeg, totalSeg ->
                     val isProgressiveThreads = totalSeg in 2..16
                     val conns = if (isProgressiveThreads) currentSeg else if (totalSeg > 16) HlsDownloadEngine.HLS_PARALLEL_WORKERS else 1
@@ -278,7 +330,11 @@ class HlsDownloadService : Service() {
                         quality = qualityLabel,
                         audioInfo = audioInfo,
                         sizeText = DownloadTracker.DownloadItemState.formatBytes(result.totalBytes),
-                        fileFormat = "MP4"
+                        fileFormat = "MP4",
+                        mediaType = mediaType,
+                        subtitlePath = result.subtitleFilePath.orEmpty(),
+                        subtitleLabel = subtitleLabel,
+                        filePath = result.filePath.orEmpty()
                     )
                     showCompletionNotification(task, result.outputUri, result.totalBytes)
                     ZenithToastManager.show(

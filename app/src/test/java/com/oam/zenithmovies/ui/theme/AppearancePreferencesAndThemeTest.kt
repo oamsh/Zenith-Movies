@@ -23,13 +23,17 @@ class AppearancePreferencesAndThemeTest {
         assertEquals(MaterialYouAccentResolver.DEFAULT_RED_ARGB, defaults.customAccentArgb)
         assertTrue("Liquid Glass must be enabled by default", defaults.liquidGlassEnabled)
         assertFalse("Performance Mode must be disabled by default", defaults.performanceModeEnabled)
+        assertTrue("Cinema Frame-Rate Matching should be enabled by default", defaults.cinemaFrameRateMatching)
+        assertFalse("Wi-Fi Only Downloads should default to false", defaults.wifiOnlyDownloads)
 
         val enabledConfig = AppearancePreferencesManager.parseConfig(
             immersiveStickyScroll = true,
             accentModeId = AppAccentMode.MATERIAL_YOU.id,
             customAccentArgb = 0xFF00E5FF.toInt(),
             liquidGlassEnabled = false,
-            performanceModeEnabled = true
+            performanceModeEnabled = true,
+            cinemaFrameRateMatching = false,
+            wifiOnlyDownloads = true
         )
         assertTrue(enabledConfig.immersiveStickyScroll)
         assertEquals(PlayerSeekbarStyle.ZENITH_GLOW, enabledConfig.seekbarStyle)
@@ -37,6 +41,8 @@ class AppearancePreferencesAndThemeTest {
         assertEquals(0xFF00E5FF.toInt(), enabledConfig.customAccentArgb)
         assertFalse(enabledConfig.liquidGlassEnabled)
         assertTrue(enabledConfig.performanceModeEnabled)
+        assertFalse(enabledConfig.cinemaFrameRateMatching)
+        assertTrue(enabledConfig.wifiOnlyDownloads)
         assertTrue(DarkZenithColors.liquidGlassEnabled)
         assertFalse(DarkZenithColors.performanceMode)
 

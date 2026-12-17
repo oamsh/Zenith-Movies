@@ -142,6 +142,34 @@ fun ProviderDetailsScreen(
         isLoadingEpisodes = false
     }
 
+    // Silent background pre-warming of primary link / episode 1 for instant Play startup
+    LaunchedEffect(providerId, metaInfo, activeGroup, episodes) {
+        val perfMode = com.oam.zenithmovies.data.repository.AppearancePreferencesManager
+            .getInstance(context).currentConfig.performanceModeEnabled
+        if (perfMode) return@LaunchedEffect
+        val targetLink = episodes.firstOrNull()?.link
+            ?: activeGroup?.directLinks?.firstOrNull()?.link
+            ?: return@LaunchedEffect
+        val targetType = if (episodes.isNotEmpty()) "series" else (activeGroup?.directLinks?.firstOrNull()?.type ?: "movie")
+        if (com.oam.zenithmovies.data.provider.StreamCacheManager.getProviderStreams(providerId, targetLink) != null) {
+            return@LaunchedEffect
+        }
+        kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+            runCatching {
+                val streams = VegaProviderRepository.getStreams(
+                    providerId = providerId,
+                    link = targetLink,
+                    type = targetType,
+                    fallbackTitle = metaInfo?.title ?: initialTitle
+                ).filter { it.url.startsWith("http", ignoreCase = true) }
+                if (streams.isNotEmpty()) {
+                    com.oam.zenithmovies.data.provider.StreamCacheManager.putProviderStreams(providerId, targetLink, streams)
+                    com.oam.zenithmovies.streaming.engine.StreamFastArbiter.preWarmCandidates(streams, maxProbes = 3)
+                }
+            }
+        }
+    }
+
     fun launchPlayback(
         streamLink: String,
         streamType: String,

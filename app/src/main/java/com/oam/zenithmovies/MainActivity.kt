@@ -60,6 +60,13 @@ class MainActivity : ComponentActivity() {
             val remoteAccent = remoteConfigState.value.resolvedAccentColor()
             ZenithMoviesTheme(accentColorOverride = remoteAccent) {
                 val themeAccent = com.oam.zenithmovies.ui.theme.ZenithTheme.colors.accent
+                val perfModeActive = com.oam.zenithmovies.ui.theme.ZenithTheme.colors.performanceMode
+                LaunchedEffect(perfModeActive) {
+                    com.oam.zenithmovies.core.display.DisplayRefreshManager.applyUiRefreshCap(
+                        this@MainActivity,
+                        performanceMode = perfModeActive
+                    )
+                }
                 val appBackdrop = rememberLayerBackdrop()
                 val otaManager = remember { OtaUpdateManager.getInstance(this@MainActivity) }
 

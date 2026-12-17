@@ -99,10 +99,36 @@ object StreamCacheManager {
         }
     }
 
+    private val providerLinkCache = ConcurrentHashMap<String, CacheEntry>()
+
+    private fun makeProviderKey(providerId: String, link: String): String =
+        "${providerId.lowercase()}_${link.trim().hashCode()}"
+
+    fun getProviderStreams(providerId: String, link: String): List<StreamItem>? {
+        val key = makeProviderKey(providerId, link)
+        val entry = providerLinkCache[key] ?: return null
+        if (System.currentTimeMillis() - entry.timestamp > TTL_MS) {
+            providerLinkCache.remove(key)
+            return null
+        }
+        return entry.streams.filter { it.url.startsWith("http", ignoreCase = true) }.takeIf { it.isNotEmpty() }
+    }
+
+    fun putProviderStreams(providerId: String, link: String, streams: List<StreamItem>) {
+        val valid = streams.filter { it.url.startsWith("http", ignoreCase = true) }
+        if (valid.isEmpty()) return
+        providerLinkCache[makeProviderKey(providerId, link)] = CacheEntry(valid)
+    }
+
+    fun invalidateProviderStreams(providerId: String, link: String) {
+        providerLinkCache.remove(makeProviderKey(providerId, link))
+    }
+
     /**
      * Clears all cached stream URLs.
      */
     fun clear() {
         cache.clear()
+        providerLinkCache.clear()
     }
 }

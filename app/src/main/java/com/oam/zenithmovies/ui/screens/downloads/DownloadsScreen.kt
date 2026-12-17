@@ -6,7 +6,9 @@ import android.os.Environment
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -21,19 +23,26 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.CheckBox
+import androidx.compose.material.icons.filled.CheckBoxOutlineBlank
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.ExpandLess
+import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.filled.FileDownload
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Speed
+import androidx.compose.material.icons.filled.Subtitles
 import androidx.compose.material.icons.filled.Timer
+import androidx.compose.material.icons.filled.Wifi
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
@@ -67,10 +76,13 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.oam.zenithmovies.core.haptics.ZenithHaptics
+import com.oam.zenithmovies.data.repository.AppearancePreferencesManager
 import com.oam.zenithmovies.ui.screens.main.floatingBottomBarClearance
 import com.oam.zenithmovies.streaming.download.DownloadMetadataManager
 import com.oam.zenithmovies.streaming.download.DownloadTracker
 import com.oam.zenithmovies.streaming.model.StreamItem
+import com.oam.zenithmovies.streaming.model.SubtitleItem
+import com.oam.zenithmovies.streaming.model.SubtitleSource
 import com.oam.zenithmovies.ui.screens.player.PlayerActivity
 import com.oam.zenithmovies.streaming.download.DownloadTracker.DownloadItemState
 import com.oam.zenithmovies.ui.theme.ZenithTheme
@@ -82,16 +94,31 @@ data class CompletedMovieFile(
     val path: String,
     val sizeText: String,
     val dateModified: String,
-    val audioInfo: String = ""
+    val audioInfo: String = "",
+    val mediaType: String = "movie",
+    val subtitlePath: String = "",
+    val subtitleLabel: String = ""
 )
+
+enum class DownloadsFilterTab(val label: String) {
+    ALL("All"),
+    MOVIES("Movies"),
+    SERIES("Series")
+}
 
 @Composable
 fun DownloadsScreen(
     onExploreClick: () -> Unit = {}
 ) {
     val context = LocalContext.current
+    val appearanceManager = remember(context) { AppearancePreferencesManager.getInstance(context) }
+    val appearanceConfig by appearanceManager.configFlow.collectAsState()
     val activeDownloadsMap by DownloadTracker.downloads.collectAsState()
-    val activeDownloads = activeDownloadsMap.values.filter { !it.isCompleted }
+    val allActiveDownloads = activeDownloadsMap.values.filter { !it.isCompleted }
+
+    var selectedTab by remember { mutableStateOf(DownloadsFilterTab.ALL) }
+    var selectionMode by remember { mutableStateOf(false) }
+    var selectedPaths by remember { mutableStateOf<Set<String>>(emptySet()) }
 
     // Scan for finished local downloads in Zenith Movie/Downloads
     var completedFiles by remember { mutableStateOf<List<CompletedMovieFile>>(emptyList()) }
@@ -117,19 +144,25 @@ fun DownloadsScreen(
                             (file.extension.equals("mp4", true) || file.extension.equals("mkv", true))
                     }?.mapNotNull { file ->
                         if (!seenPaths.add(file.absolutePath)) return@mapNotNull null
-                        val meta = DownloadMetadataManager.findMetadataForFile(context, file.name)
+                        val meta = DownloadMetadataManager.findMetadataForFile(context, file.nameWithoutExtension, file.absolutePath)
+                        val cleanName = file.nameWithoutExtension.replace("_", " ")
                         CompletedMovieFile(
-                            name = file.nameWithoutExtension.replace("_", " "),
+                            name = meta?.title?.takeIf { it.isNotBlank() } ?: cleanName,
                             path = file.absolutePath,
                             sizeText = DownloadItemState.formatBytes(file.length()),
                             dateModified = "",
-                            audioInfo = meta?.audioInfo ?: ""
+                            audioInfo = meta?.audioInfo ?: "",
+                            mediaType = meta?.mediaType ?: DownloadMetadataManager.inferMediaType(cleanName),
+                            subtitlePath = meta?.subtitlePath?.takeIf { it.isNotBlank() && File(it).exists() }.orEmpty(),
+                            subtitleLabel = meta?.subtitleLabel.orEmpty()
                         )
                     } ?: emptyList()
                     results.addAll(list)
                 }
             }
             completedFiles = results
+            selectedPaths = selectedPaths.intersect(results.map { it.path }.toSet())
+            if (results.isEmpty()) selectionMode = false
         } catch (_: Exception) {
             completedFiles = emptyList()
         }
@@ -139,6 +172,22 @@ fun DownloadsScreen(
         refreshCompletedFiles()
     }
 
+    val activeDownloads = remember(allActiveDownloads, selectedTab) {
+        when (selectedTab) {
+            DownloadsFilterTab.ALL -> allActiveDownloads
+            DownloadsFilterTab.MOVIES -> allActiveDownloads.filter { it.mediaType != "tv" }
+            DownloadsFilterTab.SERIES -> allActiveDownloads.filter { it.mediaType == "tv" }
+        }
+    }
+
+    val filteredCompletedFiles = remember(completedFiles, selectedTab) {
+        when (selectedTab) {
+            DownloadsFilterTab.ALL -> completedFiles
+            DownloadsFilterTab.MOVIES -> completedFiles.filter { it.mediaType != "tv" }
+            DownloadsFilterTab.SERIES -> completedFiles.filter { it.mediaType == "tv" }
+        }
+    }
+
     val zenithColors = ZenithTheme.colors
     Column(
         modifier = Modifier
@@ -146,11 +195,11 @@ fun DownloadsScreen(
             .background(zenithColors.background)
             .statusBarsPadding()
     ) {
-        // Top Header
+        // Top Header + Batch Actions
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 16.dp, vertical = 12.dp),
+                .padding(horizontal = 16.dp, vertical = 10.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween
         ) {
@@ -161,14 +210,170 @@ fun DownloadsScreen(
                 fontWeight = FontWeight.Bold
             )
 
-            IconButton(onClick = {
-                ZenithHaptics.click(context)
-                refreshCompletedFiles()
-            }) {
-                Icon(
-                    imageVector = TablerIcons.Refresh,
-                    contentDescription = "Refresh",
-                    tint = zenithColors.textSecondary
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                if (completedFiles.isNotEmpty()) {
+                    Surface(
+                        onClick = {
+                            ZenithHaptics.tick(context)
+                            if (selectionMode) {
+                                selectionMode = false
+                                selectedPaths = emptySet()
+                            } else {
+                                selectionMode = true
+                            }
+                        },
+                        shape = RoundedCornerShape(999.dp),
+                        color = if (selectionMode) zenithColors.accent.copy(alpha = 0.2f) else zenithColors.surfaceElevated
+                    ) {
+                        Text(
+                            text = if (selectionMode) "Done" else "Select",
+                            color = if (selectionMode) zenithColors.accent else zenithColors.textPrimary,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
+                        )
+                    }
+                    Spacer(modifier = Modifier.width(4.dp))
+                }
+
+                IconButton(onClick = {
+                    ZenithHaptics.click(context)
+                    refreshCompletedFiles()
+                }) {
+                    Icon(
+                        imageVector = TablerIcons.Refresh,
+                        contentDescription = "Refresh",
+                        tint = zenithColors.textSecondary
+                    )
+                }
+            }
+        }
+
+        // Filter Tabs + Wi-Fi Only Pill Bar
+        LazyRow(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(bottom = 8.dp),
+            contentPadding = PaddingValues(horizontal = 16.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            items(DownloadsFilterTab.entries) { tab ->
+                val isSelected = selectedTab == tab
+                Surface(
+                    onClick = {
+                        ZenithHaptics.tick(context)
+                        selectedTab = tab
+                    },
+                    shape = RoundedCornerShape(999.dp),
+                    color = if (isSelected) zenithColors.accent else zenithColors.surface,
+                    border = BorderStroke(
+                        width = 0.8.dp,
+                        color = if (isSelected) zenithColors.accent else zenithColors.cardBorder
+                    )
+                ) {
+                    Text(
+                        text = tab.label,
+                        color = if (isSelected) zenithColors.onAccent else zenithColors.textSecondary,
+                        fontSize = 12.5.sp,
+                        fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
+                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp)
+                    )
+                }
+            }
+
+            item {
+                val wifiOnly = appearanceConfig.wifiOnlyDownloads
+                Surface(
+                    onClick = {
+                        ZenithHaptics.tick(context)
+                        appearanceManager.setWifiOnlyDownloads(!wifiOnly)
+                    },
+                    shape = RoundedCornerShape(999.dp),
+                    color = if (wifiOnly) Color(0xFF10B981).copy(alpha = 0.18f) else zenithColors.surface,
+                    border = BorderStroke(
+                        width = 0.8.dp,
+                        color = if (wifiOnly) Color(0xFF34D399) else zenithColors.cardBorder
+                    )
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Wifi,
+                            contentDescription = null,
+                            tint = if (wifiOnly) Color(0xFF34D399) else zenithColors.textSecondary,
+                            modifier = Modifier.size(14.dp)
+                        )
+                        Spacer(modifier = Modifier.width(5.dp))
+                        Text(
+                            text = if (wifiOnly) "Wi-Fi Only" else "Wi-Fi + Data",
+                            color = if (wifiOnly) Color(0xFF34D399) else zenithColors.textSecondary,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                    }
+                }
+            }
+        }
+
+        // Batch Selection Toolbar
+        AnimatedVisibility(visible = selectionMode && filteredCompletedFiles.isNotEmpty()) {
+            val allVisiblePaths = filteredCompletedFiles.map { it.path }.toSet()
+            val allSelected = allVisiblePaths.isNotEmpty() && selectedPaths.containsAll(allVisiblePaths)
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 6.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedButton(
+                        onClick = {
+                            ZenithHaptics.tick(context)
+                            selectedPaths = if (allSelected) emptySet() else allVisiblePaths
+                        },
+                        shape = RoundedCornerShape(8.dp),
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
+                    ) {
+                        Text(
+                            text = if (allSelected) "Deselect All" else "Select All",
+                            fontSize = 12.sp,
+                            color = zenithColors.textPrimary
+                        )
+                    }
+
+                    Button(
+                        onClick = {
+                            ZenithHaptics.heavyClick(context)
+                            val targets = filteredCompletedFiles.filter { it.path in selectedPaths }
+                            targets.forEach { m ->
+                                runCatching { File(m.path).delete() }
+                                DownloadMetadataManager.removeMetadataForFile(context, m.path, File(m.path).nameWithoutExtension)
+                            }
+                            selectedPaths = emptySet()
+                            selectionMode = false
+                            refreshCompletedFiles()
+                        },
+                        enabled = selectedPaths.isNotEmpty(),
+                        colors = ButtonDefaults.buttonColors(containerColor = zenithColors.accent),
+                        shape = RoundedCornerShape(8.dp),
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp)
+                    ) {
+                        Text(
+                            text = "Delete (${selectedPaths.size})",
+                            fontSize = 12.sp,
+                            color = zenithColors.onAccent,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
+                }
+
+                Text(
+                    text = "${selectedPaths.size} selected",
+                    color = zenithColors.textSecondary,
+                    fontSize = 12.sp
                 )
             }
         }
@@ -200,25 +405,57 @@ fun DownloadsScreen(
                 }
             }
 
-            // 3. Completed Downloaded Movies List
-            if (completedFiles.isNotEmpty()) {
+            // 2. Completed Downloaded Files List
+            if (filteredCompletedFiles.isNotEmpty()) {
                 item {
-                    Text(
-                        text = "READY FOR OFFLINE WATCHING (${completedFiles.size})",
-                        color = zenithColors.textSecondary,
-                        fontSize = 12.sp,
-                        fontWeight = FontWeight.Bold,
-                        letterSpacing = 0.8.sp,
-                        modifier = Modifier.padding(top = 8.dp, bottom = 2.dp)
-                    )
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(top = 8.dp, bottom = 2.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = "READY FOR OFFLINE WATCHING (${filteredCompletedFiles.size})",
+                            color = zenithColors.textSecondary,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Bold,
+                            letterSpacing = 0.8.sp
+                        )
+                        if (filteredCompletedFiles.size > 1 && !selectionMode) {
+                            Text(
+                                text = "Delete All",
+                                color = zenithColors.accent,
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                modifier = Modifier.clickable {
+                                    ZenithHaptics.heavyClick(context)
+                                    filteredCompletedFiles.forEach { m ->
+                                        runCatching { File(m.path).delete() }
+                                        DownloadMetadataManager.removeMetadataForFile(context, m.path, File(m.path).nameWithoutExtension)
+                                    }
+                                    refreshCompletedFiles()
+                                }
+                            )
+                        }
+                    }
                 }
 
-                items(completedFiles, key = { it.path }) { movie ->
+                items(filteredCompletedFiles, key = { it.path }) { movie ->
+                    val isChecked = movie.path in selectedPaths
                     Card(
                         shape = RoundedCornerShape(12.dp),
                         colors = CardDefaults.cardColors(containerColor = zenithColors.surface),
-                        border = androidx.compose.foundation.BorderStroke(0.75.dp, zenithColors.cardBorder),
-                        modifier = Modifier.fillMaxWidth()
+                        border = BorderStroke(
+                            width = 0.75.dp,
+                            color = if (isChecked) zenithColors.accent else zenithColors.cardBorder
+                        ),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable(enabled = selectionMode) {
+                                ZenithHaptics.tick(context)
+                                selectedPaths = if (isChecked) selectedPaths - movie.path else selectedPaths + movie.path
+                            }
                     ) {
                         Row(
                             modifier = Modifier
@@ -226,18 +463,34 @@ fun DownloadsScreen(
                                 .padding(12.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Surface(
-                                shape = CircleShape,
-                                color = Color(0xFF4CAF50).copy(alpha = 0.16f),
-                                modifier = Modifier.size(36.dp)
-                            ) {
-                                Box(contentAlignment = Alignment.Center) {
+                            if (selectionMode) {
+                                IconButton(
+                                    onClick = {
+                                        ZenithHaptics.tick(context)
+                                        selectedPaths = if (isChecked) selectedPaths - movie.path else selectedPaths + movie.path
+                                    },
+                                    modifier = Modifier.size(36.dp)
+                                ) {
                                     Icon(
-                                        imageVector = Icons.Default.CheckCircle,
-                                        contentDescription = "Completed",
-                                        tint = Color(0xFF2E9E44),
-                                        modifier = Modifier.size(20.dp)
+                                        imageVector = if (isChecked) Icons.Default.CheckBox else Icons.Default.CheckBoxOutlineBlank,
+                                        contentDescription = "Select",
+                                        tint = if (isChecked) zenithColors.accent else zenithColors.textSecondary
                                     )
+                                }
+                            } else {
+                                Surface(
+                                    shape = CircleShape,
+                                    color = Color(0xFF4CAF50).copy(alpha = 0.16f),
+                                    modifier = Modifier.size(36.dp)
+                                ) {
+                                    Box(contentAlignment = Alignment.Center) {
+                                        Icon(
+                                            imageVector = Icons.Default.CheckCircle,
+                                            contentDescription = "Completed",
+                                            tint = Color(0xFF2E9E44),
+                                            modifier = Modifier.size(20.dp)
+                                        )
+                                    }
                                 }
                             }
 
@@ -255,7 +508,7 @@ fun DownloadsScreen(
                                 Spacer(modifier = Modifier.height(2.dp))
                                 Row(verticalAlignment = Alignment.CenterVertically) {
                                     Text(
-                                        text = "${movie.sizeText} • MP4 Video",
+                                        text = "${movie.sizeText} • ${if (movie.mediaType == "tv") "Series" else "Movie"}",
                                         color = zenithColors.textSecondary,
                                         fontSize = 12.sp
                                     )
@@ -274,69 +527,102 @@ fun DownloadsScreen(
                                             )
                                         }
                                     }
-                                }
-                            }
-
-                            // Play Button
-                            IconButton(
-                                onClick = {
-                                    ZenithHaptics.click(context)
-                                    try {
-                                        PlayerActivity.launch(
-                                            context = context,
-                                            tmdbId = 0,
-                                            title = movie.name,
-                                            selectedStream = StreamItem(
-                                                url = movie.path,
-                                                title = movie.name,
-                                                serverName = "Offline Download",
-                                                qualityBadge = "Local",
-                                                audioInfo = movie.audioInfo
+                                    if (movie.subtitlePath.isNotBlank()) {
+                                        Spacer(modifier = Modifier.width(6.dp))
+                                        Surface(
+                                            shape = RoundedCornerShape(4.dp),
+                                            color = Color(0xFF1E293B)
+                                        ) {
+                                            Text(
+                                                text = "CC",
+                                                color = Color(0xFF60A5FA),
+                                                fontSize = 9.5.sp,
+                                                fontWeight = FontWeight.Bold,
+                                                modifier = Modifier.padding(horizontal = 5.dp, vertical = 2.dp)
                                             )
-                                        )
-                                    } catch (_: Exception) {
-                                        try {
-                                            val intent = Intent(Intent.ACTION_VIEW).apply {
-                                                setDataAndType(Uri.parse(movie.path), "video/mp4")
-                                                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                                            }
-                                            context.startActivity(intent)
-                                        } catch (_: Exception) {}
+                                        }
                                     }
                                 }
-                            ) {
-                                Icon(
-                                    imageVector = TablerIcons.PlayerPlay,
-                                    contentDescription = "Play",
-                                    tint = zenithColors.textPrimary,
-                                    modifier = Modifier.size(22.dp)
-                                )
                             }
 
-                            // Delete Button
-                            IconButton(
-                                onClick = {
-                                    ZenithHaptics.heavyClick(context)
-                                    try {
-                                        File(movie.path).delete()
-                                        refreshCompletedFiles()
-                                    } catch (_: Exception) {}
+                            if (!selectionMode) {
+                                // Play Button
+                                IconButton(
+                                    onClick = {
+                                        ZenithHaptics.click(context)
+                                        try {
+                                            val offlineSubs = if (movie.subtitlePath.isNotBlank() && File(movie.subtitlePath).exists()) {
+                                                listOf(
+                                                    SubtitleItem(
+                                                        url = movie.subtitlePath,
+                                                        language = "und",
+                                                        label = movie.subtitleLabel.ifBlank { "Offline Subtitle" },
+                                                        source = SubtitleSource.LOCAL
+                                                    )
+                                                )
+                                            } else emptyList()
+
+                                            PlayerActivity.launch(
+                                                context = context,
+                                                tmdbId = 0,
+                                                title = movie.name,
+                                                isTv = movie.mediaType == "tv",
+                                                selectedStream = StreamItem(
+                                                    url = movie.path,
+                                                    title = movie.name,
+                                                    serverName = "Offline Download",
+                                                    qualityBadge = "Local",
+                                                    audioInfo = movie.audioInfo,
+                                                    subtitles = offlineSubs,
+                                                    isDirectFile = true
+                                                )
+                                            )
+                                        } catch (_: Exception) {
+                                            try {
+                                                val intent = Intent(Intent.ACTION_VIEW).apply {
+                                                    setDataAndType(Uri.parse(movie.path), "video/mp4")
+                                                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                                }
+                                                context.startActivity(intent)
+                                            } catch (_: Exception) {}
+                                        }
+                                    }
+                                ) {
+                                    Icon(
+                                        imageVector = TablerIcons.PlayerPlay,
+                                        contentDescription = "Play",
+                                        tint = zenithColors.textPrimary,
+                                        modifier = Modifier.size(22.dp)
+                                    )
                                 }
-                            ) {
-                                Icon(
-                                    imageVector = TablerIcons.Trash,
-                                    contentDescription = "Delete",
-                                    tint = zenithColors.accent,
-                                    modifier = Modifier.size(20.dp)
-                                )
+
+                                // Delete Button
+                                IconButton(
+                                    onClick = {
+                                        ZenithHaptics.heavyClick(context)
+                                        try {
+                                            val f = File(movie.path)
+                                            f.delete()
+                                            DownloadMetadataManager.removeMetadataForFile(context, movie.path, f.nameWithoutExtension)
+                                            refreshCompletedFiles()
+                                        } catch (_: Exception) {}
+                                    }
+                                ) {
+                                    Icon(
+                                        imageVector = TablerIcons.Trash,
+                                        contentDescription = "Delete",
+                                        tint = zenithColors.accent,
+                                        modifier = Modifier.size(20.dp)
+                                    )
+                                }
                             }
                         }
                     }
                 }
             }
 
-            // 4. Empty State (When no active downloads and no offline files)
-            if (activeDownloads.isEmpty() && completedFiles.isEmpty()) {
+            // 3. Empty State
+            if (activeDownloads.isEmpty() && filteredCompletedFiles.isEmpty()) {
                 item {
                     Box(
                         modifier = Modifier
@@ -422,11 +708,31 @@ private fun ActiveDownloadCard(
 ) {
     val context = LocalContext.current
     val zenithColors = ZenithTheme.colors
+    var expanded by remember { mutableStateOf(false) }
+
+    val badgeBg = when {
+        download.isWaitingForNetwork -> Color(0xFF422A0E)
+        download.isPaused -> Color(0xFF3E3E20)
+        else -> Color(0xFF1E2838)
+    }
+    val badgeFg = when {
+        download.isWaitingForNetwork -> Color(0xFFFBBF24)
+        download.isPaused -> Color(0xFFFFD700)
+        else -> Color(0xFF64B5F6)
+    }
+    val badgeText = when {
+        download.isWaitingForNetwork -> "WAITING NET"
+        download.isPaused -> "PAUSED"
+        else -> "DOWNLOADING"
+    }
+
     Card(
         shape = RoundedCornerShape(14.dp),
         colors = CardDefaults.cardColors(containerColor = zenithColors.surface),
-        border = androidx.compose.foundation.BorderStroke(0.75.dp, zenithColors.cardBorder),
-        modifier = Modifier.fillMaxWidth()
+        border = BorderStroke(0.75.dp, zenithColors.cardBorder),
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable { expanded = !expanded }
     ) {
         Column(modifier = Modifier.padding(14.dp)) {
             // Header Row: Title + Quality + Status Badge
@@ -470,16 +776,25 @@ private fun ActiveDownloadCard(
                     }
                 }
 
-                Surface(
-                    shape = RoundedCornerShape(6.dp),
-                    color = if (download.isPaused) Color(0xFF3E3E20) else Color(0xFF1E2838)
-                ) {
-                    Text(
-                        text = if (download.isPaused) "PAUSED" else "DOWNLOADING",
-                        color = if (download.isPaused) Color(0xFFFFD700) else Color(0xFF64B5F6),
-                        fontSize = 10.sp,
-                        fontWeight = FontWeight.ExtraBold,
-                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Surface(
+                        shape = RoundedCornerShape(6.dp),
+                        color = badgeBg
+                    ) {
+                        Text(
+                            text = badgeText,
+                            color = badgeFg,
+                            fontSize = 10.sp,
+                            fontWeight = FontWeight.ExtraBold,
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                        )
+                    }
+                    Spacer(modifier = Modifier.width(4.dp))
+                    Icon(
+                        imageVector = if (expanded) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
+                        contentDescription = "Details",
+                        tint = zenithColors.textSecondary,
+                        modifier = Modifier.size(18.dp)
                     )
                 }
             }
@@ -490,7 +805,11 @@ private fun ActiveDownloadCard(
             val progressFraction = (download.percent / 100f).coerceIn(0f, 1f)
             LinearProgressIndicator(
                 progress = { progressFraction },
-                color = if (download.isPaused) Color(0xFFD99A00) else zenithColors.accent,
+                color = when {
+                    download.isWaitingForNetwork -> Color(0xFFF59E0B)
+                    download.isPaused -> Color(0xFFD99A00)
+                    else -> zenithColors.accent
+                },
                 trackColor = zenithColors.divider,
                 modifier = Modifier
                     .fillMaxWidth()
@@ -546,7 +865,7 @@ private fun ActiveDownloadCard(
                 horizontalArrangement = Arrangement.SpaceBetween
             ) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    if (!download.isPaused && download.connections > 1) {
+                    if (!download.isPaused && !download.isWaitingForNetwork && download.connections > 1) {
                         Surface(
                             shape = RoundedCornerShape(4.dp),
                             color = Color(0xFF1A2A3A),
@@ -562,31 +881,42 @@ private fun ActiveDownloadCard(
                         }
                     }
 
-                    if (!download.isPaused && download.speedBytesPerSec > 0) {
-                        Icon(
-                            imageVector = Icons.Default.Speed,
-                            contentDescription = null,
-                            tint = Color(0xFF4CAF50),
-                            modifier = Modifier.size(13.dp)
-                        )
-                        Spacer(modifier = Modifier.width(3.dp))
-                        Text(
-                            text = download.formattedSpeed,
-                            color = Color(0xFF4CAF50),
-                            fontSize = 12.sp,
-                            fontWeight = FontWeight.Medium
-                        )
-                    } else if (download.isPaused) {
-                        Text(
-                            text = "Paused",
-                            color = Color(0xFFFFD700),
-                            fontSize = 12.sp
-                        )
+                    when {
+                        download.isWaitingForNetwork -> {
+                            Text(
+                                text = download.waitingReason.ifBlank { "Waiting for network..." },
+                                color = Color(0xFFFBBF24),
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Medium
+                            )
+                        }
+                        download.isPaused -> {
+                            Text(
+                                text = "Paused",
+                                color = Color(0xFFFFD700),
+                                fontSize = 12.sp
+                            )
+                        }
+                        download.speedBytesPerSec > 0 -> {
+                            Icon(
+                                imageVector = Icons.Default.Speed,
+                                contentDescription = null,
+                                tint = Color(0xFF4CAF50),
+                                modifier = Modifier.size(13.dp)
+                            )
+                            Spacer(modifier = Modifier.width(3.dp))
+                            Text(
+                                text = download.formattedSpeed,
+                                color = Color(0xFF4CAF50),
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Medium
+                            )
+                        }
                     }
                 }
 
                 // ETA / Remaining Time
-                if (!download.isPaused && download.speedBytesPerSec > 0 && download.formattedEta != "--") {
+                if (!download.isPaused && !download.isWaitingForNetwork && download.speedBytesPerSec > 0 && download.formattedEta != "--") {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Icon(
                             imageVector = Icons.Default.Timer,
@@ -600,6 +930,49 @@ private fun ActiveDownloadCard(
                             color = zenithColors.textSecondary,
                             fontSize = 12.sp,
                             maxLines = 1
+                        )
+                    }
+                }
+            }
+
+            // Expandable Queue Drawer: Remaining size + bundled subtitle + disk job info
+            AnimatedVisibility(visible = expanded) {
+                val remainingBytes = (download.totalBytes - download.downloadedBytes).coerceAtLeast(0L)
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(top = 10.dp)
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(zenithColors.surfaceElevated)
+                        .padding(10.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    Text(
+                        text = "Downloaded: ${download.formattedDownloaded} • Remaining: ${DownloadItemState.formatBytes(remainingBytes)}",
+                        color = zenithColors.textSecondary,
+                        fontSize = 11.5.sp
+                    )
+                    if (download.subtitleLabel.isNotBlank()) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Icon(
+                                imageVector = Icons.Default.Subtitles,
+                                contentDescription = null,
+                                tint = Color(0xFF60A5FA),
+                                modifier = Modifier.size(13.dp)
+                            )
+                            Spacer(modifier = Modifier.width(5.dp))
+                            Text(
+                                text = "Bundled subtitle: ${download.subtitleLabel}",
+                                color = Color(0xFF60A5FA),
+                                fontSize = 11.5.sp
+                            )
+                        }
+                    }
+                    if (!download.error.isNullOrBlank()) {
+                        Text(
+                            text = "Error: ${download.error}",
+                            color = zenithColors.accent,
+                            fontSize = 11.5.sp
                         )
                     }
                 }

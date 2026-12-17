@@ -263,6 +263,13 @@ class PlayerActivity : ComponentActivity() {
         } else {
             intent.getSerializableExtra(EXTRA_STREAM_HEADERS) as? HashMap<*, *>
         })?.filterKeys { it is String }?.filterValues { it is String }?.map { (k, v) -> k as String to v as String }?.toMap() ?: emptyMap()
+        val offlineSubtitlePath = intent.getStringExtra(EXTRA_OFFLINE_SUBTITLE_PATH)?.takeIf { it.isNotBlank() }
+        val offlineSubtitleLabel = intent.getStringExtra(EXTRA_OFFLINE_SUBTITLE_LABEL).orEmpty()
+        val isLocalOfflinePlayback = !initialStreamUrl.isNullOrBlank() && (
+            initialStreamUrl.startsWith("/") ||
+                initialStreamUrl.startsWith("file://", ignoreCase = true) ||
+                initialStreamUrl.startsWith("content://", ignoreCase = true)
+            )
 
         // Periodic background autosave of watch progress every 6 seconds
         lifecycleScope.launch {
@@ -278,6 +285,21 @@ class PlayerActivity : ComponentActivity() {
                 val playbackState by engine.playbackState.collectAsState()
                 val playerUiState by playerEngine.uiState.collectAsState()
                 val castSessionState by localCastManager.state.collectAsState()
+                val appearancePrefs by com.oam.zenithmovies.data.repository.AppearancePreferencesManager
+                    .getInstance(this@PlayerActivity).configFlow.collectAsState()
+
+                LaunchedEffect(
+                    playerUiState.videoFrameRate,
+                    appearancePrefs.cinemaFrameRateMatching,
+                    appearancePrefs.performanceModeEnabled
+                ) {
+                    com.oam.zenithmovies.core.display.DisplayRefreshManager.applyVideoFrameRateMode(
+                        activity = this@PlayerActivity,
+                        videoFps = playerUiState.videoFrameRate,
+                        cinemaMatchingEnabled = appearancePrefs.cinemaFrameRateMatching,
+                        performanceMode = appearancePrefs.performanceModeEnabled
+                    )
+                }
 
                 // State tracking for TV episode navigation
                 val seriesCleanName = remember(extraCleanTitle) {
@@ -560,12 +582,13 @@ class PlayerActivity : ComponentActivity() {
                     }
                 }
                 val hasInitialRelease = remember {
-                    (!initialStreamUrl.isNullOrBlank() &&
+                    isLocalOfflinePlayback ||
+                        (!initialStreamUrl.isNullOrBlank() &&
                             initialStreamUrl.startsWith("http") &&
                             !initialStreamUrl.startsWith("dummy://") &&
                             !initialStreamUrl.startsWith("multi://")) || preCachedStreams.isNotEmpty()
                 }
-                var isInitialReleaseResolving by remember { mutableStateOf(hasInitialRelease && preCachedStreams.isEmpty()) }
+                var isInitialReleaseResolving by remember { mutableStateOf(hasInitialRelease && preCachedStreams.isEmpty() && !isLocalOfflinePlayback) }
 
                 val localVideoPickerLauncher = rememberLauncherForActivityResult(
                     contract = ActivityResultContracts.OpenDocument()
@@ -1046,6 +1069,59 @@ class PlayerActivity : ComponentActivity() {
                                         }
                                     }
                                 }
+                            } else if (isLocalOfflinePlayback) {
+                                val normalizedUri = if (streamUrl.startsWith("/")) {
+                                    Uri.fromFile(File(streamUrl)).toString()
+                                } else {
+                                    streamUrl
+                                }
+                                val offlineSubList = if (!offlineSubtitlePath.isNullOrBlank() && File(offlineSubtitlePath).exists()) {
+                                    listOf(
+                                        com.oam.zenithmovies.streaming.model.SubtitleItem(
+                                            url = Uri.fromFile(File(offlineSubtitlePath)).toString(),
+                                            language = "und",
+                                            label = offlineSubtitleLabel.ifBlank { "Offline Subtitle" },
+                                            mimeType = androidx.media3.common.MimeTypes.TEXT_VTT,
+                                            source = com.oam.zenithmovies.streaming.model.SubtitleSource.LOCAL
+                                        )
+                                    )
+                                } else emptyList()
+
+                                val localStream = StreamItem(
+                                    url = normalizedUri,
+                                    title = initialStreamTitle,
+                                    serverName = initialStreamServer,
+                                    qualityBadge = initialStreamQuality,
+                                    audioInfo = initialStreamAudio,
+                                    providerId = "local",
+                                    providerName = "Offline Download",
+                                    mediaType = StreamMediaType.PROGRESSIVE,
+                                    subtitles = offlineSubList,
+                                    isDirectFile = true
+                                )
+                                isInitialReleaseResolving = false
+                                multiProviderStreams = listOf(localStream)
+                                engine.handleCapturedStream(localStream)
+
+                                val subFile = offlineSubtitlePath?.let { File(it) }?.takeIf { it.exists() }
+                                val subItem = offlineSubList.firstOrNull()
+                                if (subFile != null && subItem != null) {
+                                    lifecycleScope.launch(Dispatchers.IO) {
+                                        runCatching {
+                                            val cues = SubtitleParser.parse(subFile)
+                                            val parsedTrack = ParsedSubtitleTrack(
+                                                id = subItem.url,
+                                                label = subItem.label ?: "Offline Subtitle",
+                                                language = "en",
+                                                cues = cues
+                                            )
+                                            withContext(Dispatchers.Main) {
+                                                dualSubtitleManager.setPrimaryTrack(parsedTrack)
+                                                playerEngine.addCustomSubtitle(subItem, autoSelect = true)
+                                            }
+                                        }
+                                    }
+                                }
                             } else if (streamUrl.startsWith("http")) {
                                 val detectedLangs = com.oam.zenithmovies.streaming.player.AudioLanguageDetector.detectLanguages(
                                     initialStreamTitle,
@@ -1151,7 +1227,8 @@ class PlayerActivity : ComponentActivity() {
                     }
 
                     // 2. Launch Stream Resolution (Trailer if isTrailer, locked single-provider if set, else MultiProvider)
-                    LaunchedEffect(tmdbId, isTv, currentSeason, currentEpisode, lockedProviderId, vegaStreamLink, isTrailer) {
+                    LaunchedEffect(tmdbId, isTv, currentSeason, currentEpisode, lockedProviderId, vegaStreamLink, isTrailer, isLocalOfflinePlayback) {
+                        if (isLocalOfflinePlayback) return@LaunchedEffect
                         lifecycleScope.launch(Dispatchers.IO) {
                             try {
                                 if (isTrailer) {
@@ -1161,16 +1238,28 @@ class PlayerActivity : ComponentActivity() {
                                 if (lockedProviderId != null && vegaStreamLink != null) {
                                     val providerTitle = CatalogProviderManager.getProviderInfo(lockedProviderId)?.displayName
                                         ?: lockedProviderId
-                                    runOnUiThread {
-                                        engine.updateResolvingStatus("Connecting to $providerTitle...")
-                                    }
-                                    val rawStreams = kotlinx.coroutines.withTimeoutOrNull(42_000L) {
-                                        VegaProviderRepository.getStreams(
-                                            providerId = lockedProviderId,
-                                            link = vegaStreamLink,
-                                            type = vegaStreamType,
-                                            fallbackTitle = seriesCleanName
-                                        )
+                                    val preWarmed = com.oam.zenithmovies.data.provider.StreamCacheManager
+                                        .getProviderStreams(lockedProviderId, vegaStreamLink)
+                                    val rawStreams = if (!preWarmed.isNullOrEmpty()) {
+                                        preWarmed
+                                    } else {
+                                        runOnUiThread {
+                                            engine.updateResolvingStatus("Connecting to $providerTitle...")
+                                        }
+                                        kotlinx.coroutines.withTimeoutOrNull(42_000L) {
+                                            VegaProviderRepository.getStreams(
+                                                providerId = lockedProviderId,
+                                                link = vegaStreamLink,
+                                                type = vegaStreamType,
+                                                fallbackTitle = seriesCleanName
+                                            )
+                                        }?.also { fetched ->
+                                            com.oam.zenithmovies.data.provider.StreamCacheManager.putProviderStreams(
+                                                lockedProviderId,
+                                                vegaStreamLink,
+                                                fetched
+                                            )
+                                        }
                                     }
                                     val playable = rawStreams.orEmpty().filter {
                                         it.url.startsWith("http://", ignoreCase = true) ||
@@ -2280,6 +2369,7 @@ class PlayerActivity : ComponentActivity() {
     }
 
     override fun onDestroy() {
+        com.oam.zenithmovies.core.display.DisplayRefreshManager.restoreDefaultDisplayMode(this)
         saveWatchProgress()
         if (isExplicitBackExit) {
             wasPipClosedInBackground = false
@@ -2343,6 +2433,8 @@ class PlayerActivity : ComponentActivity() {
         const val EXTRA_VEGA_STREAM_LINK = "extra_vega_stream_link"
         const val EXTRA_VEGA_STREAM_TYPE = "extra_vega_stream_type"
         const val EXTRA_IS_TRAILER = "extra_is_trailer"
+        const val EXTRA_OFFLINE_SUBTITLE_PATH = "extra_offline_subtitle_path"
+        const val EXTRA_OFFLINE_SUBTITLE_LABEL = "extra_offline_subtitle_label"
 
         fun launchTrailer(
             context: Context,
@@ -2451,6 +2543,11 @@ class PlayerActivity : ComponentActivity() {
                     putExtra(EXTRA_STREAM_MEDIA_TYPE, selectedStream.mediaType.name)
                     if (selectedStream.headers.isNotEmpty()) {
                         putExtra(EXTRA_STREAM_HEADERS, HashMap(selectedStream.headers))
+                    }
+                    val firstSub = selectedStream.subtitles.firstOrNull()
+                    if (firstSub != null && firstSub.source == com.oam.zenithmovies.streaming.model.SubtitleSource.LOCAL) {
+                        putExtra(EXTRA_OFFLINE_SUBTITLE_PATH, firstSub.url)
+                        putExtra(EXTRA_OFFLINE_SUBTITLE_LABEL, firstSub.label ?: "Offline Subtitle")
                     }
                 }
             }

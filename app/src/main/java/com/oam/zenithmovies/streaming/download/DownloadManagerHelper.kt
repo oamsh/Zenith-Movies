@@ -40,7 +40,11 @@ data class DownloadQualityOption(
     val headers: Map<String, String> = emptyMap(),
     val format: String = "Direct MP4",
     val audioInfo: String = "",
-    val providerName: String = "VegaMovies"
+    val providerName: String = "VegaMovies",
+    val audioTrackUri: String? = null,
+    val subtitleUrl: String? = null,
+    val subtitleLabel: String = "",
+    val mediaType: String = ""
 )
 
 object DownloadManagerHelper {
@@ -457,6 +461,9 @@ object DownloadManagerHelper {
         }
 
         try {
+            val resolvedType = option.mediaType.ifBlank {
+                DownloadMetadataManager.inferMediaType(movieTitle)
+            }
             HlsDownloadService.startDownload(
                 context = context,
                 movieTitle = movieTitle,
@@ -464,7 +471,11 @@ object DownloadManagerHelper {
                 downloadUrl = option.downloadUrl,
                 headers = option.headers,
                 estimatedSizeBytes = option.estimatedSizeBytes,
-                audioInfo = option.audioInfo
+                audioInfo = option.audioInfo,
+                audioTrackUri = option.audioTrackUri,
+                subtitleUrl = option.subtitleUrl,
+                subtitleLabel = option.subtitleLabel,
+                mediaType = resolvedType
             )
             Log.i(TAG, "Dispatched in-app full movie download for $movieTitle (${option.label}) [${option.audioInfo}]")
         } catch (e: Exception) {

@@ -104,7 +104,8 @@ class NativePlayerEngine(
         val selectedSubtitleTrackIndex: Int = -1,
         val audioDelayMs: Long = 0L,
         val subtitleDelayMs: Long = 0L,
-        val playbackSpeed: Float = 1.0f
+        val playbackSpeed: Float = 1.0f,
+        val videoFrameRate: Float = 0f
     )
 
     data class VideoQualityInfo(
@@ -466,6 +467,9 @@ class NativePlayerEngine(
         ) {
             val res = if (format.width > 0 && format.height > 0) "${format.width}x${format.height}" else null
             val bitrate = format.bitrate.takeIf { it > 0 }?.toLong()
+            if (format.frameRate > 1f) {
+                _uiState.value = _uiState.value.copy(videoFrameRate = format.frameRate)
+            }
             val stream = currentStream
             val pendingLabel = pendingQualitySwitchLabel
             if (pendingLabel != null) {

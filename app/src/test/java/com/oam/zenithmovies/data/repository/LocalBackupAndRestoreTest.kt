@@ -67,6 +67,7 @@ class LocalBackupAndRestoreTest {
                 contentRegionCode = "IN",
                 dnsProviderId = "adguard",
                 otaAutoCheckEnabled = false,
+                wifiOnlyDownloads = true,
                 haptics = BackupHapticSettings(
                     isEnabled = true,
                     level = "STRONG",
@@ -86,7 +87,8 @@ class LocalBackupAndRestoreTest {
                     accentModeId = AppAccentMode.CUSTOM.id,
                     customAccentArgb = 0xFF00E5FF.toInt(),
                     liquidGlassEnabled = false,
-                    performanceModeEnabled = true
+                    performanceModeEnabled = true,
+                    cinemaFrameRateMatching = false
                 ),
                 downloadMetadata = mapOf(
                     "dl_1" to """{"downloadId":"dl_1","title":"Inception"}"""
@@ -118,6 +120,7 @@ class LocalBackupAndRestoreTest {
         assertEquals("IN", settings.contentRegionCode)
         assertEquals("adguard", settings.dnsProviderId)
         assertEquals(false, settings.otaAutoCheckEnabled)
+        assertEquals(true, settings.wifiOnlyDownloads)
         assertEquals("STRONG", settings.haptics?.level)
         assertEquals(false, settings.haptics?.playerHaptics)
         assertEquals("color_glow", settings.ambientBackdrop?.styleId)
@@ -128,6 +131,7 @@ class LocalBackupAndRestoreTest {
         assertEquals(0xFF00E5FF.toInt(), settings.appearance?.customAccentArgb)
         assertEquals(false, settings.appearance?.liquidGlassEnabled)
         assertEquals(true, settings.appearance?.performanceModeEnabled)
+        assertEquals(false, settings.appearance?.cinemaFrameRateMatching)
         assertEquals("""{"downloadId":"dl_1","title":"Inception"}""", settings.downloadMetadata?.get("dl_1"))
     }
 

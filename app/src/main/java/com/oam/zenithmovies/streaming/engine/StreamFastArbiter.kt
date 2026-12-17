@@ -311,4 +311,40 @@ object StreamFastArbiter {
         // If all probed streams in batch failed, fall back to first unfailed stream
         return@withContext eligible.firstOrNull()
     }
+
+    /**
+     * Silently warms connection pools and [healthCache] for the top [maxProbes] candidate streams
+     * while the user is browsing a Details screen, making tapping Play near-instant.
+     */
+    suspend fun preWarmCandidates(
+        candidates: List<StreamItem>,
+        preferredAudio: String? = null,
+        maxProbes: Int = 4,
+        client: OkHttpClient = probeClient
+    ) = withContext(Dispatchers.IO) {
+        if (candidates.isEmpty()) return@withContext
+        val now = System.currentTimeMillis()
+        val eligible = candidates.filter {
+            it.url.startsWith("http", ignoreCase = true) && !RemoteSourceFailures.isHostUnreachable(it.url, now)
+        }
+        if (eligible.isEmpty()) return@withContext
+
+        val wantsHindi = preferredAudio?.contains("Hindi", ignoreCase = true) == true
+        val prioritized = if (wantsHindi) {
+            eligible.filter { it.audioInfo.contains("Hindi", ignoreCase = true) }.ifEmpty { eligible }
+        } else {
+            eligible
+        }
+
+        val toWarm = prioritized
+            .filter { item ->
+                val cached = healthCache[item.url]
+                cached == null || (now - cached.second) >= CACHE_TTL_MS
+            }
+            .take(maxProbes.coerceIn(1, 6))
+
+        if (toWarm.isEmpty()) return@withContext
+        Log.d(TAG, "Silent pre-warm probing ${toWarm.size} stream(s) on details screen...")
+        probeStreamsParallel(toWarm, client)
+    }
 }

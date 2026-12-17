@@ -177,7 +177,6 @@ fun SettingsScreen() {
 
     var selectedQuality by remember { mutableStateOf("Auto (Adaptive)") }
     var selectedSubtitleLang by remember { mutableStateOf("English") }
-    var downloadWifiOnly by remember { mutableStateOf(true) }
 
     var showDnsDialog by remember { mutableStateOf(false) }
     var activeDnsProvider by remember { mutableStateOf(com.oam.zenithmovies.core.network.AntiCensorshipDns.activeProvider) }
@@ -414,6 +413,23 @@ fun SettingsScreen() {
                         onCheckedChange = { enabled ->
                             ZenithHaptics.tick(context)
                             appearanceManager.setImmersiveStickyScroll(enabled)
+                        }
+                    )
+
+                    HorizontalDivider(color = zenithColors.divider, thickness = 0.8.dp)
+
+                    SettingsSwitchRow(
+                        icon = Icons.Default.Speed,
+                        title = "Cinema Frame-Rate Matching",
+                        subtitle = if (appearanceConfig.cinemaFrameRateMatching) {
+                            "Matches display Hz to 24fps / 30fps / 60fps video in Player (capped at 60Hz in Performance Mode)"
+                        } else {
+                            "Off • Uses default system display refresh rate during playback"
+                        },
+                        checked = appearanceConfig.cinemaFrameRateMatching,
+                        onCheckedChange = { enabled ->
+                            ZenithHaptics.tick(context)
+                            appearanceManager.setCinemaFrameRateMatching(enabled)
                         }
                     )
 
@@ -1102,11 +1118,15 @@ fun SettingsScreen() {
                     SettingsSwitchRow(
                         icon = Icons.Default.Wifi,
                         title = "Download on Wi-Fi Only",
-                        subtitle = "Saves mobile data when downloading large movie files",
-                        checked = downloadWifiOnly,
+                        subtitle = if (appearanceConfig.wifiOnlyDownloads) {
+                            "On • Downloads pause in 'Waiting for Wi-Fi' on cellular data and auto-resume on Wi-Fi"
+                        } else {
+                            "Off • Allows downloading on both Wi-Fi and mobile data"
+                        },
+                        checked = appearanceConfig.wifiOnlyDownloads,
                         onCheckedChange = {
                             ZenithHaptics.click(context)
-                            downloadWifiOnly = it
+                            appearanceManager.setWifiOnlyDownloads(it)
                         }
                     )
 
