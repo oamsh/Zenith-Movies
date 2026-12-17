@@ -1,5 +1,6 @@
 package com.oam.zenithmovies.data.provider
 
+import java.text.Normalizer
 import java.util.Locale
 
 /**
@@ -59,21 +60,31 @@ object TitleMatcher {
 
     /**
      * Extracts significant semantic tokens from a title, removing 4-digit years and common fluff/tag words.
+     * Safeguards pure stop-word titles ("From", "The Cut", "Online") and year-only titles ("1917", "1923", "2012")
+     * so they never collapse to an empty token list, and folds Unicode diacritics ("Shōgun" -> "shogun").
      */
     fun cleanTitleTokens(title: String): List<String> {
-        val withoutSeasonOrEpisode = title
+        val asciiFolded = Normalizer.normalize(title, Normalizer.Form.NFD)
+            .replace(Regex("""\p{Mn}+"""), "")
+        val withoutSeasonOrEpisode = asciiFolded
             .replace(Regex("""\b(?:Season|S)\s*\d+(\s*[-–—&]\s*\d+)?\b""", RegexOption.IGNORE_CASE), " ")
             .replace(Regex("""\b(?:Episode|Ep|E)\s*\d+\b""", RegexOption.IGNORE_CASE), " ")
             .replace(Regex("""\b\d+fps\b""", RegexOption.IGNORE_CASE), " ")
         val withoutBrackets = withoutSeasonOrEpisode
             .replace(Regex("""\{[^{}]*\}"""), " ")
             .replace(Regex("""\[[^\[\]]*\]"""), " ")
-            .replace(Regex("""\b(19\d{2}|20\d{2})\b"""), " ")
-        val normalized = withoutBrackets.lowercase(Locale.ROOT)
+        val rawTokens = withoutBrackets.lowercase(Locale.ROOT)
             .replace(Regex("""[\[\](){}|•–—:\-_,./\\+]"""), " ")
             .replace(Regex("""[^a-z0-9\s]"""), "")
-        return normalized.split(Regex("""\s+"""))
-            .filter { it.isNotBlank() && !FLUFF_TOKENS.contains(it) }
+            .split(Regex("""\s+"""))
+            .filter { it.isNotBlank() }
+        if (rawTokens.isEmpty()) return emptyList()
+
+        val yearStripped = rawTokens.filterNot { Regex("""^(?:19\d{2}|20\d{2})$""").matches(it) }
+        val baseForFluff = if (yearStripped.isNotEmpty()) yearStripped else rawTokens
+
+        val nonFluff = baseForFluff.filter { !FLUFF_TOKENS.contains(it) }
+        return if (nonFluff.isNotEmpty()) nonFluff else baseForFluff
     }
 
     /**
@@ -119,11 +130,12 @@ object TitleMatcher {
     }
 
     /**
-     * Checks whether [foundText] has a year consistent with [expectedYear] (within ±1 year).
-     * Returns true if years match or if no 4-digit year was found in [foundText].
-     * Returns false if an explicit year was found in [foundText] that contradicts [expectedYear].
+     * Checks whether [foundText] has a year consistent with [expectedYear].
+     * For movies (`isTv = false`), enforces strict ±1 year tolerance.
+     * For multi-season TV series (`isTv = true`), OTT catalogs frequently display the latest season year,
+     * so any year >= `expectedYear - 1` is treated as compatible.
      */
-    fun isYearConsistent(expectedYear: String, foundText: String): Boolean {
+    fun isYearConsistent(expectedYear: String, foundText: String, isTv: Boolean = false): Boolean {
         val exp = expectedYear.take(4).toIntOrNull() ?: return true
         val yearMatches = Regex("""\b(19\d{2}|20\d{2})\b""").findAll(foundText)
             .mapNotNull { it.value.toIntOrNull() }
@@ -131,7 +143,10 @@ object TitleMatcher {
 
         if (yearMatches.isEmpty()) return true
 
-        // If any extracted year is within ±1 of expected, it's consistent
-        return yearMatches.any { Math.abs(it - exp) <= 1 }
+        return if (isTv) {
+            yearMatches.any { it >= exp - 1 }
+        } else {
+            yearMatches.any { Math.abs(it - exp) <= 1 }
+        }
     }
 }

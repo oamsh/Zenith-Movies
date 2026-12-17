@@ -8,6 +8,7 @@ import com.oam.zenithmovies.data.api.HeroBannerItem
 import com.oam.zenithmovies.data.api.HomeMediaItem
 import com.oam.zenithmovies.data.api.MovieDto
 import com.oam.zenithmovies.data.api.TvDto
+import com.oam.zenithmovies.data.provider.OttMirrorClient
 import com.oam.zenithmovies.data.provider.vega.VegaCatalogSection
 import com.oam.zenithmovies.data.provider.vega.VegaHomeRow
 import com.oam.zenithmovies.data.provider.vega.VegaPost
@@ -49,7 +50,10 @@ class HomeViewModel(
         RemoteConfigManager.getInstance(ZenithApp.instance).config
     }.getOrNull()
 
-    val activeProviderIdFlow: StateFlow<String> = CatalogProviderManager.selectedProviderIdFlow
+    val activeProviderIdFlow: StateFlow<String> = CatalogProviderManager.effectiveCatalogProviderIdFlow
+
+    private val _selectedOttPlatformFlow = MutableStateFlow<OttMirrorClient.OttProvider?>(null)
+    val selectedOttPlatformFlow: StateFlow<OttMirrorClient.OttProvider?> = _selectedOttPlatformFlow.asStateFlow()
 
     private val _baseFeaturedItems = MutableStateFlow<List<HeroBannerItem>>(emptyList())
     private val _featuredItems = MutableStateFlow<List<HeroBannerItem>>(emptyList())
@@ -100,22 +104,29 @@ class HomeViewModel(
     private var loadFeedJob: Job? = null
     private var customCategoryJob: Job? = null
     private var lastLoadedRegion: String = ContentRegionManager.effectiveRegionFlow.value
-    private var lastLoadedProviderId: String = CatalogProviderManager.getSelectedProviderId()
+    private var lastLoadedProviderId: String = CatalogProviderManager.getEffectiveCatalogProviderId()
 
     init {
         if (lastLoadedProviderId == CatalogProviderManager.ALL_DEFAULT) {
             loadFromCache(lastLoadedRegion)
         } else {
-            vegaProviderRepo.getCachedHomeRows(lastLoadedProviderId)?.let { cached ->
-                _providerRows.value = cached
-                _providerHeroPosts.value = pickHeroPosts(cached)
+            val initialCacheKey = cacheKeyForProvider(lastLoadedProviderId, _selectedOttPlatformFlow.value)
+            val memCached = vegaProviderRepo.getCachedHomeRows(initialCacheKey)
+            val diskCached = if (memCached.isNullOrEmpty() && lastLoadedProviderId == CatalogProviderManager.OTT_COMBINED) {
+                OttMirrorClient.getCachedCombinedSurfaceRows(OttMirrorClient.OttSurface.HOME, _selectedOttPlatformFlow.value)
+            } else {
+                memCached
+            }
+            if (!diskCached.isNullOrEmpty()) {
+                _providerRows.value = diskCached
+                _providerHeroPosts.value = pickHeroPosts(diskCached)
             }
         }
         loadHomeFeed(forceRefresh = false)
         if (remoteConfigFlow != null) {
             viewModelScope.launch {
                 remoteConfigFlow.collect { config ->
-                    if (CatalogProviderManager.getSelectedProviderId() == CatalogProviderManager.ALL_DEFAULT) {
+                    if (CatalogProviderManager.getEffectiveCatalogProviderId() == CatalogProviderManager.ALL_DEFAULT) {
                         publishFeaturedItems(_baseFeaturedItems.value, config)
                         loadMissingCustomCategories(config.customCategories)
                     }
@@ -126,7 +137,7 @@ class HomeViewModel(
             ContentRegionManager.effectiveRegionFlow.collect { newRegion ->
                 if (newRegion != lastLoadedRegion) {
                     lastLoadedRegion = newRegion
-                    if (CatalogProviderManager.getSelectedProviderId() != CatalogProviderManager.ALL_DEFAULT) {
+                    if (CatalogProviderManager.getEffectiveCatalogProviderId() != CatalogProviderManager.ALL_DEFAULT) {
                         return@collect
                     }
                     Log.d("HomeViewModel", "Effective region switched to $newRegion; reloading home catalog")
@@ -141,25 +152,65 @@ class HomeViewModel(
             }
         }
         viewModelScope.launch {
-            CatalogProviderManager.selectedProviderIdFlow.collect { newProviderId ->
+            CatalogProviderManager.effectiveCatalogProviderIdFlow.collect { newProviderId ->
                 if (newProviderId != lastLoadedProviderId) {
                     lastLoadedProviderId = newProviderId
                     clearSearch()
                     loadFeedJob?.cancel()
                     customCategoryJob?.cancel()
                     _providerError.value = null
+                    if (newProviderId != CatalogProviderManager.OTT_COMBINED) {
+                        _selectedOttPlatformFlow.value = null
+                    }
                     if (newProviderId == CatalogProviderManager.ALL_DEFAULT) {
                         _providerRows.value = emptyList()
                         _providerHeroPosts.value = emptyList()
                         loadFromCache(ContentRegionManager.effectiveRegionFlow.value)
                         loadHomeFeed(forceRefresh = _featuredItems.value.isEmpty())
                     } else {
-                        val cached = vegaProviderRepo.getCachedHomeRows(newProviderId)
-                        _providerRows.value = cached.orEmpty()
-                        _providerHeroPosts.value = cached?.let(::pickHeroPosts).orEmpty()
-                        loadHomeFeed(forceRefresh = cached.isNullOrEmpty())
+                        val cacheKey = cacheKeyForProvider(newProviderId, _selectedOttPlatformFlow.value)
+                        val cached = vegaProviderRepo.getCachedHomeRows(cacheKey).orEmpty().ifEmpty {
+                            if (newProviderId == CatalogProviderManager.OTT_COMBINED) {
+                                OttMirrorClient.getCachedCombinedSurfaceRows(OttMirrorClient.OttSurface.HOME, _selectedOttPlatformFlow.value)
+                            } else {
+                                emptyList()
+                            }
+                        }
+                        _providerRows.value = cached
+                        _providerHeroPosts.value = pickHeroPosts(cached)
+                        loadHomeFeed(forceRefresh = cached.isEmpty())
                     }
                 }
+            }
+        }
+    }
+
+    private fun cacheKeyForProvider(
+        providerId: String,
+        ottPlatform: OttMirrorClient.OttProvider?
+    ): String = if (providerId == CatalogProviderManager.OTT_COMBINED && ottPlatform != null) {
+        "${CatalogProviderManager.OTT_COMBINED}:${ottPlatform.providerId}"
+    } else {
+        providerId
+    }
+
+    fun setOttPlatformFilter(provider: OttMirrorClient.OttProvider?) {
+        if (_selectedOttPlatformFlow.value == provider) return
+        _selectedOttPlatformFlow.value = provider
+        if (CatalogProviderManager.getEffectiveCatalogProviderId() == CatalogProviderManager.OTT_COMBINED) {
+            _providerError.value = null
+            val cacheKey = cacheKeyForProvider(CatalogProviderManager.OTT_COMBINED, provider)
+            val cached = vegaProviderRepo.getCachedHomeRows(cacheKey).orEmpty().ifEmpty {
+                OttMirrorClient.getCachedCombinedSurfaceRows(OttMirrorClient.OttSurface.HOME, provider)
+            }
+            if (cached.isNotEmpty()) {
+                _providerRows.value = cached
+                _providerHeroPosts.value = pickHeroPosts(cached)
+            }
+            loadOttCombinedHomeFeed(forceRefresh = cached.isEmpty())
+            val q = _searchQuery.value
+            if (q.isNotBlank()) {
+                onSearchQueryChanged(q)
             }
         }
     }
@@ -239,7 +290,11 @@ class HomeViewModel(
     }
 
     fun loadHomeFeed(forceRefresh: Boolean = false) {
-        val activeProvider = CatalogProviderManager.getSelectedProviderId()
+        val activeProvider = CatalogProviderManager.getEffectiveCatalogProviderId()
+        if (activeProvider == CatalogProviderManager.OTT_COMBINED) {
+            loadOttCombinedHomeFeed(forceRefresh)
+            return
+        }
         if (activeProvider != CatalogProviderManager.ALL_DEFAULT) {
             loadProviderHomeFeed(activeProvider, forceRefresh)
             return
@@ -276,7 +331,7 @@ class HomeViewModel(
 
                 // Guard against a stale response overwriting a newer region or provider selection
                 if (ContentRegionManager.effectiveRegionFlow.value != fetchRegion ||
-                    CatalogProviderManager.getSelectedProviderId() != CatalogProviderManager.ALL_DEFAULT
+                    CatalogProviderManager.getEffectiveCatalogProviderId() != CatalogProviderManager.ALL_DEFAULT
                 ) {
                     return@launch
                 }
@@ -324,6 +379,84 @@ class HomeViewModel(
         }
     }
 
+    private fun loadOttCombinedHomeFeed(forceRefresh: Boolean) {
+        loadFeedJob?.cancel()
+        val platformFilter = _selectedOttPlatformFlow.value
+        loadFeedJob = viewModelScope.launch(Dispatchers.IO) {
+            _providerError.value = null
+            if (forceRefresh && _providerRows.value.isNotEmpty()) {
+                _isRefreshing.value = true
+            } else if (_providerRows.value.isEmpty()) {
+                _isLoading.value = true
+            }
+
+            try {
+                // Phase 1: Instant cached or fast HTML trays (non-blocking)
+                val cachedNow = if (!forceRefresh) {
+                    OttMirrorClient.getCachedCombinedSurfaceRows(OttMirrorClient.OttSurface.HOME, platformFilter)
+                } else {
+                    emptyList()
+                }
+                val fastRows = cachedNow.ifEmpty {
+                    OttMirrorClient.getCombinedSurfaceRowsFast(
+                        surface = OttMirrorClient.OttSurface.HOME,
+                        filterProvider = platformFilter,
+                        forceRefresh = forceRefresh
+                    )
+                }
+                if (CatalogProviderManager.getEffectiveCatalogProviderId() != CatalogProviderManager.OTT_COMBINED ||
+                    _selectedOttPlatformFlow.value != platformFilter
+                ) {
+                    return@launch
+                }
+
+                if (fastRows.isNotEmpty()) {
+                    _providerRows.value = fastRows
+                    _providerHeroPosts.value = pickHeroPosts(fastRows)
+                    _isLoading.value = false
+                    _isRefreshing.value = false
+                }
+
+                // Phase 2: Enrich Hero & visible tray cards in background with titles + HD w780/w1280 posters
+                val enrichedRows = OttMirrorClient.enrichCombinedSurfaceRows(
+                    surface = OttMirrorClient.OttSurface.HOME,
+                    filterProvider = platformFilter,
+                    maxPerProvider = 15
+                ).ifEmpty { fastRows }
+                if (CatalogProviderManager.getEffectiveCatalogProviderId() != CatalogProviderManager.OTT_COMBINED ||
+                    _selectedOttPlatformFlow.value != platformFilter
+                ) {
+                    return@launch
+                }
+
+                if (enrichedRows.isNotEmpty()) {
+                    _providerRows.value = enrichedRows
+                    _providerHeroPosts.value = pickHeroPosts(enrichedRows)
+                    vegaProviderRepo.saveCachedHomeRows(
+                        cacheKeyForProvider(CatalogProviderManager.OTT_COMBINED, platformFilter),
+                        enrichedRows
+                    )
+                } else if (_providerRows.value.isEmpty()) {
+                    val label = platformFilter?.serverBrand ?: "Netflix, Prime Video or Disney+"
+                    _providerError.value = "Unable to load live titles from $label right now."
+                }
+
+                // Phase 3: Pre-warm Movies & TV Shows tabs silently so tab switching is instant
+                launch {
+                    OttMirrorClient.preWarmBrowseSurfacesInBackground(platformFilter)
+                }
+            } catch (e: Exception) {
+                Log.w("HomeViewModel", "OTT combined home feed error: ${e.message}")
+                if (_providerRows.value.isEmpty()) {
+                    _providerError.value = e.message ?: "Failed to load OTT Mirror catalog."
+                }
+            } finally {
+                _isLoading.value = false
+                _isRefreshing.value = false
+            }
+        }
+    }
+
     private fun loadProviderHomeFeed(providerId: String, forceRefresh: Boolean) {
         loadFeedJob?.cancel()
         loadFeedJob = viewModelScope.launch(Dispatchers.IO) {
@@ -336,7 +469,7 @@ class HomeViewModel(
 
             try {
                 val (catalogList, genresList) = vegaProviderRepo.getCatalogAndGenres(providerId, forceRefresh)
-                if (CatalogProviderManager.getSelectedProviderId() != providerId) return@launch
+                if (CatalogProviderManager.getEffectiveCatalogProviderId() != providerId) return@launch
 
                 val effectiveCatalog: List<VegaCatalogSection> = catalogList.ifEmpty { genresList }
                 if (effectiveCatalog.isEmpty()) {
@@ -371,7 +504,7 @@ class HomeViewModel(
                                 val idx = rowMutex.withLock {
                                     if (nextIndex >= effectiveCatalog.size) -1 else nextIndex++
                                 }
-                                if (idx < 0 || CatalogProviderManager.getSelectedProviderId() != providerId) break
+                                if (idx < 0 || CatalogProviderManager.getEffectiveCatalogProviderId() != providerId) break
                                 val section = effectiveCatalog[idx]
                                 val updatedRow = try {
                                     val posts = vegaProviderRepo.getPosts(providerId, section.filter, page = 1)
@@ -391,7 +524,7 @@ class HomeViewModel(
                                         error = e.message ?: "Failed to load"
                                     )
                                 }
-                                if (CatalogProviderManager.getSelectedProviderId() != providerId) break
+                                if (CatalogProviderManager.getEffectiveCatalogProviderId() != providerId) break
                                 val snapshot = rowMutex.withLock {
                                     rows[idx] = updatedRow
                                     rows.toList()
@@ -405,7 +538,7 @@ class HomeViewModel(
                     }.awaitAll()
                 }
 
-                if (CatalogProviderManager.getSelectedProviderId() == providerId) {
+                if (CatalogProviderManager.getEffectiveCatalogProviderId() == providerId) {
                     val finalRows = _providerRows.value
                     vegaProviderRepo.saveCachedHomeRows(providerId, finalRows)
                     if (successes == 0 && finalRows.all { it.posts.isEmpty() }) {
@@ -437,7 +570,8 @@ class HomeViewModel(
             return
         }
 
-        val activeProvider = CatalogProviderManager.getSelectedProviderId()
+        val activeProvider = CatalogProviderManager.getEffectiveCatalogProviderId()
+        val ottFilter = _selectedOttPlatformFlow.value
         searchJob = viewModelScope.launch(Dispatchers.IO) {
             delay(350) // Debounce
             _isSearching.value = true
@@ -449,9 +583,20 @@ class HomeViewModel(
                 val movies = movieJob.await().getOrDefault(emptyList())
                 val tv = tvJob.await().getOrDefault(emptyList())
 
-                if (CatalogProviderManager.getSelectedProviderId() == CatalogProviderManager.ALL_DEFAULT) {
+                if (CatalogProviderManager.getEffectiveCatalogProviderId() == CatalogProviderManager.ALL_DEFAULT) {
                     _movieSearchResults.value = movies
                     _tvSearchResults.value = tv
+                }
+            } else if (activeProvider == CatalogProviderManager.OTT_COMBINED) {
+                _movieSearchResults.value = emptyList()
+                _tvSearchResults.value = emptyList()
+                val posts = runCatching {
+                    OttMirrorClient.searchCombinedPosts(query, filterProvider = ottFilter)
+                }.getOrDefault(emptyList())
+                if (CatalogProviderManager.getEffectiveCatalogProviderId() == CatalogProviderManager.OTT_COMBINED &&
+                    _selectedOttPlatformFlow.value == ottFilter
+                ) {
+                    _providerSearchResults.value = posts
                 }
             } else {
                 _movieSearchResults.value = emptyList()
@@ -459,7 +604,7 @@ class HomeViewModel(
                 val posts = runCatching {
                     vegaProviderRepo.searchPosts(activeProvider, query, page = 1)
                 }.getOrDefault(emptyList())
-                if (CatalogProviderManager.getSelectedProviderId() == activeProvider) {
+                if (CatalogProviderManager.getEffectiveCatalogProviderId() == activeProvider) {
                     _providerSearchResults.value = posts
                 }
             }

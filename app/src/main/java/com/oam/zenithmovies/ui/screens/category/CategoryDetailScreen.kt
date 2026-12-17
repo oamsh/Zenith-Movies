@@ -18,6 +18,8 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.GridItemSpan
+import androidx.compose.foundation.lazy.grid.rememberLazyGridState
+import kotlinx.coroutines.Job
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -29,8 +31,10 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import kotlinx.coroutines.launch
+import com.oam.zenithmovies.data.provider.OttMirrorClient
 import com.oam.zenithmovies.data.provider.vega.VegaPost
 import com.oam.zenithmovies.data.provider.vega.VegaProviderRepository
+import com.oam.zenithmovies.data.repository.CatalogProviderManager
 import com.oam.zenithmovies.ui.common.VegaPostCard
 import com.oam.zenithmovies.ui.common.ZenithToastManager
 import com.oam.zenithmovies.ui.screens.movies.PaginationBar
@@ -166,27 +170,82 @@ fun VegaCategoryDetailScreen(
     onPostClick: (VegaPost) -> Unit
 ) {
     val context = LocalContext.current
+    val isOttCatalog = providerId == CatalogProviderManager.OTT_COMBINED ||
+        OttMirrorClient.OttProvider.fromId(providerId) != null
     val gridBackdrop = rememberLayerBackdrop()
     val statusBarTop = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
     val scope = rememberCoroutineScope()
+    val gridState = rememberLazyGridState()
     var currentPage by remember(providerId, filter) { mutableIntStateOf(1) }
     var maxKnownPage by remember(providerId, filter) { mutableStateOf<Int?>(null) }
     var lastLoadedPage by remember(providerId, filter) { mutableIntStateOf(if (initialPosts.isNotEmpty()) 1 else 0) }
     var posts by remember(providerId, filter) { mutableStateOf(initialPosts) }
     var isLoading by remember(providerId, filter) { mutableStateOf(initialPosts.isEmpty()) }
+    var pendingScrollToTop by remember(providerId, filter) { mutableStateOf(false) }
+    var artworkEnrichJob by remember(providerId, filter) { mutableStateOf<Job?>(null) }
 
     LaunchedEffect(providerId, filter, currentPage) {
+        val targetPage = currentPage
+        fun scheduleBackgroundArtwork(targetPosts: List<VegaPost>) {
+            if (!isOttCatalog) return
+            if (targetPosts.none { OttMirrorClient.isLowResMirrorUrl(it.imageUrl) || it.backdropUrl.isNullOrBlank() }) return
+            artworkEnrichJob?.cancel()
+            artworkEnrichJob = scope.launch {
+                val upgraded = runCatching {
+                    OttMirrorClient.enrichPostsArtwork(targetPosts, maxLookups = 30)
+                }.getOrNull()
+                if (!upgraded.isNullOrEmpty() && currentPage == targetPage) {
+                    posts = upgraded
+                }
+            }
+        }
+
         if (currentPage == 1 && initialPosts.isNotEmpty()) {
             posts = initialPosts
             lastLoadedPage = 1
             isLoading = false
+            if (pendingScrollToTop) {
+                gridState.scrollToItem(0)
+                pendingScrollToTop = false
+            }
+            if (isOttCatalog && filter.startsWith("OTT")) {
+                val paged = OttMirrorClient.getCombinedBrowsePage(filter, page = 1)
+                maxKnownPage = paged.totalPages
+            }
+            if (isOttCatalog && initialPosts.any { it.title.isBlank() }) {
+                val enriched = runCatching {
+                    OttMirrorClient.resolveMissingPostMetadata(initialPosts, enrichArtwork = false)
+                }.getOrDefault(initialPosts)
+                if (enriched.isNotEmpty()) {
+                    posts = enriched
+                }
+            }
+            scheduleBackgroundArtwork(posts)
         } else if (lastLoadedPage == currentPage && posts.isNotEmpty()) {
             isLoading = false
+            if (pendingScrollToTop) {
+                gridState.scrollToItem(0)
+                pendingScrollToTop = false
+            }
+            if (isOttCatalog && posts.any { it.title.isBlank() }) {
+                val enriched = runCatching {
+                    OttMirrorClient.resolveMissingPostMetadata(posts, enrichArtwork = false)
+                }.getOrDefault(posts)
+                if (enriched.isNotEmpty()) {
+                    posts = enriched
+                }
+            }
+            scheduleBackgroundArtwork(posts)
         } else {
             isLoading = true
             var fetchFailed = false
             val fetched = runCatching {
-                VegaProviderRepository.getPosts(providerId, filter, currentPage)
+                val raw = VegaProviderRepository.getPosts(providerId, filter, currentPage)
+                if (isOttCatalog && raw.any { it.title.isBlank() }) {
+                    OttMirrorClient.resolveMissingPostMetadata(raw, enrichArtwork = false)
+                } else {
+                    raw
+                }
             }.getOrElse {
                 fetchFailed = true
                 emptyList()
@@ -194,20 +253,29 @@ fun VegaCategoryDetailScreen(
             if (fetched.isNotEmpty()) {
                 posts = fetched
                 lastLoadedPage = currentPage
+                isLoading = false
+                if (pendingScrollToTop) {
+                    gridState.scrollToItem(0)
+                    pendingScrollToTop = false
+                }
+                scheduleBackgroundArtwork(fetched)
             } else if (!fetchFailed && currentPage > 1 && posts.isNotEmpty()) {
                 val lastValid = (currentPage - 1).coerceAtLeast(1)
                 maxKnownPage = lastValid
                 lastLoadedPage = lastValid
                 currentPage = lastValid
+                pendingScrollToTop = false
                 ZenithToastManager.show(context, "Reached the last page (Page $lastValid)")
             } else if (fetchFailed && currentPage > 1 && posts.isNotEmpty()) {
                 val prev = (currentPage - 1).coerceAtLeast(1)
                 lastLoadedPage = prev
                 currentPage = prev
+                pendingScrollToTop = false
                 ZenithToastManager.show(context, "Unable to load page $currentPage")
             } else {
                 posts = fetched
                 lastLoadedPage = currentPage
+                pendingScrollToTop = false
             }
             isLoading = false
         }
@@ -225,6 +293,7 @@ fun VegaCategoryDetailScreen(
             }
         } else {
             LazyVerticalGrid(
+                state = gridState,
                 columns = GridCells.Fixed(3),
                 contentPadding = PaddingValues(
                     start = 12.dp,
@@ -249,13 +318,15 @@ fun VegaCategoryDetailScreen(
                     )
                 }
 
-                if (posts.isNotEmpty()) {
+                if (posts.isNotEmpty() && (!isOttCatalog || (maxKnownPage ?: 1) > 1)) {
                     item(span = { GridItemSpan(3) }) {
                         PaginationBar(
                             currentPage = currentPage,
                             maxPages = maxKnownPage,
+                            hasNextPage = maxKnownPage == null || currentPage < (maxKnownPage ?: currentPage),
                             onPageSelected = { page ->
                                 if (currentPage != page) {
+                                    pendingScrollToTop = true
                                     currentPage = page
                                 }
                             }

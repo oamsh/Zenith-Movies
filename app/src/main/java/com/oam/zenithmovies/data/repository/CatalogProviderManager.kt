@@ -20,7 +20,9 @@ data class CatalogProviderInfo(
 /**
  * Manages the active catalog browsing source in Zenith:
  * - [ALL_DEFAULT] ("all_default"): Zenith's default unified TMDB + multi-provider mode.
- * - Any Vega provider value (e.g. "vega", "movieBoxWeb", "netflixMirror", "primeMirror", ...):
+ * - [OTT_COMBINED] ("ott_mirrors"): Combined live catalog from Netflix, Prime Video & Disney+
+ *   mirrors when StreamingSourceMode is OTT_MIRRORS and Content Provider is All Providers Default.
+ * - Any single Vega provider value (e.g. "vega", "movieBoxWeb", "netflixMirror", "primeMirror", ...):
  *   Home, Movies, TV Shows, Search, Details, and Playback restrict strictly to that provider.
  */
 object CatalogProviderManager {
@@ -31,9 +33,13 @@ object CatalogProviderManager {
     private const val MANIFEST_ASSET_PATH = "vega-providers/manifest.json"
 
     const val ALL_DEFAULT = "all_default"
+    const val OTT_COMBINED = "ott_mirrors"
 
     @Volatile
     private var prefs: SharedPreferences? = null
+
+    @Volatile
+    private var currentSourceMode: StreamingSourceMode = StreamingSourceMode.MULTI_CLOUD
 
     private val _providersFlow = MutableStateFlow<List<CatalogProviderInfo>>(emptyList())
     val providersFlow: StateFlow<List<CatalogProviderInfo>> = _providersFlow.asStateFlow()
@@ -43,6 +49,9 @@ object CatalogProviderManager {
 
     private val _isSingleProviderModeFlow = MutableStateFlow(false)
     val isSingleProviderModeFlow: StateFlow<Boolean> = _isSingleProviderModeFlow.asStateFlow()
+
+    private val _effectiveCatalogProviderIdFlow = MutableStateFlow(ALL_DEFAULT)
+    val effectiveCatalogProviderIdFlow: StateFlow<String> = _effectiveCatalogProviderIdFlow.asStateFlow()
 
     fun init(context: Context) {
         val appContext = context.applicationContext
@@ -63,6 +72,25 @@ object CatalogProviderManager {
         val resolvedId = sanitizeSelectedId(savedId, loadedProviders)
         _selectedProviderIdFlow.value = resolvedId
         _isSingleProviderModeFlow.value = resolvedId != ALL_DEFAULT
+        _effectiveCatalogProviderIdFlow.value = computeEffectiveCatalogId(resolvedId, currentSourceMode)
+    }
+
+    internal fun computeEffectiveCatalogId(
+        selectedProviderId: String,
+        sourceMode: StreamingSourceMode
+    ): String {
+        return when {
+            selectedProviderId != ALL_DEFAULT -> selectedProviderId
+            sourceMode == StreamingSourceMode.OTT_MIRRORS -> OTT_COMBINED
+            else -> ALL_DEFAULT
+        }
+    }
+
+    fun updateStreamingSourceMode(mode: StreamingSourceMode) {
+        currentSourceMode = mode
+        val effective = computeEffectiveCatalogId(_selectedProviderIdFlow.value, mode)
+        _effectiveCatalogProviderIdFlow.value = effective
+        Log.i(TAG, "Updated effective catalog mode to: $effective (sourceMode=${mode.id})")
     }
 
     internal fun parseManifestJson(raw: String): List<CatalogProviderInfo> {
@@ -105,33 +133,48 @@ object CatalogProviderManager {
         val resolved = sanitizeSelectedId(providerId, _providersFlow.value)
         _selectedProviderIdFlow.value = resolved
         _isSingleProviderModeFlow.value = resolved != ALL_DEFAULT
+        _effectiveCatalogProviderIdFlow.value = computeEffectiveCatalogId(resolved, currentSourceMode)
         prefs?.edit()?.putString(KEY_SELECTED_PROVIDER, resolved)?.apply()
-        Log.i(TAG, "Active catalog source set to: $resolved")
+        Log.i(TAG, "Active catalog source set to: $resolved (effective=${_effectiveCatalogProviderIdFlow.value})")
     }
 
     fun getProviders(): List<CatalogProviderInfo> = _providersFlow.value
 
     fun getSelectedProviderId(): String = _selectedProviderIdFlow.value
 
+    fun getEffectiveCatalogProviderId(): String = _effectiveCatalogProviderIdFlow.value
+
     fun isSingleProviderMode(): Boolean = _selectedProviderIdFlow.value != ALL_DEFAULT
 
-    fun getProviderInfo(providerId: String): CatalogProviderInfo? =
-        _providersFlow.value.firstOrNull { it.value == providerId }
+    fun getProviderInfo(providerId: String): CatalogProviderInfo? {
+        if (providerId == OTT_COMBINED) {
+            return CatalogProviderInfo(
+                value = OTT_COMBINED,
+                displayName = "OTT Mirrors",
+                category = "global"
+            )
+        }
+        return _providersFlow.value.firstOrNull { it.value == providerId }
+    }
 
     fun getSelectedProviderDisplayName(): String {
-        val id = _selectedProviderIdFlow.value
+        val id = _effectiveCatalogProviderIdFlow.value
         if (id == ALL_DEFAULT) return "All Providers (Default)"
+        if (id == OTT_COMBINED) return "OTT Mirrors (Netflix · Prime · Disney+)"
         return getProviderInfo(id)?.displayName ?: id
     }
 
     internal fun resetForTest(
         providers: List<CatalogProviderInfo> = emptyList(),
-        selectedId: String = ALL_DEFAULT
+        selectedId: String = ALL_DEFAULT,
+        sourceMode: StreamingSourceMode = StreamingSourceMode.MULTI_CLOUD
     ) {
         prefs = null
+        currentSourceMode = sourceMode
         _providersFlow.value = providers
         val resolved = sanitizeSelectedId(selectedId, providers)
         _selectedProviderIdFlow.value = resolved
         _isSingleProviderModeFlow.value = resolved != ALL_DEFAULT
+        _effectiveCatalogProviderIdFlow.value = computeEffectiveCatalogId(resolved, sourceMode)
     }
 }

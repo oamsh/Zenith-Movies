@@ -38,7 +38,9 @@ class ZenithApp : Application(), ImageLoaderFactory {
         com.oam.zenithmovies.core.network.CookieSyncManager.initialize(this)
         com.oam.zenithmovies.streaming.diagnostics.StreamingDiagnostics.init(this)
         com.oam.zenithmovies.data.provider.ProviderCloudSupport.init(this)
+        com.oam.zenithmovies.data.provider.OttMirrorClient.init(this)
         com.oam.zenithmovies.data.repository.CatalogProviderManager.init(this)
+        com.oam.zenithmovies.data.repository.PlaybackServerPreferenceManager.getInstance(this)
         com.oam.zenithmovies.data.provider.vega.VegaProviderSandbox.init(this)
         registerNetworkRouteChangeCallback()
         com.oam.zenithmovies.data.repository.ContentRegionManager.init(this)
@@ -50,6 +52,7 @@ class ZenithApp : Application(), ImageLoaderFactory {
         val appearanceMgr = AppearancePreferencesManager.getInstance(this)
         CoroutineScope(SupervisorJob() + Dispatchers.IO).launch {
             launch { runCatching { com.oam.zenithmovies.data.provider.ProviderCloudSupport.prefetchDynamicUrls() } }
+            launch { runCatching { com.oam.zenithmovies.data.provider.OttMirrorStreamResolver.preWarmSessionIfNeeded(this@ZenithApp) } }
             launch {
                 appearanceMgr.configFlow
                     .map { it.performanceModeEnabled }

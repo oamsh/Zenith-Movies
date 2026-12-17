@@ -46,6 +46,7 @@ import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.zIndex
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
@@ -643,11 +644,87 @@ fun LiquidGlassFilterChipBar(
                 0f
             }
 
-            // Base labels captured for optical refraction inside the sliding glass droplet
+            // Sliding Liquid Glass / Matte Pill indicator drawn BELOW text labels so labels are always crystal clear
+            if (animatedWidthPx.value > 0f) {
+                if (!zenithColors.liquidGlassEnabled) {
+                    Box(
+                        modifier = Modifier
+                            .offset { IntOffset(animatedLeftPx.value.roundToInt(), 0) }
+                            .width(with(density) { animatedWidthPx.value.toDp() })
+                            .height(34.dp)
+                            .clip(pillShape)
+                            .background(activeChipAccent.copy(alpha = 0.90f))
+                            .border(0.85.dp, Color.White.copy(alpha = 0.25f), pillShape)
+                    )
+                } else {
+                    Box(
+                        modifier = Modifier
+                            .offset { IntOffset(animatedLeftPx.value.roundToInt(), 0) }
+                            .width(with(density) { animatedWidthPx.value.toDp() })
+                            .height(34.dp)
+                            .drawBackdrop(
+                                backdrop = panelBackdrop,
+                                shape = { pillShape },
+                                effects = {
+                                    if (motionStrength > 0.03f) {
+                                        blur(0.4f.dp.toPx() * motionStrength)
+                                    }
+                                    lens(
+                                        refractionHeight = lerp(7f, 13f, motionStrength).dp.toPx(),
+                                        refractionAmount = lerp(15f, 26f, motionStrength).dp.toPx(),
+                                        depthEffect = true,
+                                        chromaticAberration = true
+                                    )
+                                },
+                                highlight = {
+                                    if (isApi33Plus) {
+                                        Highlight(
+                                            width = 0.85.dp,
+                                            blurRadius = 1.dp,
+                                            alpha = lerp(0.70f, 0.92f, motionStrength),
+                                            style = HighlightStyle.Default
+                                        )
+                                    } else {
+                                        null
+                                    }
+                                },
+                                innerShadow = {
+                                    InnerShadow(
+                                        radius = 10.dp,
+                                        offset = DpOffset.Zero,
+                                        color = Color.White.copy(alpha = lerp(0.18f, 0.30f, motionStrength))
+                                    )
+                                },
+                                layerBlock = {
+                                    val boost = 1f + 0.07f * motionStrength
+                                    scaleX = boost + motionStrength * 0.08f
+                                    scaleY = boost
+                                },
+                                onDrawSurface = {
+                                    val alpha = if (isApi31Plus) {
+                                        lerp(0.72f, 0.56f, motionStrength)
+                                    } else {
+                                        lerp(0.86f, 0.68f, motionStrength)
+                                    }
+                                    drawRect(activeChipAccent.copy(alpha = alpha))
+                                }
+                            )
+                            .then(
+                                if (!isApi33Plus) {
+                                    Modifier.border(0.85.dp, fallbackRedBorder, pillShape)
+                                } else {
+                                    Modifier
+                                }
+                            )
+                    )
+                }
+            }
+
+            // Text labels ALWAYS rendered cleanly on TOP of the sliding accent/glass indicator
             Row(
                 horizontalArrangement = Arrangement.spacedBy(4.dp),
                 verticalAlignment = Alignment.CenterVertically,
-                modifier = Modifier.layerBackdrop(chipsRowBackdrop)
+                modifier = Modifier.zIndex(1f)
             ) {
                 labels.forEachIndexed { index, label ->
                     val isSelected = index == safeSelected
@@ -680,82 +757,6 @@ fun LiquidGlassFilterChipBar(
                             softWrap = false
                         )
                     }
-                }
-            }
-
-            // Sliding Liquid Glass / Matte Pill indicator over dock background and chip text
-            if (animatedWidthPx.value > 0f) {
-                if (!zenithColors.liquidGlassEnabled) {
-                    Box(
-                        modifier = Modifier
-                            .offset { IntOffset(animatedLeftPx.value.roundToInt(), 0) }
-                            .width(with(density) { animatedWidthPx.value.toDp() })
-                            .height(34.dp)
-                            .clip(pillShape)
-                            .background(activeChipAccent.copy(alpha = 0.85f))
-                            .border(0.85.dp, Color.White.copy(alpha = 0.22f), pillShape)
-                    )
-                } else {
-                Box(
-                    modifier = Modifier
-                        .offset { IntOffset(animatedLeftPx.value.roundToInt(), 0) }
-                        .width(with(density) { animatedWidthPx.value.toDp() })
-                        .height(34.dp)
-                        .drawBackdrop(
-                            backdrop = dropletBackdrop,
-                            shape = { pillShape },
-                            effects = {
-                                if (motionStrength > 0.03f) {
-                                    blur(0.4f.dp.toPx() * motionStrength)
-                                }
-                                lens(
-                                    refractionHeight = lerp(7f, 13f, motionStrength).dp.toPx(),
-                                    refractionAmount = lerp(15f, 26f, motionStrength).dp.toPx(),
-                                    depthEffect = true,
-                                    chromaticAberration = true
-                                )
-                            },
-                            highlight = {
-                                if (isApi33Plus) {
-                                    Highlight(
-                                        width = 0.85.dp,
-                                        blurRadius = 1.dp,
-                                        alpha = lerp(0.70f, 0.92f, motionStrength),
-                                        style = HighlightStyle.Default
-                                    )
-                                } else {
-                                    null
-                                }
-                            },
-                            innerShadow = {
-                                InnerShadow(
-                                    radius = 10.dp,
-                                    offset = DpOffset.Zero,
-                                    color = Color.White.copy(alpha = lerp(0.18f, 0.30f, motionStrength))
-                                )
-                            },
-                            layerBlock = {
-                                val boost = 1f + 0.07f * motionStrength
-                                scaleX = boost + motionStrength * 0.08f
-                                scaleY = boost
-                            },
-                            onDrawSurface = {
-                                val alpha = if (isApi31Plus) {
-                                    lerp(0.46f, 0.24f, motionStrength)
-                                } else {
-                                    lerp(0.68f, 0.45f, motionStrength)
-                                }
-                                drawRect(activeChipAccent.copy(alpha = alpha))
-                            }
-                        )
-                        .then(
-                            if (!isApi33Plus) {
-                                Modifier.border(0.85.dp, fallbackRedBorder, pillShape)
-                            } else {
-                                Modifier
-                            }
-                        )
-                )
                 }
             }
         }

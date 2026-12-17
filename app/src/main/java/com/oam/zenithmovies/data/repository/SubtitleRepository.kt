@@ -437,25 +437,50 @@ object SubtitleRepository {
     /**
      * Downloads a subtitle file to local app cache and transparently decompresses GZIP if needed.
      */
-    suspend fun downloadSubtitleFile(context: Context, sub: SubtitleItem): File? = withContext(Dispatchers.IO) {
+    suspend fun downloadSubtitleFile(
+        context: Context,
+        sub: SubtitleItem,
+        headers: Map<String, String> = emptyMap()
+    ): File? = withContext(Dispatchers.IO) {
         try {
             val dir = File(context.cacheDir, "subtitles").apply { mkdirs() }
             val hash = (sub.url.hashCode().toLong() and 0xFFFFFFFFL).toString(16)
-            val extension = if (sub.mimeType == MimeTypes.TEXT_VTT) "vtt" else "srt"
+            val extension = if (sub.mimeType == MimeTypes.TEXT_VTT || sub.url.contains(".vtt", ignoreCase = true)) {
+                "vtt"
+            } else {
+                "srt"
+            }
             val target = File(dir, "$hash.$extension")
 
             if (target.exists() && target.length() > 0) {
-                return@withContext target
+                val preview = runCatching { target.readText(Charsets.UTF_8).take(128).trimStart().lowercase() }.getOrDefault("")
+                if (!preview.startsWith("<html") && !preview.startsWith("<!doctype")) {
+                    return@withContext target
+                }
+                runCatching { target.delete() }
             }
 
             Log.i(TAG, "Downloading subtitle file: ${sub.url}")
-            val request = Request.Builder()
+            val reqBuilder = Request.Builder()
                 .url(sub.url)
-                .header("User-Agent", USER_AGENT_VLSUB)
                 .header("Accept", "*/*")
-                .build()
+            if (headers.isNotEmpty()) {
+                headers.forEach { (k, v) ->
+                    if (k.isNotBlank() && v.isNotBlank() &&
+                        !k.equals("Accept-Encoding", ignoreCase = true) &&
+                        !k.equals("Range", ignoreCase = true)
+                    ) {
+                        reqBuilder.header(k, v)
+                    }
+                }
+                if (headers.keys.none { it.equals("User-Agent", ignoreCase = true) }) {
+                    reqBuilder.header("User-Agent", USER_AGENT_VLSUB)
+                }
+            } else {
+                reqBuilder.header("User-Agent", USER_AGENT_VLSUB)
+            }
 
-            val response = fastClient.newCall(request).execute()
+            val response = fastClient.newCall(reqBuilder.build()).execute()
             if (!response.isSuccessful) {
                 Log.w(TAG, "Subtitle download failed HTTP ${response.code}")
                 return@withContext null
@@ -467,6 +492,11 @@ object SubtitleRepository {
                 GZIPInputStream(rawBytes.inputStream()).use { it.readBytes() }
             } else {
                 rawBytes
+            }
+            val textPrefix = String(finalBytes, 0, minOf(finalBytes.size, 128), Charsets.UTF_8).trimStart().lowercase()
+            if (finalBytes.isEmpty() || textPrefix.startsWith("<html") || textPrefix.startsWith("<!doctype")) {
+                Log.w(TAG, "Subtitle payload rejected (empty or HTML response) for ${sub.url}")
+                return@withContext null
             }
 
             target.writeBytes(finalBytes)

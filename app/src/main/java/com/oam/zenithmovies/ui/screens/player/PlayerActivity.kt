@@ -407,6 +407,9 @@ class PlayerActivity : ComponentActivity() {
                         dualSubtitleManager.updateEmbeddedPrimaryCue(cueText)
                     }
                     playerEngine.onParsedSubtitleLoaded = { track ->
+                        if (dualSubtitleManager.state.value.mode == SubtitleMode.OFF) {
+                            dualSubtitleManager.setOriginalOnly()
+                        }
                         dualSubtitleManager.setPrimaryTrack(track)
                     }
                 }
@@ -1658,24 +1661,6 @@ class PlayerActivity : ComponentActivity() {
                                     } else {
                                         dualSubtitleManager.setOriginalOnly()
                                         playerEngine.selectSubtitleTrack(index)
-                                        val targetTrack = playerUiState.subtitleTracks.firstOrNull { it.index == index }
-                                        if (targetTrack?.externalSubtitle != null) {
-                                            lifecycleScope.launch(Dispatchers.IO) {
-                                                val file = SubtitleRepository.downloadSubtitleFile(this@PlayerActivity, targetTrack.externalSubtitle)
-                                                if (file != null && file.exists()) {
-                                                    val cues = SubtitleParser.parse(file)
-                                                    val parsed = ParsedSubtitleTrack(
-                                                        id = targetTrack.externalSubtitle.url,
-                                                        label = targetTrack.label,
-                                                        language = targetTrack.language,
-                                                        cues = cues
-                                                    )
-                                                    withContext(Dispatchers.Main) {
-                                                        dualSubtitleManager.setPrimaryTrack(parsed)
-                                                    }
-                                                }
-                                            }
-                                        }
                                     }
                                 },
                                 onAdjustSubtitleDelay = { playerEngine.adjustSubtitleDelay(it) },

@@ -92,9 +92,9 @@ class DelayRenderersFactory(
 
         private fun shift(positionUs: Long): Long {
             return if (isText) {
-                positionUs - delays.subtitleDelayUs
+                (positionUs - delays.subtitleDelayUs).coerceAtLeast(0L)
             } else {
-                positionUs + delays.audioDelayUs
+                (positionUs + delays.audioDelayUs).coerceAtLeast(0L)
             }
         }
 

@@ -58,12 +58,14 @@ import coil.compose.AsyncImage
 import com.kyant.backdrop.backdrops.layerBackdrop
 import com.kyant.backdrop.backdrops.rememberLayerBackdrop
 import com.oam.zenithmovies.core.haptics.ZenithHaptics
+import com.oam.zenithmovies.data.provider.StreamCacheManager
 import com.oam.zenithmovies.data.provider.vega.VegaEpisode
 import com.oam.zenithmovies.data.provider.vega.VegaLinkGroup
 import com.oam.zenithmovies.data.provider.vega.VegaMetaInfo
 import com.oam.zenithmovies.data.provider.vega.VegaProviderRepository
 import com.oam.zenithmovies.data.repository.AmbientBackdropPreferenceManager
 import com.oam.zenithmovies.data.repository.CatalogProviderManager
+import com.oam.zenithmovies.streaming.model.StreamItem
 import com.oam.zenithmovies.ui.common.AmbientPosterBackdropContainer
 import com.oam.zenithmovies.ui.common.DetailsScreenSkeleton
 import com.oam.zenithmovies.ui.common.HeroBottomAmbientScrim
@@ -71,12 +73,16 @@ import com.oam.zenithmovies.ui.common.LiquidGlassIconButton
 import com.oam.zenithmovies.ui.common.LiquidGlassPillButton
 import com.oam.zenithmovies.ui.common.OfficialMovieLogoTitle
 import com.oam.zenithmovies.ui.common.heroAmbientEdgeFade
+import com.oam.zenithmovies.ui.screens.player.DownloadDialog
 import com.oam.zenithmovies.ui.screens.player.PlayerActivity
 import com.oam.zenithmovies.ui.theme.ZenithTheme
 import compose.icons.TablerIcons
 import compose.icons.tablericons.ArrowLeft
+import compose.icons.tablericons.Download
 import compose.icons.tablericons.PlayerPlay
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 @Composable
 fun ProviderDetailsScreen(
@@ -97,20 +103,46 @@ fun ProviderDetailsScreen(
         CatalogProviderManager.getProviderInfo(providerId)?.displayName ?: providerId
     }
 
-    var metaInfo by remember(providerId, postLink) { mutableStateOf<VegaMetaInfo?>(null) }
-    var isLoading by remember(providerId, postLink) { mutableStateOf(true) }
+    val initialCachedMeta = remember(providerId, postLink) {
+        VegaProviderRepository.getCachedMeta(providerId, postLink)
+    }
+    var metaInfo by remember(providerId, postLink) { mutableStateOf(initialCachedMeta) }
+    var isLoading by remember(providerId, postLink) { mutableStateOf(initialCachedMeta == null) }
     var errorMessage by remember(providerId, postLink) { mutableStateOf<String?>(null) }
 
     var selectedGroupIndex by remember(providerId, postLink) { mutableIntStateOf(0) }
     var episodes by remember(providerId, postLink) { mutableStateOf<List<VegaEpisode>>(emptyList()) }
     var isLoadingEpisodes by remember(providerId, postLink) { mutableStateOf(false) }
 
+    var showDownloadDialog by remember(providerId, postLink) { mutableStateOf(false) }
+    var downloadTargetTitle by remember(providerId, postLink) { mutableStateOf("") }
+    var downloadTargetDurationMs by remember(providerId, postLink) { mutableStateOf(120L * 60_000L) }
+    var downloadStreams by remember(providerId, postLink) { mutableStateOf<List<StreamItem>>(emptyList()) }
+    var isLoadingDownloadStreams by remember(providerId, postLink) { mutableStateOf(false) }
+
     fun loadMeta() {
+        val cached = VegaProviderRepository.getCachedMeta(providerId, postLink)
+        if (cached != null) {
+            metaInfo = cached
+            isLoading = false
+            errorMessage = null
+            if (cached.tmdbId == null || cached.logoUrl.isBlank()) {
+                scope.launch {
+                    val upgraded = runCatching {
+                        VegaProviderRepository.enrichMetaArtwork(providerId, cached)
+                    }.getOrNull()
+                    if (upgraded != null && metaInfo?.link == upgraded.link) {
+                        metaInfo = upgraded
+                    }
+                }
+            }
+            return
+        }
         isLoading = true
         errorMessage = null
         scope.launch {
             val loaded = runCatching {
-                VegaProviderRepository.getMeta(providerId, postLink)
+                VegaProviderRepository.getMetaFast(providerId, postLink)
             }.getOrElse { err ->
                 errorMessage = err.message ?: "Failed to load details from $providerDisplayName"
                 null
@@ -118,6 +150,14 @@ fun ProviderDetailsScreen(
             metaInfo = loaded
             selectedGroupIndex = 0
             isLoading = false
+            if (loaded != null && (loaded.tmdbId == null || loaded.logoUrl.isBlank())) {
+                val upgraded = runCatching {
+                    VegaProviderRepository.enrichMetaArtwork(providerId, loaded)
+                }.getOrNull()
+                if (upgraded != null && metaInfo?.link == upgraded.link) {
+                    metaInfo = upgraded
+                }
+            }
         }
     }
 
@@ -197,6 +237,47 @@ fun ProviderDetailsScreen(
             posterUrl = info?.posterUrl?.ifBlank { initialPosterUrl } ?: initialPosterUrl,
             backdropUrl = info?.backdropUrl?.ifBlank { info.posterUrl } ?: initialPosterUrl
         )
+    }
+
+    fun openDownloadModal(
+        streamLink: String,
+        streamType: String,
+        displayTitle: String,
+        durationMinutes: Int
+    ) {
+        if (streamLink.isBlank()) {
+            ZenithToastManager.show(context, "No stream available to download yet")
+            return
+        }
+        downloadTargetTitle = displayTitle
+        downloadTargetDurationMs = durationMinutes.coerceAtLeast(1).toLong() * 60_000L
+        val cached = StreamCacheManager.getProviderStreams(providerId, streamLink)
+            ?.filter { it.url.startsWith("http", ignoreCase = true) }
+            .orEmpty()
+        downloadStreams = cached
+        showDownloadDialog = true
+        if (cached.isNotEmpty()) {
+            isLoadingDownloadStreams = false
+            return
+        }
+        isLoadingDownloadStreams = true
+        scope.launch {
+            val resolved = withContext(Dispatchers.IO) {
+                runCatching {
+                    VegaProviderRepository.getStreams(
+                        providerId = providerId,
+                        link = streamLink,
+                        type = streamType,
+                        fallbackTitle = metaInfo?.title ?: initialTitle
+                    ).filter { it.url.startsWith("http", ignoreCase = true) }
+                }.getOrDefault(emptyList())
+            }
+            if (resolved.isNotEmpty()) {
+                StreamCacheManager.putProviderStreams(providerId, streamLink, resolved)
+            }
+            downloadStreams = resolved
+            isLoadingDownloadStreams = false
+        }
     }
 
     if (isLoading && metaInfo == null) {
@@ -559,6 +640,32 @@ fun ProviderDetailsScreen(
                                             modifier = Modifier
                                                 .size(34.dp)
                                                 .clip(CircleShape)
+                                                .background(Color.White.copy(alpha = 0.09f))
+                                                .clickable {
+                                                    ZenithHaptics.click(context)
+                                                    val sNum = selectedGroupIndex + 1
+                                                    val eNum = epIdx + 1
+                                                    openDownloadModal(
+                                                        streamLink = ep.link,
+                                                        streamType = "series",
+                                                        displayTitle = "$resolvedTitle (S${sNum}:E${eNum}) - ${ep.title}",
+                                                        durationMinutes = 45
+                                                    )
+                                                },
+                                            contentAlignment = Alignment.Center
+                                        ) {
+                                            Icon(
+                                                imageVector = TablerIcons.Download,
+                                                contentDescription = "Download ${ep.title}",
+                                                tint = Color.White,
+                                                modifier = Modifier.size(16.dp)
+                                            )
+                                        }
+                                        Spacer(modifier = Modifier.width(8.dp))
+                                        Box(
+                                            modifier = Modifier
+                                                .size(34.dp)
+                                                .clip(CircleShape)
                                                 .background(zenithColors.accent.copy(alpha = 0.2f)),
                                             contentAlignment = Alignment.Center
                                         ) {
@@ -641,11 +748,14 @@ fun ProviderDetailsScreen(
             }
         }
 
-        // Floating Liquid Glass Back Button
-        Box(
+        // Floating Top-Left Liquid Glass Back Button & Top-Right Download Button
+        Row(
             modifier = Modifier
+                .fillMaxWidth()
                 .statusBarsPadding()
-                .padding(horizontal = 14.dp, vertical = 10.dp)
+                .padding(horizontal = 14.dp, vertical = 10.dp),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
         ) {
             LiquidGlassIconButton(
                 icon = TablerIcons.ArrowLeft,
@@ -657,6 +767,49 @@ fun ProviderDetailsScreen(
                 },
                 size = 42.dp,
                 iconSize = 22.dp
+            )
+
+            val defaultTarget = episodes.firstOrNull()?.let { ep ->
+                Triple(
+                    ep.link,
+                    "series",
+                    "$resolvedTitle (S${selectedGroupIndex + 1}:E1) - ${ep.title}"
+                )
+            } ?: activeGroup?.directLinks?.firstOrNull()?.let { dl ->
+                Triple(dl.link, dl.type, resolvedTitle)
+            }
+            if (defaultTarget != null) {
+                LiquidGlassIconButton(
+                    icon = TablerIcons.Download,
+                    contentDescription = "Download",
+                    backdrop = heroBackdrop,
+                    onClick = {
+                        ZenithHaptics.click(context)
+                        openDownloadModal(
+                            streamLink = defaultTarget.first,
+                            streamType = defaultTarget.second,
+                            displayTitle = defaultTarget.third,
+                            durationMinutes = if (info?.isTv == true) 45 else 120
+                        )
+                    },
+                    size = 42.dp,
+                    iconSize = 22.dp
+                )
+            }
+        }
+
+        if (showDownloadDialog) {
+            DownloadDialog(
+                movieTitle = downloadTargetTitle.ifBlank { resolvedTitle },
+                stream = downloadStreams.firstOrNull(),
+                durationMs = downloadTargetDurationMs,
+                detectedQualities = emptyList(),
+                allStreams = downloadStreams,
+                isLoading = isLoadingDownloadStreams && downloadStreams.isEmpty(),
+                isUnreleased = false,
+                releaseDateLabel = null,
+                backdrop = screenBackdrop,
+                onDismiss = { showDownloadDialog = false }
             )
         }
     }

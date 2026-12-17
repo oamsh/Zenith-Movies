@@ -15,6 +15,7 @@ import androidx.media3.common.Player
 import androidx.media3.common.TrackSelectionOverride
 import androidx.media3.common.TrackSelectionParameters
 import androidx.media3.common.Tracks
+import androidx.media3.common.VideoSize
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.DefaultDataSource
 import androidx.media3.datasource.HttpDataSource
@@ -105,7 +106,9 @@ class NativePlayerEngine(
         val audioDelayMs: Long = 0L,
         val subtitleDelayMs: Long = 0L,
         val playbackSpeed: Float = 1.0f,
-        val videoFrameRate: Float = 0f
+        val videoFrameRate: Float = 0f,
+        val activeVideoWidth: Int = 0,
+        val activeVideoHeight: Int = 0
     )
 
     data class VideoQualityInfo(
@@ -322,6 +325,31 @@ class NativePlayerEngine(
                 httpStatusCode = httpStatus ?: deniedError?.status,
                 detail = "${error.errorCodeName}: ${error.message ?: error.cause?.message ?: "unknown"}"
             )
+            val isTextDisabled = error.errorCode == PlaybackException.ERROR_CODE_FAILED_RUNTIME_CHECK &&
+                (activeExternalSubtitle != null || selectedSubtitleIndex >= 0)
+            if (isTextDisabled && stream != null) {
+                Log.w(TAG, "Media3 runtime check error during subtitle rendering; disabling problematic text track & recovering playback cleanly.")
+                selectedSubtitleIndex = -1
+                activeExternalSubtitle = null
+                val resumePos = currentPlaybackPositionMs()
+                val shouldAutoPlay = exoPlayer?.playWhenReady ?: true
+                exoPlayer?.let { p ->
+                    p.trackSelectionParameters = p.trackSelectionParameters
+                        .buildUpon()
+                        .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, true)
+                        .clearOverridesOfType(C.TRACK_TYPE_TEXT)
+                        .build()
+                }
+                _uiState.value = _uiState.value.copy(errorMessage = null, errorInfo = null, isBuffering = true)
+                playStreamInternal(
+                    stream = stream,
+                    preservePositionMs = resumePos,
+                    autoPlay = shouldAutoPlay,
+                    enableStartupWatchdog = false
+                )
+                return
+            }
+
             val isRecoverableIo = !isContainerParsing &&
                 (error.errorCode in 2000..2999 || error.cause is java.io.IOException || deniedError != null)
 
@@ -445,6 +473,19 @@ class NativePlayerEngine(
             extractTracks(tracks)
         }
 
+        override fun onVideoSizeChanged(videoSize: VideoSize) {
+            if (videoSize.width > 0 && videoSize.height > 0) {
+                val cur = _uiState.value
+                if (cur.activeVideoWidth != videoSize.width || cur.activeVideoHeight != videoSize.height) {
+                    _uiState.value = cur.copy(
+                        activeVideoWidth = videoSize.width,
+                        activeVideoHeight = videoSize.height
+                    )
+                    exoPlayer?.let { extractTracks(it.currentTracks) }
+                }
+            }
+        }
+
         override fun onCues(cueGroup: androidx.media3.common.text.CueGroup) {
             val text = if (cueGroup.cues.isNotEmpty()) {
                 cueGroup.cues.mapNotNull { it.text?.toString() }.filter { it.isNotBlank() }.joinToString("\n")
@@ -467,8 +508,12 @@ class NativePlayerEngine(
         ) {
             val res = if (format.width > 0 && format.height > 0) "${format.width}x${format.height}" else null
             val bitrate = format.bitrate.takeIf { it > 0 }?.toLong()
-            if (format.frameRate > 1f) {
-                _uiState.value = _uiState.value.copy(videoFrameRate = format.frameRate)
+            if (format.frameRate > 1f || (format.width > 0 && format.height > 0)) {
+                _uiState.value = _uiState.value.copy(
+                    videoFrameRate = if (format.frameRate > 1f) format.frameRate else _uiState.value.videoFrameRate,
+                    activeVideoWidth = if (format.width > 0) format.width else _uiState.value.activeVideoWidth,
+                    activeVideoHeight = if (format.height > 0) format.height else _uiState.value.activeVideoHeight
+                )
             }
             val stream = currentStream
             val pendingLabel = pendingQualitySwitchLabel
@@ -743,6 +788,7 @@ class NativePlayerEngine(
         selectedAudioIndex = -1
         bufferingStartedElapsedMs = -1L
         lastBandwidthSampleElapsedMs = 0L
+        _uiState.value = _uiState.value.copy(activeVideoWidth = 0, activeVideoHeight = 0)
 
         val prefMgr = PlaybackServerPreferenceManager.getInstance(context)
         val exoProfile = PerformanceModePolicy.exoPlayerProfile(isPerformanceModeEnabled())
@@ -1538,13 +1584,17 @@ class NativePlayerEngine(
             itm.copy(isSelected = (idx == activeAudioIndex))
         }
 
+        val detectedWidth = activeFormat?.width?.takeIf { it > 0 } ?: _uiState.value.activeVideoWidth
+        val detectedHeight = activeFormat?.height?.takeIf { it > 0 } ?: _uiState.value.activeVideoHeight
         _uiState.value = _uiState.value.copy(
             videoQualities = qualityList,
             audioTracks = finalizedAudioList,
             subtitleTracks = subtitleList,
             selectedQualityIndex = selectedVideoQualityIndex,
             selectedAudioTrackIndex = activeAudioIndex,
-            selectedSubtitleTrackIndex = activeSubIndex
+            selectedSubtitleTrackIndex = activeSubIndex,
+            activeVideoWidth = detectedWidth,
+            activeVideoHeight = detectedHeight
         )
     }
 
@@ -2120,15 +2170,22 @@ class NativePlayerEngine(
             }
             extractTracks(playerInstance.currentTracks)
         } else if (target.externalSubtitle != null) {
-            // External track: ensure downloaded locally and attach seamlessly
+            // External track: download cleanly with stream headers and render via DualSubtitleOverlay
+            // without reloading MediaSource (avoids Media3 1004 MergingMediaSource crashes & rebuffering).
             val sub = target.externalSubtitle
             selectedSubtitleIndex = index
             activeExternalSubtitle = sub
+            playerInstance.trackSelectionParameters = playerInstance.trackSelectionParameters
+                .buildUpon()
+                .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, true)
+                .clearOverridesOfType(C.TRACK_TYPE_TEXT)
+                .build()
             extractTracks(playerInstance.currentTracks)
 
+            val requestHeaders = currentStream?.headers.orEmpty()
             scope.launch {
-                Log.i(TAG, "Preparing external subtitle for playback: ${sub.label} (${sub.url})")
-                val localFile = SubtitleRepository.downloadSubtitleFile(context, sub)
+                Log.i(TAG, "Preparing external subtitle for overlay playback: ${sub.label} (${sub.url})")
+                val localFile = SubtitleRepository.downloadSubtitleFile(context, sub, requestHeaders)
                 if (localFile != null && localFile.exists() && localFile.length() > 0) {
                     val cues = com.oam.zenithmovies.streaming.subtitles.SubtitleParser.parse(localFile)
                     val parsedTrack = com.oam.zenithmovies.streaming.subtitles.ParsedSubtitleTrack(
@@ -2138,24 +2195,10 @@ class NativePlayerEngine(
                         cues = cues
                     )
                     onParsedSubtitleLoaded?.invoke(parsedTrack)
-
-                    val stream = currentStream ?: return@launch
-                    val currentPos = playerInstance.currentPosition.coerceAtLeast(0L)
-                    val playWhenReady = playerInstance.playWhenReady
-
                     val localSubItem = sub.copy(url = Uri.fromFile(localFile).toString())
                     activeExternalSubtitle = localSubItem
-
-                    val mediaSource = buildMediaSource(stream)
-                    playerInstance.setMediaSource(mediaSource, currentPos)
-                    playerInstance.prepare()
-                    playerInstance.playWhenReady = playWhenReady
-                    playerInstance.trackSelectionParameters = playerInstance.trackSelectionParameters
-                        .buildUpon()
-                        .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, false)
-                        .build()
                     extractTracks(playerInstance.currentTracks)
-                    Log.i(TAG, "Successfully attached local subtitle: ${localFile.name} for ${sub.label}")
+                    Log.i(TAG, "Loaded ${cues.size} cues cleanly from local subtitle: ${localFile.name} for ${sub.label}")
                 } else {
                     Log.w(TAG, "Failed to download subtitle file for ${sub.label}")
                 }

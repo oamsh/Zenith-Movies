@@ -102,6 +102,7 @@ import com.oam.zenithmovies.data.repository.AppAccentMode
 import com.oam.zenithmovies.data.repository.AppearancePreferencesManager
 import com.oam.zenithmovies.data.repository.ContentRegion
 import com.oam.zenithmovies.data.repository.PlayerSeekbarStyle
+import com.oam.zenithmovies.data.repository.StreamingSourceMode
 import com.oam.zenithmovies.ui.screens.player.PlayerSeekbarCanvas
 import com.oam.zenithmovies.ui.theme.MaterialYouAccentResolver
 import com.oam.zenithmovies.ui.theme.ZenithTheme
@@ -185,11 +186,14 @@ fun SettingsScreen() {
 
     var showRegionDialog by remember { mutableStateOf(false) }
     var showCatalogProviderDialog by remember { mutableStateOf(false) }
+    var showStreamingSourceModeDialog by remember { mutableStateOf(false) }
     var showExcludedQualitiesDialog by remember { mutableStateOf(false) }
     var showProviderPrefsDialog by remember { mutableStateOf(false) }
     val excludedQualities by serverPrefMgr.excludedQualitiesFlow.collectAsState()
     val disabledProviders by serverPrefMgr.disabledProvidersFlow.collectAsState()
     val providerOrder by serverPrefMgr.providerOrderFlow.collectAsState()
+    val streamingSourceMode by serverPrefMgr.streamingSourceModeFlow.collectAsState()
+    val autoFallbackToOtt by serverPrefMgr.autoFallbackToOttMirrorsFlow.collectAsState()
     val selectedContentRegion by ContentRegionManager.selectedRegionFlow.collectAsState()
     val detectedCountryIso by ContentRegionManager.detectedCountryIsoFlow.collectAsState()
     val catalogProviders by CatalogProviderManager.providersFlow.collectAsState()
@@ -199,6 +203,7 @@ fun SettingsScreen() {
         if (isSingleProviderMode) {
             showRegionDialog = false
             showProviderPrefsDialog = false
+            showStreamingSourceModeDialog = false
         }
     }
 
@@ -933,6 +938,45 @@ fun SettingsScreen() {
             ) {
                 Column {
                     SettingsClickableRow(
+                        icon = Icons.Default.Dns,
+                        title = "Streaming Source Mode",
+                        subtitle = if (isSingleProviderMode) {
+                            "Locked in single-provider catalog mode"
+                        } else {
+                            streamingSourceMode.displayName
+                        },
+                        enabled = !isSingleProviderMode,
+                        onClick = {
+                            ZenithHaptics.tick(context)
+                            showStreamingSourceModeDialog = true
+                        }
+                    )
+
+                    if (!isSingleProviderMode && streamingSourceMode == StreamingSourceMode.MULTI_CLOUD) {
+                        HorizontalDivider(color = zenithColors.divider, thickness = 0.8.dp)
+
+                        SettingsSwitchRow(
+                            icon = Icons.Default.AutoAwesome,
+                            title = "Auto-Fallback to OTT Mirrors",
+                            subtitle = "Switch automatically to OTT Mirror HLS servers if Multi-Cloud finds 0 streams",
+                            checked = autoFallbackToOtt,
+                            onCheckedChange = { enabled ->
+                                ZenithHaptics.click(context)
+                                serverPrefMgr.setAutoFallbackToOttMirrorsEnabled(enabled)
+                                if (enabled) {
+                                    coroutineScope.launch(Dispatchers.IO) {
+                                        runCatching {
+                                            com.oam.zenithmovies.data.provider.OttMirrorStreamResolver.preWarmSessionIfNeeded(context)
+                                        }
+                                    }
+                                }
+                            }
+                        )
+                    }
+
+                    HorizontalDivider(color = zenithColors.divider, thickness = 0.8.dp)
+
+                    SettingsClickableRow(
                         icon = Icons.Default.HighQuality,
                         title = "Default Video Quality",
                         subtitle = selectedQuality,
@@ -966,10 +1010,12 @@ fun SettingsScreen() {
 
                     HorizontalDivider(color = zenithColors.divider, thickness = 0.8.dp)
 
-                    val selectedCatalogName = if (!isSingleProviderMode) {
-                        "All Providers (Default · Unified TMDB catalog)"
-                    } else {
+                    val selectedCatalogName = if (isSingleProviderMode) {
                         "${CatalogProviderManager.getProviderInfo(selectedCatalogProviderId)?.displayName ?: selectedCatalogProviderId} only"
+                    } else if (streamingSourceMode == StreamingSourceMode.OTT_MIRRORS) {
+                        "OTT Mirrors (Netflix · Prime Video · Disney+)"
+                    } else {
+                        "All Providers (Default · Unified TMDB catalog)"
                     }
                     SettingsClickableRow(
                         icon = Icons.Default.Apps,
@@ -983,11 +1029,14 @@ fun SettingsScreen() {
 
                     HorizontalDivider(color = zenithColors.divider, thickness = 0.8.dp)
 
+                    val regionDisabled = isSingleProviderMode || streamingSourceMode == StreamingSourceMode.OTT_MIRRORS
                     SettingsClickableRow(
                         icon = Icons.Default.Public,
                         title = "Content Region",
                         subtitle = if (isSingleProviderMode) {
                             "Disabled in single-provider mode (only active in All Providers Default)"
+                        } else if (streamingSourceMode == StreamingSourceMode.OTT_MIRRORS) {
+                            "Disabled in OTT Mirror catalog mode (shows live Netflix, Prime & Disney+ catalogs)"
                         } else {
                             when (selectedContentRegion) {
                                 ContentRegion.AUTO -> "Auto · Detected: $detectedCountryIso (70% Regional / 30% Global)"
@@ -995,7 +1044,7 @@ fun SettingsScreen() {
                                 else -> "${selectedContentRegion.displayName} (70% Regional / 30% Global)"
                             }
                         },
-                        enabled = !isSingleProviderMode,
+                        enabled = !regionDisabled,
                         onClick = {
                             ZenithHaptics.tick(context)
                             showRegionDialog = true
@@ -1030,6 +1079,8 @@ fun SettingsScreen() {
                         }
                     val providerSummary = if (isSingleProviderMode) {
                         "Locked to ${CatalogProviderManager.getProviderInfo(selectedCatalogProviderId)?.displayName ?: selectedCatalogProviderId}"
+                    } else if (streamingSourceMode == StreamingSourceMode.OTT_MIRRORS) {
+                        "Paused while OTT Mirror Servers (HLS) mode is active"
                     } else if (disabledProviders.isEmpty() && providerOrder == com.oam.zenithmovies.data.repository.StreamPreferencePolicy.DEFAULT_PROVIDER_ORDER) {
                         "Auto priority: ${enabledProviderNames.joinToString(" → ")}"
                     } else {
@@ -1039,7 +1090,7 @@ fun SettingsScreen() {
                         icon = Icons.Default.Tune,
                         title = "Stream Providers & Priority",
                         subtitle = providerSummary,
-                        enabled = !isSingleProviderMode,
+                        enabled = !isSingleProviderMode && streamingSourceMode == StreamingSourceMode.MULTI_CLOUD,
                         onClick = {
                             ZenithHaptics.tick(context)
                             showProviderPrefsDialog = true
@@ -1374,6 +1425,27 @@ fun SettingsScreen() {
         )
     }
 
+    if (showStreamingSourceModeDialog && !isSingleProviderMode) {
+        StreamingSourceModeSelectionDialog(
+            currentMode = streamingSourceMode,
+            backdrop = settingsBackdrop,
+            onSelect = { mode ->
+                ZenithHaptics.click(context)
+                serverPrefMgr.setStreamingSourceMode(mode)
+                showStreamingSourceModeDialog = false
+                if (mode == StreamingSourceMode.OTT_MIRRORS) {
+                    coroutineScope.launch(Dispatchers.IO) {
+                        runCatching {
+                            com.oam.zenithmovies.data.provider.OttMirrorStreamResolver.preWarmSessionIfNeeded(context)
+                        }
+                    }
+                }
+                ZenithToastManager.show(context, "Streaming source switched to ${mode.displayName}")
+            },
+            onDismiss = { showStreamingSourceModeDialog = false }
+        )
+    }
+
     if (showProviderPrefsDialog) {
         StreamProvidersPreferenceDialog(
             providerOrder = providerOrder,
@@ -1511,6 +1583,153 @@ private fun SettingsGlassModal(
             .then(cardModifier)
     ) {
         content()
+    }
+}
+
+@Composable
+private fun StreamingSourceModeSelectionDialog(
+    currentMode: StreamingSourceMode,
+    backdrop: LayerBackdrop? = null,
+    onSelect: (StreamingSourceMode) -> Unit,
+    onDismiss: () -> Unit
+) {
+    val zenithColors = ZenithTheme.colors
+
+    SettingsGlassModal(
+        backdrop = backdrop,
+        onDismiss = onDismiss,
+        widthFraction = 0.92f
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(20.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(36.dp)
+                        .background(zenithColors.accent.copy(alpha = 0.15f), CircleShape),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.Dns,
+                        contentDescription = null,
+                        tint = zenithColors.accent,
+                        modifier = Modifier.size(20.dp)
+                    )
+                }
+                Spacer(modifier = Modifier.width(12.dp))
+                Text(
+                    text = "Streaming Source Mode",
+                    color = zenithColors.textPrimary,
+                    fontSize = 17.sp,
+                    fontWeight = FontWeight.Bold,
+                    modifier = Modifier.weight(1f)
+                )
+                IconButton(onClick = onDismiss, modifier = Modifier.size(32.dp)) {
+                    Icon(
+                        imageVector = Icons.Default.Close,
+                        contentDescription = "Close",
+                        tint = zenithColors.textSecondary,
+                        modifier = Modifier.size(20.dp)
+                    )
+                }
+            }
+
+            Spacer(modifier = Modifier.height(8.dp))
+
+            Text(
+                text = "Switch how Zenith resolves playback streams behind its unified TMDB catalog. ExoPlayer, subtitles & custom UI stay identical.",
+                color = zenithColors.textSecondary,
+                fontSize = 12.sp,
+                lineHeight = 16.sp
+            )
+
+            Spacer(modifier = Modifier.height(14.dp))
+
+            StreamingSourceMode.entries.forEach { mode ->
+                val isSelected = mode == currentMode
+                Surface(
+                    shape = RoundedCornerShape(14.dp),
+                    color = if (isSelected) zenithColors.accent.copy(alpha = 0.16f) else zenithColors.surfaceElevated.copy(alpha = 0.55f),
+                    border = BorderStroke(
+                        1.2.dp,
+                        if (isSelected) zenithColors.accent else zenithColors.cardBorder
+                    ),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(vertical = 5.dp)
+                        .clickable { onSelect(mode) }
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 14.dp),
+                        verticalAlignment = Alignment.Top
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(38.dp)
+                                .background(
+                                    if (isSelected) zenithColors.accent.copy(alpha = 0.22f) else zenithColors.surfaceElevated,
+                                    RoundedCornerShape(10.dp)
+                                ),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(
+                                imageVector = if (mode == StreamingSourceMode.MULTI_CLOUD) Icons.Default.Public else Icons.Default.PlayArrow,
+                                contentDescription = null,
+                                tint = if (isSelected) zenithColors.accent else zenithColors.textSecondary,
+                                modifier = Modifier.size(20.dp)
+                            )
+                        }
+                        Spacer(modifier = Modifier.width(12.dp))
+                        Column(modifier = Modifier.weight(1f)) {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Text(
+                                    text = mode.displayName,
+                                    color = zenithColors.textPrimary,
+                                    fontSize = 14.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    modifier = Modifier.weight(1f, fill = false)
+                                )
+                                Spacer(modifier = Modifier.width(8.dp))
+                                Surface(
+                                    shape = RoundedCornerShape(999.dp),
+                                    color = if (isSelected) zenithColors.accent.copy(alpha = 0.22f) else zenithColors.chipUnselected
+                                ) {
+                                    Text(
+                                        text = mode.shortBadge,
+                                        color = if (isSelected) zenithColors.accent else zenithColors.textSecondary,
+                                        fontSize = 10.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp)
+                                    )
+                                }
+                            }
+                            Spacer(modifier = Modifier.height(4.dp))
+                            Text(
+                                text = mode.subtitle,
+                                color = zenithColors.textSecondary,
+                                fontSize = 12.sp,
+                                lineHeight = 16.sp
+                            )
+                        }
+                        if (isSelected) {
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Icon(
+                                imageVector = Icons.Default.CheckCircle,
+                                contentDescription = "Selected",
+                                tint = zenithColors.accent,
+                                modifier = Modifier.size(20.dp)
+                            )
+                        }
+                    }
+                }
+            }
+        }
     }
 }
 

@@ -9,6 +9,7 @@ import com.oam.zenithmovies.data.remoteconfig.RemoteFeatureFlags
 import com.oam.zenithmovies.data.repository.PlaybackServerPreferenceManager
 import com.oam.zenithmovies.data.repository.ServerPreference
 import com.oam.zenithmovies.data.repository.StreamPreferencePolicy
+import com.oam.zenithmovies.data.repository.StreamingSourceMode
 import com.oam.zenithmovies.streaming.model.StreamItem
 import com.oam.zenithmovies.streaming.model.StreamMediaType
 import kotlinx.coroutines.CancellationException
@@ -129,6 +130,12 @@ object MultiProviderResolver {
     @Volatile
     internal var enabledProviderOrderOverrideForTest: List<String>? = null
 
+    @Volatile
+    internal var streamingSourceModeOverrideForTest: StreamingSourceMode? = null
+
+    @Volatile
+    internal var autoFallbackToOttOverrideForTest: Boolean? = null
+
     private fun activeExcludedQualities(): Set<String> {
         excludedQualitiesOverrideForTest?.let { return it }
         return runCatching {
@@ -141,6 +148,20 @@ object MultiProviderResolver {
         return runCatching {
             PlaybackServerPreferenceManager.getInstance(ZenithApp.instance.applicationContext).getEffectiveEnabledProviders()
         }.getOrDefault(StreamPreferencePolicy.DEFAULT_PROVIDER_ORDER)
+    }
+
+    private fun activeStreamingSourceMode(): StreamingSourceMode {
+        streamingSourceModeOverrideForTest?.let { return it }
+        return runCatching {
+            PlaybackServerPreferenceManager.getInstance(ZenithApp.instance.applicationContext).getStreamingSourceMode()
+        }.getOrDefault(StreamingSourceMode.MULTI_CLOUD)
+    }
+
+    private fun isAutoFallbackToOttEnabled(): Boolean {
+        autoFallbackToOttOverrideForTest?.let { return it }
+        return runCatching {
+            PlaybackServerPreferenceManager.getInstance(ZenithApp.instance.applicationContext).isAutoFallbackToOttMirrorsEnabled()
+        }.getOrDefault(true)
     }
 
     /**
@@ -168,6 +189,8 @@ object MultiProviderResolver {
         onFirstStream: (StreamItem) -> Unit,
         onStreamsUpdated: (List<StreamItem>) -> Unit
     ): List<StreamItem> = withContext(Dispatchers.IO) {
+        val sourceMode = activeStreamingSourceMode()
+
         // 0. Ultra-Fast Cache Hit: if streams were already discovered or pre-fetched, emit immediately!
         val cached = StreamCacheManager.get(tmdbId, isTv, season, episode)
         if (!cached.isNullOrEmpty()) {
@@ -181,7 +204,7 @@ object MultiProviderResolver {
             if (fastFirst != null) {
                 onFirstStream(fastFirst)
             }
-            if (includeBackgroundEmbeds) {
+            if (includeBackgroundEmbeds && sourceMode == StreamingSourceMode.MULTI_CLOUD) {
                 val metaTitle = initialTitle.replace(Regex("""\s*-\s*S\d+E\d+.*"""), "").replace(Regex("""\s*\([S\d:E\d\s-]+\).*"""), "").trim()
                 ensureBackgroundEmbedServers(
                     tmdbId = tmdbId,
@@ -197,7 +220,7 @@ object MultiProviderResolver {
 
         // 0b. Coalesce duplicate concurrent calls (e.g. MovieDetailsScreen + PlayerActivity opening together)
         if (tmdbId > 0) {
-            val flightKey = StreamCacheManager.makeKey(tmdbId, isTv, season, episode)
+            val flightKey = "${sourceMode.id}_${StreamCacheManager.makeKey(tmdbId, isTv, season, episode)}"
             val subscriber = ResolutionSubscriber(
                 preferredServer = preferredServer,
                 preferredAudio = preferredAudio,
@@ -231,7 +254,7 @@ object MultiProviderResolver {
                 return@withContext try {
                     val result = flight.deferred.await()
                     val sortedForCaller = sortStreams(result, preferredServer, preferredAudio)
-                    if (includeBackgroundEmbeds && sortedForCaller.isNotEmpty()) {
+                    if (includeBackgroundEmbeds && sourceMode == StreamingSourceMode.MULTI_CLOUD && sortedForCaller.isNotEmpty()) {
                         val metaTitle = initialTitle.replace(Regex("""\s*-\s*S\d+E\d+.*"""), "").replace(Regex("""\s*\([S\d:E\d\s-]+\).*"""), "").trim()
                         ensureBackgroundEmbedServers(
                             tmdbId = tmdbId,
@@ -303,7 +326,7 @@ object MultiProviderResolver {
             return@withContext try {
                 val result = flight.deferred.await()
                 val sortedForCaller = sortStreams(result, preferredServer, preferredAudio)
-                if (includeBackgroundEmbeds && sortedForCaller.isNotEmpty()) {
+                if (includeBackgroundEmbeds && sourceMode == StreamingSourceMode.MULTI_CLOUD && sortedForCaller.isNotEmpty()) {
                     val metaTitle = initialTitle.replace(Regex("""\s*-\s*S\d+E\d+.*"""), "").replace(Regex("""\s*\([S\d:E\d\s-]+\).*"""), "").trim()
                     ensureBackgroundEmbedServers(
                         tmdbId = tmdbId,
@@ -544,6 +567,27 @@ object MultiProviderResolver {
             }
         }
 
+        val sourceMode = activeStreamingSourceMode()
+        if (sourceMode == StreamingSourceMode.OTT_MIRRORS) {
+            Log.i(TAG, "StreamingSourceMode=OTT_MIRRORS active — routing '${meta.title}' to OTT Mirror HLS servers")
+            OttMirrorStreamResolver.extractStreams(
+                title = meta.title,
+                year = meta.year,
+                isTv = meta.isTv,
+                season = meta.season,
+                episode = meta.episode,
+                onStatusUpdate = onStatusUpdate,
+                onStreamFound = handleFound
+            )
+            val finalSorted = synchronized(lock) { sortStreams(collectedStreams, preferredServer, preferredAudio) }
+            Log.i(TAG, "OTT Mirror resolution complete: ${finalSorted.size} HLS stream(s) found")
+            if (firstEmitted.compareAndSet(false, true) && finalSorted.isNotEmpty()) {
+                val fallbackTop = finalSorted.first()
+                onFirstStream(fallbackTop)
+            }
+            return@withContext finalSorted
+        }
+
         val embedIds = setOf("vidlink", "vidfast")
         val directQueue = filteredOrder.filter { it !in embedIds }
         val embedQueue = filteredOrder.filter { it in embedIds }
@@ -588,6 +632,20 @@ object MultiProviderResolver {
             runExtractor(embedId)
         }
 
+        // Smart Auto-Fallback to OTT Mirror HLS servers when all cloud & embed sources return 0 streams
+        if (synchronized(lock) { collectedStreams.isEmpty() } && isAutoFallbackToOttEnabled()) {
+            Log.i(TAG, "Cloud providers returned 0 streams for '${meta.title}'; auto-falling back to OTT Mirror HLS servers...")
+            OttMirrorStreamResolver.extractStreams(
+                title = meta.title,
+                year = meta.year,
+                isTv = meta.isTv,
+                season = meta.season,
+                episode = meta.episode,
+                onStatusUpdate = onStatusUpdate,
+                onStreamFound = handleFound
+            )
+        }
+
         val finalSorted = synchronized(lock) { sortStreams(collectedStreams, preferredServer, preferredAudio) }
         Log.i(TAG, "Stream resolution complete: ${finalSorted.size} total verified streams found")
         if (firstEmitted.compareAndSet(false, true) && finalSorted.isNotEmpty()) {
@@ -595,7 +653,7 @@ object MultiProviderResolver {
             Log.i(TAG, "Fallback first stream ready from ${fallbackTop.serverName}: ${fallbackTop.url}")
             onFirstStream(fallbackTop)
         }
-        if (includeBackgroundEmbeds && finalSorted.isNotEmpty()) {
+        if (includeBackgroundEmbeds && sourceMode == StreamingSourceMode.MULTI_CLOUD && finalSorted.isNotEmpty()) {
             ensureBackgroundEmbedServers(
                 tmdbId = meta.tmdbId,
                 title = meta.title,

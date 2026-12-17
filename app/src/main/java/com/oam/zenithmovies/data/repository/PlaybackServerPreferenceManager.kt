@@ -57,6 +57,12 @@ class PlaybackServerPreferenceManager private constructor(context: Context) {
     private val _providerOrderFlow = MutableStateFlow(StreamPreferencePolicy.DEFAULT_PROVIDER_ORDER)
     val providerOrderFlow: StateFlow<List<String>> = _providerOrderFlow.asStateFlow()
 
+    private val _streamingSourceModeFlow = MutableStateFlow(StreamingSourceMode.MULTI_CLOUD)
+    val streamingSourceModeFlow: StateFlow<StreamingSourceMode> = _streamingSourceModeFlow.asStateFlow()
+
+    private val _autoFallbackToOttMirrorsFlow = MutableStateFlow(true)
+    val autoFallbackToOttMirrorsFlow: StateFlow<Boolean> = _autoFallbackToOttMirrorsFlow.asStateFlow()
+
     init {
         loadPreferences()
     }
@@ -91,6 +97,13 @@ class PlaybackServerPreferenceManager private constructor(context: Context) {
             val orderRaw = prefs.getString(KEY_PROVIDER_ORDER, null).orEmpty()
             val savedOrder = if (orderRaw.isNotBlank()) orderRaw.split(",") else emptyList()
             _providerOrderFlow.value = StreamPreferencePolicy.sanitizeProviderOrder(savedOrder)
+
+            val savedSourceMode = StreamingSourceMode.fromId(prefs.getString(KEY_STREAMING_SOURCE_MODE, null))
+            _streamingSourceModeFlow.value = savedSourceMode
+            CatalogProviderManager.updateStreamingSourceMode(savedSourceMode)
+
+            val autoFallback = prefs.getBoolean(KEY_AUTO_FALLBACK_OTT_MIRRORS, true)
+            _autoFallbackToOttMirrorsFlow.value = autoFallback
         } catch (e: Exception) {
             Log.e(TAG, "Error loading server preferences", e)
         }
@@ -261,7 +274,9 @@ class PlaybackServerPreferenceManager private constructor(context: Context) {
         parallelStreaming: Boolean? = null,
         excludedQualities: Collection<String>? = null,
         disabledProviders: Collection<String>? = null,
-        providerOrder: List<String>? = null
+        providerOrder: List<String>? = null,
+        streamingSourceModeId: String? = null,
+        autoFallbackToOttMirrors: Boolean? = null
     ) {
         if (preferencesMap != null) {
             serverPreferences.clear()
@@ -305,6 +320,16 @@ class PlaybackServerPreferenceManager private constructor(context: Context) {
             val sanitizedOrder = StreamPreferencePolicy.sanitizeProviderOrder(providerOrder)
             _providerOrderFlow.value = sanitizedOrder
             editor.putString(KEY_PROVIDER_ORDER, sanitizedOrder.joinToString(","))
+        }
+        if (!streamingSourceModeId.isNullOrBlank()) {
+            val mode = StreamingSourceMode.fromId(streamingSourceModeId)
+            _streamingSourceModeFlow.value = mode
+            editor.putString(KEY_STREAMING_SOURCE_MODE, mode.id)
+            CatalogProviderManager.updateStreamingSourceMode(mode)
+        }
+        if (autoFallbackToOttMirrors != null) {
+            _autoFallbackToOttMirrorsFlow.value = autoFallbackToOttMirrors
+            editor.putBoolean(KEY_AUTO_FALLBACK_OTT_MIRRORS, autoFallbackToOttMirrors)
         }
 
         editor.commit()
@@ -412,6 +437,32 @@ class PlaybackServerPreferenceManager private constructor(context: Context) {
         )
     }
 
+    @Synchronized
+    fun getStreamingSourceMode(): StreamingSourceMode = _streamingSourceModeFlow.value
+
+    @Synchronized
+    fun setStreamingSourceMode(mode: StreamingSourceMode) {
+        val previous = _streamingSourceModeFlow.value
+        _streamingSourceModeFlow.value = mode
+        prefs.edit().putString(KEY_STREAMING_SOURCE_MODE, mode.id).apply()
+        CatalogProviderManager.updateStreamingSourceMode(mode)
+        if (previous != mode) {
+            com.oam.zenithmovies.data.provider.StreamCacheManager.clear()
+        }
+        Log.i(TAG, "Streaming source mode set to: ${mode.id}")
+    }
+
+    @Synchronized
+    fun isAutoFallbackToOttMirrorsEnabled(): Boolean = _autoFallbackToOttMirrorsFlow.value
+
+    @Synchronized
+    fun setAutoFallbackToOttMirrorsEnabled(enabled: Boolean) {
+        _autoFallbackToOttMirrorsFlow.value = enabled
+        prefs.edit().putBoolean(KEY_AUTO_FALLBACK_OTT_MIRRORS, enabled).apply()
+        com.oam.zenithmovies.data.provider.StreamCacheManager.clear()
+        Log.i(TAG, "Auto-fallback to OTT Mirror servers set to: $enabled")
+    }
+
     companion object {
         private const val TAG = "ServerPrefManager"
         private const val PREFS_NAME = "zenith_server_prefs"
@@ -422,6 +473,8 @@ class PlaybackServerPreferenceManager private constructor(context: Context) {
         private const val KEY_EXCLUDED_QUALITIES = "key_excluded_qualities"
         private const val KEY_DISABLED_PROVIDERS = "key_disabled_providers"
         private const val KEY_PROVIDER_ORDER = "key_provider_order"
+        private const val KEY_STREAMING_SOURCE_MODE = "key_streaming_source_mode"
+        private const val KEY_AUTO_FALLBACK_OTT_MIRRORS = "key_auto_fallback_ott_mirrors"
 
         @Volatile
         private var instance: PlaybackServerPreferenceManager? = null

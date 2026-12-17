@@ -104,6 +104,7 @@ import com.kyant.backdrop.backdrops.layerBackdrop
 import com.kyant.backdrop.backdrops.rememberLayerBackdrop
 import com.oam.zenithmovies.data.api.HeroBannerItem
 import com.oam.zenithmovies.data.api.HomeMediaItem
+import com.oam.zenithmovies.data.provider.OttMirrorClient
 import com.oam.zenithmovies.data.provider.vega.VegaPost
 import com.oam.zenithmovies.data.remoteconfig.RemoteConfigManager
 import com.oam.zenithmovies.data.remoteconfig.RemotePromoBanner
@@ -142,6 +143,8 @@ fun HomeScreen(
 ) {
     val activeProviderId by viewModel.activeProviderIdFlow.collectAsState()
     val isSingleProviderMode = activeProviderId != CatalogProviderManager.ALL_DEFAULT
+    val isOttCombinedMode = activeProviderId == CatalogProviderManager.OTT_COMBINED
+    val selectedOttPlatform by viewModel.selectedOttPlatformFlow.collectAsState()
     val activeProviderName = remember(activeProviderId) {
         CatalogProviderManager.getProviderInfo(activeProviderId)?.displayName ?: activeProviderId
     }
@@ -309,7 +312,7 @@ fun HomeScreen(
     LaunchedEffect(isSingleProviderMode, featuredItems, providerHeroPosts) {
         if (activeHeroImageUrl.isNullOrBlank()) {
             activeHeroImageUrl = if (isSingleProviderMode) {
-                providerHeroPosts.firstOrNull()?.imageUrl?.takeIf { it.isNotBlank() }
+                providerHeroPosts.firstOrNull()?.let { resolveHeroArtworkUrl(it) }
             } else {
                 featuredItems.firstOrNull()?.let { it.fullBackdropUrl ?: it.fullPosterUrl }
             }
@@ -379,7 +382,11 @@ fun HomeScreen(
                             Box(modifier = stickyHeroModifier) {
                                 VegaProviderHeroSection(
                                     posts = providerHeroPosts,
-                                    providerName = activeProviderName,
+                                    providerName = if (isOttCombinedMode) {
+                                        selectedOttPlatform?.serverBrand ?: "Netflix · Prime · Disney+"
+                                    } else {
+                                        activeProviderName
+                                    },
                                     accentColor = accentColor,
                                     showPlayButton = remoteConfig.features.showHeroPlayButton,
                                     playLabel = heroPlayLabel,
@@ -406,11 +413,11 @@ fun HomeScreen(
                             collapseProgress = stickyCollapseProgress,
                             showFeatherCap = hasProviderHero
                         ) {
-                            Row(
+                            Column(
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .padding(horizontal = 16.dp, vertical = 6.dp),
-                                verticalAlignment = Alignment.CenterVertically
+                                verticalArrangement = Arrangement.spacedBy(8.dp)
                             ) {
                                 Surface(
                                     shape = RoundedCornerShape(999.dp),
@@ -418,12 +425,62 @@ fun HomeScreen(
                                     border = androidx.compose.foundation.BorderStroke(1.dp, accentColor.copy(alpha = 0.45f))
                                 ) {
                                     Text(
-                                        text = "Provider Mode · $activeProviderName only",
+                                        text = if (isOttCombinedMode) {
+                                            "OTT Mirrors · ${selectedOttPlatform?.serverBrand ?: "Netflix · Prime · Disney+"}"
+                                        } else {
+                                            "Provider Mode · $activeProviderName only"
+                                        },
                                         color = zenithColors.textPrimary,
                                         fontSize = 11.sp,
                                         fontWeight = FontWeight.SemiBold,
                                         modifier = Modifier.padding(horizontal = 12.dp, vertical = 5.dp)
                                     )
+                                }
+                                if (isOttCombinedMode) {
+                                    val ottFilterOptions: List<Pair<String, OttMirrorClient.OttProvider?>> = remember {
+                                        listOf(
+                                            "All OTT" to null,
+                                            "Netflix" to OttMirrorClient.OttProvider.NETFLIX,
+                                            "Prime Video" to OttMirrorClient.OttProvider.PRIME,
+                                            "Disney+" to OttMirrorClient.OttProvider.DISNEY
+                                        )
+                                    }
+                                    LazyRow(
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                        modifier = Modifier.fillMaxWidth()
+                                    ) {
+                                        items(ottFilterOptions, key = { it.first }) { (label, providerOpt) ->
+                                            val isSelected = selectedOttPlatform == providerOpt
+                                            Surface(
+                                                shape = RoundedCornerShape(999.dp),
+                                                color = if (isSelected) {
+                                                    accentColor.copy(alpha = 0.28f)
+                                                } else {
+                                                    Color.White.copy(alpha = 0.08f)
+                                                },
+                                                border = androidx.compose.foundation.BorderStroke(
+                                                    width = 1.dp,
+                                                    color = if (isSelected) {
+                                                        accentColor.copy(alpha = 0.85f)
+                                                    } else {
+                                                        Color.White.copy(alpha = 0.14f)
+                                                    }
+                                                ),
+                                                modifier = Modifier.clickable {
+                                                    ZenithHaptics.click(context)
+                                                    viewModel.setOttPlatformFilter(providerOpt)
+                                                }
+                                            ) {
+                                                Text(
+                                                    text = label,
+                                                    color = if (isSelected) Color.White else zenithColors.textSecondary,
+                                                    fontSize = 12.sp,
+                                                    fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
+                                                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 7.dp)
+                                                )
+                                            }
+                                        }
+                                    }
                                 }
                             }
                         }
@@ -759,10 +816,10 @@ fun HomeScreen(
                     Box(modifier = Modifier.weight(1f)) {
                         if (searchQuery.isEmpty()) {
                             Text(
-                                text = if (isSingleProviderMode) {
-                                    "Search in $activeProviderName..."
-                                } else {
-                                    remoteConfig.label("search_hint", "Search movies, TV series, genres, artist...")
+                                text = when {
+                                    isOttCombinedMode -> "Search Netflix, Prime & Disney+..."
+                                    isSingleProviderMode -> "Search in $activeProviderName..."
+                                    else -> remoteConfig.label("search_hint", "Search movies, TV series, genres, artist...")
                                 },
                                 color = zenithColors.textSecondary,
                                 fontSize = 13.sp,
@@ -844,7 +901,11 @@ fun HomeScreen(
                                 contentAlignment = Alignment.Center
                             ) {
                                 Text(
-                                    text = "No titles found in $activeProviderName for \"$searchQuery\"",
+                                    text = if (isOttCombinedMode) {
+                                        "No titles found in ${selectedOttPlatform?.serverBrand ?: "Netflix, Prime or Disney+"} for \"$searchQuery\""
+                                    } else {
+                                        "No titles found in $activeProviderName for \"$searchQuery\""
+                                    },
                                     color = Color(0xFFA0A0B0),
                                     fontSize = 13.sp,
                                     textAlign = TextAlign.Center
@@ -856,12 +917,13 @@ fun HomeScreen(
                                 modifier = Modifier.fillMaxWidth()
                             ) {
                                 items(providerSearchResults, key = { it.link }) { post ->
+                                    val brandLabel = post.durationText?.takeIf { it.isNotBlank() }
                                     SearchResultRow(
-                                        title = post.title,
-                                        subtitle = post.tag?.takeIf { it.isNotBlank() } ?: activeProviderName,
+                                        title = post.title.ifBlank { brandLabel ?: "Watch" },
+                                        subtitle = post.tag?.takeIf { it.isNotBlank() } ?: brandLabel ?: activeProviderName,
                                         posterUrl = post.imageUrl.takeIf { it.isNotBlank() },
                                         rating = 0.0,
-                                        badgeText = activeProviderName.take(10).uppercase(),
+                                        badgeText = (brandLabel ?: activeProviderName).take(12).uppercase(),
                                         onClick = {
                                             viewModel.clearSearch()
                                             onVegaPostClick(post)
@@ -1826,6 +1888,16 @@ private fun ResumeOrStartOverDialog(
     }
 }
 
+private fun resolveHeroArtworkUrl(post: VegaPost): String? {
+    val primary = post.imageUrl.takeIf { it.isNotBlank() }
+    val backdrop = post.backdropUrl?.takeIf { it.isNotBlank() }
+    return if (primary != null && !OttMirrorClient.isLowResMirrorUrl(primary)) {
+        primary
+    } else {
+        backdrop ?: primary
+    }
+}
+
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun VegaProviderHeroSection(
@@ -1843,7 +1915,8 @@ private fun VegaProviderHeroSection(
     val pagerState = rememberPagerState(pageCount = { posts.size })
 
     LaunchedEffect(pagerState.currentPage, posts) {
-        onActiveImageChanged(posts.getOrNull(pagerState.currentPage)?.imageUrl?.takeIf { it.isNotBlank() })
+        val current = posts.getOrNull(pagerState.currentPage)
+        onActiveImageChanged(current?.let { resolveHeroArtworkUrl(it) })
     }
 
     val providerPerformanceMode = ZenithTheme.colors.performanceMode
@@ -1879,8 +1952,11 @@ private fun VegaProviderHeroSection(
                         .fillMaxSize()
                         .layerBackdrop(heroPageBackdrop)
                 ) {
+                    val heroArtUrl = remember(post.link, post.imageUrl, post.backdropUrl) {
+                        resolveHeroArtworkUrl(post)
+                    }
                     AsyncImage(
-                        model = post.imageUrl.takeIf { it.isNotBlank() },
+                        model = heroArtUrl,
                         contentDescription = post.title,
                         contentScale = ContentScale.Crop,
                         modifier = Modifier
@@ -1911,6 +1987,7 @@ private fun VegaProviderHeroSection(
                         .padding(horizontal = 20.dp, vertical = 20.dp)
                 ) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
+                        val cardBrand = post.durationText?.takeIf { it.isNotBlank() } ?: providerName
                         Surface(
                             color = accentColor,
                             shape = RoundedCornerShape(2.dp),
@@ -1918,7 +1995,7 @@ private fun VegaProviderHeroSection(
                         ) {}
                         Spacer(modifier = Modifier.width(6.dp))
                         Text(
-                            text = providerName.uppercase(),
+                            text = cardBrand.uppercase(),
                             color = Color(0xFFD0D0DA),
                             fontSize = 11.sp,
                             fontWeight = FontWeight.Bold,
@@ -1929,7 +2006,9 @@ private fun VegaProviderHeroSection(
                     Spacer(modifier = Modifier.height(6.dp))
 
                     Text(
-                        text = post.title,
+                        text = post.title.ifBlank {
+                            post.durationText?.takeIf { it.isNotBlank() } ?: providerName
+                        },
                         color = Color.White,
                         fontSize = 26.sp,
                         fontWeight = FontWeight.ExtraBold,

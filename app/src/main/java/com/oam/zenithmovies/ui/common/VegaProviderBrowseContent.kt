@@ -30,6 +30,9 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
+import java.util.concurrent.ConcurrentHashMap
+import kotlinx.coroutines.flow.distinctUntilChanged
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Brush
@@ -43,6 +46,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.kyant.backdrop.backdrops.layerBackdrop
 import com.kyant.backdrop.backdrops.rememberLayerBackdrop
+import com.oam.zenithmovies.data.provider.OttMirrorClient
 import com.oam.zenithmovies.data.provider.vega.VegaCatalogSection
 import com.oam.zenithmovies.data.provider.vega.VegaPost
 import com.oam.zenithmovies.data.provider.vega.VegaProviderRepository
@@ -53,6 +57,32 @@ import com.oam.zenithmovies.ui.theme.ZenithTheme
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+
+private data class VegaBrowseTabState(
+    val sections: List<VegaCatalogSection> = emptyList(),
+    val selectedSectionIndex: Int = 0,
+    val currentPage: Int = 1,
+    val maxKnownPage: Int? = null,
+    val lastLoadedKey: Triple<String, Int, Int>? = null,
+    val posts: List<VegaPost> = emptyList(),
+    val scrollIndex: Int = 0,
+    val scrollOffset: Int = 0
+)
+
+private object VegaBrowseSessionCache {
+    private val states = ConcurrentHashMap<String, VegaBrowseTabState>()
+
+    fun key(providerId: String, preferTvSections: Boolean): String =
+        "$providerId|$preferTvSections"
+
+    fun get(key: String): VegaBrowseTabState? = states[key]
+
+    fun update(key: String, transform: (VegaBrowseTabState) -> VegaBrowseTabState) {
+        states.compute(key) { _, existing ->
+            transform(existing ?: VegaBrowseTabState())
+        }
+    }
+}
 
 /**
  * Shared provider-scoped Movies/TV browsing grid with section/genre chips, pagination,
@@ -66,59 +96,101 @@ fun VegaProviderBrowseContent(
     onPostClick: (VegaPost) -> Unit
 ) {
     val context = LocalContext.current
+    val isOttCombined = providerId == CatalogProviderManager.OTT_COMBINED
+    val isOttCatalog = isOttCombined || OttMirrorClient.OttProvider.fromId(providerId) != null
+    val ottSurface = if (preferTvSections) {
+        OttMirrorClient.OttSurface.SERIES
+    } else {
+        OttMirrorClient.OttSurface.MOVIES
+    }
     val providerName = remember(providerId) {
         CatalogProviderManager.getProviderInfo(providerId)?.displayName ?: providerId
     }
+    val cacheKey = remember(providerId, preferTvSections) {
+        VegaBrowseSessionCache.key(providerId, preferTvSections)
+    }
+    val restoredState = remember(cacheKey) { VegaBrowseSessionCache.get(cacheKey) }
     val coroutineScope = rememberCoroutineScope()
-    val gridState = rememberLazyGridState()
+    val gridState = rememberLazyGridState(
+        initialFirstVisibleItemIndex = restoredState?.scrollIndex ?: 0,
+        initialFirstVisibleItemScrollOffset = restoredState?.scrollOffset ?: 0
+    )
     val gridBackdrop = rememberLayerBackdrop()
     val density = LocalDensity.current
     val statusBarTop = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
     var headerHeightDp by remember { mutableStateOf(statusBarTop + 148.dp) }
 
-    var sections by remember(providerId, preferTvSections) { mutableStateOf<List<VegaCatalogSection>>(emptyList()) }
-    var selectedSectionIndex by remember(providerId, preferTvSections) { mutableIntStateOf(0) }
-    var currentPage by remember(providerId, preferTvSections) { mutableIntStateOf(1) }
-    var maxKnownPage by remember(providerId, preferTvSections) { mutableStateOf<Int?>(null) }
-    var lastLoadedKey by remember(providerId, preferTvSections) { mutableStateOf<Triple<String, Int, Int>?>(null) }
-    var posts by remember(providerId, preferTvSections) { mutableStateOf<List<VegaPost>>(emptyList()) }
-    var searchQuery by remember(providerId, preferTvSections) { mutableStateOf("") }
-    var searchResults by remember(providerId, preferTvSections) { mutableStateOf<List<VegaPost>>(emptyList()) }
-    var isLoading by remember(providerId, preferTvSections) { mutableStateOf(true) }
-    var isSearching by remember(providerId, preferTvSections) { mutableStateOf(false) }
-    var errorMessage by remember(providerId, preferTvSections) { mutableStateOf<String?>(null) }
-    var searchJob by remember(providerId, preferTvSections) { mutableStateOf<Job?>(null) }
+    var sections by remember(cacheKey) { mutableStateOf(restoredState?.sections.orEmpty()) }
+    var selectedSectionIndex by remember(cacheKey) { mutableIntStateOf(restoredState?.selectedSectionIndex ?: 0) }
+    var currentPage by remember(cacheKey) { mutableIntStateOf(restoredState?.currentPage ?: 1) }
+    var maxKnownPage by remember(cacheKey) { mutableStateOf(restoredState?.maxKnownPage) }
+    var lastLoadedKey by remember(cacheKey) { mutableStateOf(restoredState?.lastLoadedKey) }
+    var posts by remember(cacheKey) { mutableStateOf(restoredState?.posts.orEmpty()) }
+    var pendingScrollToTop by remember(cacheKey) { mutableStateOf(false) }
+    var searchQuery by remember(cacheKey) { mutableStateOf("") }
+    var searchResults by remember(cacheKey) { mutableStateOf<List<VegaPost>>(emptyList()) }
+    var isLoading by remember(cacheKey) { mutableStateOf(restoredState?.posts.isNullOrEmpty()) }
+    var isSearching by remember(cacheKey) { mutableStateOf(false) }
+    var errorMessage by remember(cacheKey) { mutableStateOf<String?>(null) }
+    var searchJob by remember(cacheKey) { mutableStateOf<Job?>(null) }
+    var artworkEnrichJob by remember(cacheKey) { mutableStateOf<Job?>(null) }
+
+    LaunchedEffect(cacheKey, gridState) {
+        snapshotFlow { gridState.firstVisibleItemIndex to gridState.firstVisibleItemScrollOffset }
+            .distinctUntilChanged()
+            .collect { (idx, offset) ->
+                VegaBrowseSessionCache.update(cacheKey) {
+                    it.copy(scrollIndex = idx, scrollOffset = offset)
+                }
+            }
+    }
 
     LaunchedEffect(providerId, preferTvSections) {
+        val existing = VegaBrowseSessionCache.get(cacheKey)
+        if (existing != null && existing.sections.isNotEmpty()) {
+            if (existing.posts.isNotEmpty()) {
+                isLoading = false
+            }
+            return@LaunchedEffect
+        }
         isLoading = true
         errorMessage = null
-        val (catalog, genres) = runCatching {
-            VegaProviderRepository.getCatalogAndGenres(providerId)
-        }.getOrElse { err ->
-            errorMessage = err.message ?: "Failed to load $providerName"
-            emptyList<VegaCatalogSection>() to emptyList()
-        }
-
-        val combined = (catalog + genres).distinctBy { it.filter to it.title }
-        val ordered = if (preferTvSections) {
-            val tvMatching = combined.filter { s ->
-                val text = "${s.title} ${s.filter}".lowercase()
-                text.contains("series") || text.contains("tv") || text.contains("drama") || text.contains("anime")
-            }
-            if (tvMatching.isNotEmpty()) {
-                tvMatching + combined.filterNot { it in tvMatching }
-            } else {
-                combined
+        val ordered = if (isOttCombined) {
+            runCatching {
+                OttMirrorClient.getCombinedBrowseSections(ottSurface)
+            }.getOrElse { err ->
+                errorMessage = err.message ?: "Failed to load OTT Mirrors"
+                emptyList()
             }
         } else {
-            val movieMatching = combined.filter { s ->
-                val text = "${s.title} ${s.filter}".lowercase()
-                text.contains("movie") || text.contains("film") || text.contains("latest") || text.contains("new") || text.contains("trending")
+            val (catalog, genres) = runCatching {
+                VegaProviderRepository.getCatalogAndGenres(providerId)
+            }.getOrElse { err ->
+                errorMessage = err.message ?: "Failed to load $providerName"
+                emptyList<VegaCatalogSection>() to emptyList()
             }
-            if (movieMatching.isNotEmpty()) {
-                movieMatching + combined.filterNot { it in movieMatching }
+
+            val combined = (catalog + genres).distinctBy { it.filter to it.title }
+            if (preferTvSections) {
+                val tvMatching = combined.filter { s ->
+                    val text = "${s.title} ${s.filter}".lowercase()
+                    text.contains("series") || text.contains("tv") || text.contains("drama") || text.contains("anime")
+                }
+                if (tvMatching.isNotEmpty()) {
+                    tvMatching + combined.filterNot { it in tvMatching }
+                } else {
+                    combined
+                }
             } else {
-                combined
+                val movieMatching = combined.filter { s ->
+                    val text = "${s.title} ${s.filter}".lowercase()
+                    text.contains("movie") || text.contains("film") || text.contains("latest") || text.contains("new") || text.contains("trending")
+                }
+                if (movieMatching.isNotEmpty()) {
+                    movieMatching + combined.filterNot { it in movieMatching }
+                } else {
+                    combined
+                }
             }
         }
         sections = ordered
@@ -126,6 +198,15 @@ fun VegaProviderBrowseContent(
         currentPage = 1
         maxKnownPage = null
         lastLoadedKey = null
+        VegaBrowseSessionCache.update(cacheKey) {
+            it.copy(
+                sections = ordered,
+                selectedSectionIndex = 0,
+                currentPage = 1,
+                maxKnownPage = null,
+                lastLoadedKey = null
+            )
+        }
         if (ordered.isEmpty() && errorMessage == null) {
             isLoading = false
         }
@@ -135,13 +216,122 @@ fun VegaProviderBrowseContent(
         val activeSection = sections.getOrNull(selectedSectionIndex) ?: return@LaunchedEffect
         if (searchQuery.isNotBlank()) return@LaunchedEffect
         val key = Triple(providerId, selectedSectionIndex, currentPage)
-        if (lastLoadedKey == key && posts.isNotEmpty()) return@LaunchedEffect
+        if (lastLoadedKey == key && posts.isNotEmpty()) {
+            if (pendingScrollToTop) {
+                gridState.scrollToItem(0)
+                pendingScrollToTop = false
+            }
+            return@LaunchedEffect
+        }
+
+        val targetSectionIdx = selectedSectionIndex
+        val targetPage = currentPage
+        val syncScroll: suspend () -> Unit = {
+            if (pendingScrollToTop) {
+                gridState.scrollToItem(0)
+                pendingScrollToTop = false
+            }
+        }
+        val persistState: () -> Unit = {
+            VegaBrowseSessionCache.update(cacheKey) {
+                it.copy(
+                    sections = sections,
+                    selectedSectionIndex = selectedSectionIndex,
+                    currentPage = currentPage,
+                    maxKnownPage = maxKnownPage,
+                    lastLoadedKey = lastLoadedKey,
+                    posts = posts
+                )
+            }
+        }
+
+        if (isOttCombined) {
+            errorMessage = null
+            val instantPage = OttMirrorClient.getCachedBrowsePage(
+                filter = activeSection.filter,
+                page = targetPage,
+                fallbackSurface = ottSurface
+            )
+            if (instantPage.posts.isNotEmpty()) {
+                posts = instantPage.posts
+                maxKnownPage = instantPage.totalPages
+                lastLoadedKey = key
+                isLoading = false
+                persistState()
+                syncScroll()
+            } else {
+                isLoading = true
+                val fastPage = runCatching {
+                    OttMirrorClient.getCombinedBrowsePageFast(
+                        filter = activeSection.filter,
+                        page = targetPage,
+                        fallbackSurface = ottSurface
+                    )
+                }.getOrDefault(OttMirrorClient.OttBrowsePageResult(emptyList(), targetPage, 1))
+                if (fastPage.posts.isNotEmpty()) {
+                    posts = fastPage.posts
+                    maxKnownPage = fastPage.totalPages
+                    isLoading = false
+                    persistState()
+                    syncScroll()
+                }
+            }
+
+            // Verify/resolve missing titles and strict Movies-only / TV Shows-only classification (without blocking on TMDB artwork)
+            val verifiedPage = runCatching {
+                OttMirrorClient.getCombinedBrowsePage(
+                    filter = activeSection.filter,
+                    page = targetPage,
+                    fallbackSurface = ottSurface
+                )
+            }.getOrElse { err ->
+                if (posts.isEmpty()) errorMessage = err.message ?: "Unable to fetch $providerName catalog"
+                OttMirrorClient.OttBrowsePageResult(emptyList(), targetPage, 1)
+            }
+            if (verifiedPage.posts.isNotEmpty()) {
+                posts = verifiedPage.posts
+                maxKnownPage = verifiedPage.totalPages
+                lastLoadedKey = key
+                isLoading = false
+                persistState()
+                syncScroll()
+
+                // Non-blocking background TMDB HD artwork upgrade so page turns stay instant
+                val pagePosts = verifiedPage.posts
+                if (pagePosts.any { OttMirrorClient.isLowResMirrorUrl(it.imageUrl) || it.backdropUrl.isNullOrBlank() }) {
+                    artworkEnrichJob?.cancel()
+                    artworkEnrichJob = coroutineScope.launch {
+                        val enriched = runCatching {
+                            OttMirrorClient.enrichPostsArtwork(pagePosts, maxLookups = 30)
+                        }.getOrNull()
+                        if (!enriched.isNullOrEmpty() && currentPage == targetPage && selectedSectionIndex == targetSectionIdx) {
+                            posts = enriched
+                            VegaBrowseSessionCache.update(cacheKey) { it.copy(posts = enriched) }
+                        }
+                    }
+                }
+            } else if (targetPage > 1 && posts.isNotEmpty()) {
+                val lastValid = (targetPage - 1).coerceAtLeast(1)
+                maxKnownPage = lastValid
+                lastLoadedKey = Triple(providerId, targetSectionIdx, lastValid)
+                currentPage = lastValid
+                pendingScrollToTop = false
+                persistState()
+                ZenithToastManager.show(context, "Reached the last page (Page $lastValid)")
+            } else if (posts.isEmpty()) {
+                maxKnownPage = verifiedPage.totalPages
+                lastLoadedKey = key
+                persistState()
+            }
+            isLoading = false
+            return@LaunchedEffect
+        }
 
         isLoading = true
         errorMessage = null
         var fetchFailed = false
         val fetched = runCatching {
-            VegaProviderRepository.getPosts(providerId, activeSection.filter, currentPage)
+            VegaProviderRepository.getPosts(providerId, activeSection.filter, targetPage)
         }.getOrElse { err ->
             fetchFailed = true
             errorMessage = err.message ?: "Unable to fetch $providerName catalog"
@@ -151,13 +341,16 @@ fun VegaProviderBrowseContent(
             posts = fetched
             lastLoadedKey = key
             isLoading = false
-            gridState.scrollToItem(0)
-        } else if (!fetchFailed && currentPage > 1 && posts.isNotEmpty()) {
-            val lastValid = (currentPage - 1).coerceAtLeast(1)
+            persistState()
+            syncScroll()
+        } else if (!fetchFailed && targetPage > 1 && posts.isNotEmpty()) {
+            val lastValid = (targetPage - 1).coerceAtLeast(1)
             maxKnownPage = lastValid
-            lastLoadedKey = Triple(providerId, selectedSectionIndex, lastValid)
+            lastLoadedKey = Triple(providerId, targetSectionIdx, lastValid)
             currentPage = lastValid
             isLoading = false
+            pendingScrollToTop = false
+            persistState()
             ZenithToastManager.show(context, "Reached the last page (Page $lastValid)")
         } else if (fetchFailed && currentPage > 1 && posts.isNotEmpty()) {
             val prev = (currentPage - 1).coerceAtLeast(1)
@@ -205,7 +398,11 @@ fun VegaProviderBrowseContent(
                     Column(horizontalAlignment = Alignment.CenterHorizontally) {
                         Text(
                             text = if (isInSearch) {
-                                "No titles found in $providerName for \"$searchQuery\""
+                                if (isOttCombined) {
+                                    "No titles found in Netflix, Prime & Disney+ for \"$searchQuery\""
+                                } else {
+                                    "No titles found in $providerName for \"$searchQuery\""
+                                }
                             } else {
                                 errorMessage ?: "No items available in $providerName"
                             },
@@ -222,7 +419,11 @@ fun VegaProviderBrowseContent(
                                     errorMessage = null
                                     coroutineScope.launch {
                                         posts = runCatching {
-                                            VegaProviderRepository.getPosts(providerId, sec.filter, currentPage)
+                                            if (isOttCombined) {
+                                                OttMirrorClient.getCombinedBrowsePosts(sec.filter, ottSurface)
+                                            } else {
+                                                VegaProviderRepository.getPosts(providerId, sec.filter, currentPage)
+                                            }
                                         }.getOrElse {
                                             errorMessage = it.message
                                             emptyList()
@@ -267,13 +468,15 @@ fun VegaProviderBrowseContent(
                         )
                     }
 
-                    if (!isInSearch && displayPosts.isNotEmpty()) {
+                    if (!isInSearch && displayPosts.isNotEmpty() && (!isOttCatalog || (maxKnownPage ?: 1) > 1)) {
                         item(span = { GridItemSpan(3) }) {
                             PaginationBar(
                                 currentPage = currentPage,
                                 maxPages = maxKnownPage,
+                                hasNextPage = maxKnownPage == null || currentPage < (maxKnownPage ?: currentPage),
                                 onPageSelected = { page ->
                                     if (currentPage != page) {
+                                        pendingScrollToTop = true
                                         currentPage = page
                                     }
                                 }
@@ -321,7 +524,11 @@ fun VegaProviderBrowseContent(
                         searchJob = coroutineScope.launch {
                             delay(350)
                             searchResults = runCatching {
-                                VegaProviderRepository.searchPosts(providerId, q, page = 1)
+                                if (isOttCombined) {
+                                    OttMirrorClient.searchCombinedPosts(q)
+                                } else {
+                                    VegaProviderRepository.searchPosts(providerId, q, page = 1)
+                                }
                             }.getOrDefault(emptyList())
                             isSearching = false
                         }
@@ -330,7 +537,11 @@ fun VegaProviderBrowseContent(
                         searchResults = emptyList()
                     }
                 },
-                placeholder = "Search in $providerName...",
+                placeholder = if (isOttCombined) {
+                    "Search Netflix, Prime & Disney+..."
+                } else {
+                    "Search in $providerName..."
+                },
                 backdrop = gridBackdrop,
                 modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp)
             )
@@ -342,10 +553,19 @@ fun VegaProviderBrowseContent(
                     backdrop = gridBackdrop,
                     onSelected = { idx ->
                         if (selectedSectionIndex != idx) {
+                            pendingScrollToTop = true
                             selectedSectionIndex = idx
                             currentPage = 1
                             maxKnownPage = null
                             lastLoadedKey = null
+                            VegaBrowseSessionCache.update(cacheKey) {
+                                it.copy(
+                                    selectedSectionIndex = idx,
+                                    currentPage = 1,
+                                    maxKnownPage = null,
+                                    lastLoadedKey = null
+                                )
+                            }
                         }
                     },
                     modifier = Modifier.padding(top = 4.dp)

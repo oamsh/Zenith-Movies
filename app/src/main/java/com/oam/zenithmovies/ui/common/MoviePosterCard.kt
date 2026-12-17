@@ -236,9 +236,20 @@ fun VegaPostCard(
     cardWidth: Dp = 124.dp,
     onClick: () -> Unit
 ) {
+    val platformFallback = post.durationText?.takeIf { it.isNotBlank() }
+    val hasRealTitle = post.title.isNotBlank() && !post.title.equals(platformFallback, ignoreCase = true)
+    val cardTitle = if (hasRealTitle) post.title else "Loading title..."
+    val cardSubtitle = if (hasRealTitle) {
+        listOfNotNull(
+            post.tag?.takeIf { it.isNotBlank() },
+            platformFallback
+        ).joinToString(" · ").ifBlank { "Watch" }
+    } else {
+        platformFallback ?: "Watch"
+    }
     PosterCardContent(
-        title = post.title,
-        subtitle = post.tag?.takeIf { it.isNotBlank() } ?: "Watch",
+        title = cardTitle,
+        subtitle = cardSubtitle,
         posterUrl = post.imageUrl.takeIf { it.isNotBlank() },
         voteAverage = 0.0,
         isTop10 = isTop10,

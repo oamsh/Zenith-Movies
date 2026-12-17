@@ -65,6 +65,8 @@ data class BackupAppSettings(
     val excludedQualities: List<String>? = null,
     val disabledProviders: List<String>? = null,
     val providerOrder: List<String>? = null,
+    val streamingSourceModeId: String? = null,
+    val autoFallbackToOttMirrors: Boolean? = null,
     val catalogProviderId: String? = null,
     val contentRegionCode: String? = null,
     val dnsProviderId: String? = null,
@@ -234,6 +236,8 @@ class UserDataSyncManager private constructor(context: Context) {
             excludedQualities = serverPrefManager.getExcludedQualities().sorted(),
             disabledProviders = serverPrefManager.getDisabledProviders().sorted(),
             providerOrder = serverPrefManager.getProviderOrder(),
+            streamingSourceModeId = serverPrefManager.getStreamingSourceMode().id,
+            autoFallbackToOttMirrors = serverPrefManager.isAutoFallbackToOttMirrorsEnabled(),
             catalogProviderId = CatalogProviderManager.getSelectedProviderId(),
             contentRegionCode = ContentRegionManager.selectedRegionFlow.value.code,
             dnsProviderId = AntiCensorshipDns.activeProvider.id,
@@ -308,7 +312,9 @@ class UserDataSyncManager private constructor(context: Context) {
                 parallelStreaming = settings?.parallelStreamingEnabled,
                 excludedQualities = settings?.excludedQualities,
                 disabledProviders = settings?.disabledProviders,
-                providerOrder = settings?.providerOrder
+                providerOrder = settings?.providerOrder,
+                streamingSourceModeId = settings?.streamingSourceModeId,
+                autoFallbackToOttMirrors = settings?.autoFallbackToOttMirrors
             )
 
             // 3. App-wide preferences

@@ -63,6 +63,8 @@ class LocalBackupAndRestoreTest {
                 excludedQualities = listOf("360p", "CAM"),
                 disabledProviders = listOf("vidsrc"),
                 providerOrder = listOf("moviebox", "vega", "hdhub4u"),
+                streamingSourceModeId = StreamingSourceMode.OTT_MIRRORS.id,
+                autoFallbackToOttMirrors = false,
                 catalogProviderId = "moviebox",
                 contentRegionCode = "IN",
                 dnsProviderId = "adguard",
@@ -116,6 +118,8 @@ class LocalBackupAndRestoreTest {
         assertEquals(listOf("360p", "CAM"), settings.excludedQualities)
         assertEquals(listOf("vidsrc"), settings.disabledProviders)
         assertEquals(listOf("moviebox", "vega", "hdhub4u"), settings.providerOrder)
+        assertEquals(StreamingSourceMode.OTT_MIRRORS.id, settings.streamingSourceModeId)
+        assertEquals(false, settings.autoFallbackToOttMirrors)
         assertEquals("moviebox", settings.catalogProviderId)
         assertEquals("IN", settings.contentRegionCode)
         assertEquals("adguard", settings.dnsProviderId)

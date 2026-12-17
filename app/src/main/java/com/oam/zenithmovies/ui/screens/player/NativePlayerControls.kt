@@ -170,13 +170,14 @@ fun NativePlayerControls(
         raw.trim()
     }
 
-    val resolvedQualityText = remember(uiState.videoQualities, uiState.selectedQualityIndex, activeQualityBadge) {
-        val selectedQuality = if (uiState.selectedQualityIndex >= 0) {
-            uiState.videoQualities.firstOrNull { it.index == uiState.selectedQualityIndex }
-        } else {
-            uiState.videoQualities.firstOrNull { it.isSelected && it.index >= 0 }
-        }
-        formatQualityPill(selectedQuality?.label ?: activeQualityBadge)
+    val resolvedQualityText = remember(
+        uiState.videoQualities,
+        uiState.selectedQualityIndex,
+        uiState.activeVideoWidth,
+        uiState.activeVideoHeight,
+        activeQualityBadge
+    ) {
+        resolvePlayerQualityPill(uiState, activeQualityBadge)
     }
 
     PlayerGestureOverlay(
@@ -997,12 +998,31 @@ private fun GlassControlPill(
     }
 }
 
-private fun formatQualityPill(raw: String): String {
-    val clean = raw.trim()
-    if (clean.isBlank() || clean.equals("Auto (Adaptive)", true) || clean.equals("Auto", true)) {
-        return ""
+internal fun resolvePlayerQualityPill(
+    uiState: NativePlayerEngine.PlayerUiState,
+    activeQualityBadge: String
+): String {
+    val selectedQuality = if (uiState.selectedQualityIndex >= 0) {
+        uiState.videoQualities.firstOrNull { it.index == uiState.selectedQualityIndex }
+    } else {
+        uiState.videoQualities.firstOrNull { it.isSelected && it.index >= 0 }
     }
+    val liveDetectedLabel = NativePlayerEngine.formatStandardResolutionLabel(
+        width = uiState.activeVideoWidth,
+        height = uiState.activeVideoHeight
+    )
+    val rawQualityLabel = selectedQuality?.label
+        ?.takeIf { it.isNotBlank() && !it.equals("Auto (Adaptive)", true) }
+        ?: liveDetectedLabel?.takeIf { it.isNotBlank() }
+        ?: activeQualityBadge
+    return formatQualityPill(rawQualityLabel)
+}
+
+internal fun formatQualityPill(raw: String): String {
+    val clean = raw.trim()
+    if (clean.isBlank()) return ""
     return when {
+        clean.equals("Auto (Adaptive)", true) || clean.equals("Auto", true) -> "Auto"
         clean.contains("2160", true) || clean.contains("4K", true) -> "4K UHD"
         clean.contains("1080", true) -> "1080p FHD"
         clean.contains("720", true) -> "720p HD"

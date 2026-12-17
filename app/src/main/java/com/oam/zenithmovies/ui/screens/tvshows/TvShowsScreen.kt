@@ -101,7 +101,7 @@ fun TvShowsScreen(
     onVegaPostClick: (VegaPost) -> Unit = {},
     repository: MovieRepository = remember { MovieRepository() }
 ) {
-    val activeProviderId by CatalogProviderManager.selectedProviderIdFlow.collectAsState()
+    val activeProviderId by CatalogProviderManager.effectiveCatalogProviderIdFlow.collectAsState()
     if (activeProviderId != CatalogProviderManager.ALL_DEFAULT) {
         VegaProviderBrowseContent(
             providerId = activeProviderId,

@@ -4,6 +4,7 @@ import android.util.Log
 import com.google.gson.JsonArray
 import com.google.gson.JsonElement
 import com.google.gson.JsonObject
+import com.oam.zenithmovies.data.provider.OttMirrorClient
 import com.oam.zenithmovies.data.repository.CatalogProviderManager
 import com.oam.zenithmovies.streaming.model.StreamItem
 import com.oam.zenithmovies.streaming.model.StreamMediaType
@@ -25,7 +26,8 @@ data class VegaPost(
     val imageUrl: String,
     val providerId: String,
     val tag: String? = null,
-    val durationText: String? = null
+    val durationText: String? = null,
+    val backdropUrl: String? = null
 )
 
 data class VegaDirectLink(
@@ -137,6 +139,16 @@ object VegaProviderRepository {
         providerId: String,
         forceRefresh: Boolean = false
     ): Pair<List<VegaCatalogSection>, List<VegaCatalogSection>> = withContext(Dispatchers.IO) {
+        if (sandboxInvokerOverrideForTest == null) {
+            if (providerId == CatalogProviderManager.OTT_COMBINED) {
+                val sections = OttMirrorClient.getCombinedBrowseSections(OttMirrorClient.OttSurface.HOME)
+                return@withContext sections to emptyList()
+            }
+            OttMirrorClient.OttProvider.fromId(providerId)?.let { ott ->
+                val sections = OttMirrorClient.getCombinedBrowseSections(OttMirrorClient.OttSurface.HOME, filterProvider = ott)
+                return@withContext sections to emptyList()
+            }
+        }
         if (!forceRefresh) {
             val c = catalogCache[providerId]
             val g = genresCache[providerId]
@@ -161,6 +173,25 @@ object VegaProviderRepository {
         filter: String,
         page: Int = 1
     ): List<VegaPost> = withContext(Dispatchers.IO) {
+        if (sandboxInvokerOverrideForTest == null) {
+            if (providerId == CatalogProviderManager.OTT_COMBINED) {
+                return@withContext OttMirrorClient.getCombinedBrowsePage(
+                    filter = filter,
+                    page = page
+                ).posts
+            }
+            OttMirrorClient.OttProvider.fromId(providerId)?.let { ott ->
+                return@withContext if (filter.startsWith("OTT")) {
+                    OttMirrorClient.getCombinedBrowsePage(filter = filter, page = page).posts
+                } else {
+                    val rows = OttMirrorClient.fetchSurfaceTrays(ott, OttMirrorClient.OttSurface.HOME)
+                    val matchedPosts = rows.firstOrNull { it.title.equals(filter, ignoreCase = true) }?.posts
+                        ?: rows.firstOrNull()?.posts.orEmpty()
+                    val sliced = OttMirrorClient.slicePagedPool(matchedPosts, page)
+                    OttMirrorClient.resolveMissingPostMetadata(sliced.posts)
+                }
+            }
+        }
         val elem = invoke(
             providerId = providerId,
             moduleName = "posts",
@@ -180,6 +211,14 @@ object VegaProviderRepository {
         page: Int = 1
     ): List<VegaPost> = withContext(Dispatchers.IO) {
         if (query.isBlank()) return@withContext emptyList()
+        if (sandboxInvokerOverrideForTest == null) {
+            if (providerId == CatalogProviderManager.OTT_COMBINED) {
+                return@withContext if (page > 1) emptyList() else OttMirrorClient.searchCombinedPosts(query)
+            }
+            OttMirrorClient.OttProvider.fromId(providerId)?.let { ott ->
+                return@withContext if (page > 1) emptyList() else OttMirrorClient.searchPosts(ott, query)
+            }
+        }
         val elem = invoke(
             providerId = providerId,
             moduleName = "posts",
@@ -193,10 +232,51 @@ object VegaProviderRepository {
         parsePostsArray(elem, providerId)
     }
 
+    fun getCachedMeta(
+        providerId: String,
+        link: String
+    ): VegaMetaInfo? {
+        if (sandboxInvokerOverrideForTest == null) {
+            OttMirrorClient.OttProvider.fromId(providerId)?.let { ott ->
+                return OttMirrorClient.getCachedMeta(ott, link)
+            }
+        }
+        return null
+    }
+
+    suspend fun getMetaFast(
+        providerId: String,
+        link: String
+    ): VegaMetaInfo? = withContext(Dispatchers.IO) {
+        if (sandboxInvokerOverrideForTest == null) {
+            OttMirrorClient.OttProvider.fromId(providerId)?.let { ott ->
+                return@withContext OttMirrorClient.getMeta(ott, link, resolveTmdbArtwork = false)
+            }
+        }
+        getMeta(providerId, link)
+    }
+
+    suspend fun enrichMetaArtwork(
+        providerId: String,
+        meta: VegaMetaInfo
+    ): VegaMetaInfo = withContext(Dispatchers.IO) {
+        if (sandboxInvokerOverrideForTest == null) {
+            OttMirrorClient.OttProvider.fromId(providerId)?.let { ott ->
+                return@withContext OttMirrorClient.enrichMetaArtwork(ott, meta)
+            }
+        }
+        meta
+    }
+
     suspend fun getMeta(
         providerId: String,
         link: String
     ): VegaMetaInfo? = withContext(Dispatchers.IO) {
+        if (sandboxInvokerOverrideForTest == null) {
+            OttMirrorClient.OttProvider.fromId(providerId)?.let { ott ->
+                return@withContext OttMirrorClient.getMeta(ott, link)
+            }
+        }
         val elem = invoke(
             providerId = providerId,
             moduleName = "meta",
@@ -214,6 +294,11 @@ object VegaProviderRepository {
         episodesLink: String
     ): List<VegaEpisode> = withContext(Dispatchers.IO) {
         if (episodesLink.isBlank()) return@withContext emptyList()
+        if (sandboxInvokerOverrideForTest == null) {
+            OttMirrorClient.OttProvider.fromId(providerId)?.let { ott ->
+                return@withContext OttMirrorClient.getEpisodes(ott, episodesLink)
+            }
+        }
         if (sandboxInvokerOverrideForTest == null && !VegaProviderSandbox.hasModule(providerId, "episodes")) {
             return@withContext emptyList()
         }
@@ -232,6 +317,11 @@ object VegaProviderRepository {
         type: String = "movie",
         fallbackTitle: String = ""
     ): List<StreamItem> = withContext(Dispatchers.IO) {
+        if (sandboxInvokerOverrideForTest == null) {
+            OttMirrorClient.OttProvider.fromId(providerId)?.let { ott ->
+                return@withContext OttMirrorClient.getStreams(ott, link, fallbackTitle)
+            }
+        }
         val elem = invoke(
             providerId = providerId,
             moduleName = "stream",
