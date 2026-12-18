@@ -29,7 +29,6 @@ import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.togetherWith
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.ui.graphics.graphicsLayer
-import com.oam.zenithmovies.ui.common.liquidGlassSurface
 import compose.icons.TablerIcons
 import compose.icons.tablericons.DeviceTv
 import androidx.compose.foundation.BorderStroke
@@ -376,7 +375,6 @@ fun SettingsScreen() {
                         SettingsCategoryHubRow(
                             category = category,
                             subtitle = summary,
-                            backdrop = settingsBackdrop,
                             performanceMode = zenithColors.performanceMode,
                             onClick = {
                                 ZenithHaptics.click(context)
@@ -399,7 +397,6 @@ fun SettingsScreen() {
                     item {
                         SettingsSubPageHeader(
                             category = activeCategory,
-                            backdrop = settingsBackdrop,
                             performanceMode = zenithColors.performanceMode,
                             onBack = {
                                 ZenithHaptics.tick(context)
@@ -2594,7 +2591,6 @@ private fun AnimatedSettingsCategoryIcon(
 private fun SettingsCategoryHubRow(
     category: SettingsCategory,
     subtitle: String,
-    backdrop: LayerBackdrop,
     performanceMode: Boolean,
     onClick: () -> Unit
 ) {
@@ -2604,24 +2600,28 @@ private fun SettingsCategoryHubRow(
         verticalAlignment = Alignment.CenterVertically,
         modifier = Modifier
             .fillMaxWidth()
-            .liquidGlassSurface(
-                backdrop = backdrop,
-                shape = cardShape,
-                blurRadius = 9.dp,
-                refractionHeight = 7.dp,
-                refractionAmount = 14.dp,
-                surfaceTint = zenithColors.surface.copy(alpha = 0.56f),
-                fallbackTint = zenithColors.surface.copy(alpha = 0.94f),
-                highlightAlpha = 0.42f,
-                shadowRadius = 0.dp,
-                shadowAlpha = 0f,
-                innerShadowColor = Color.White.copy(alpha = 0.08f)
+            .clip(cardShape)
+            .background(
+                brush = Brush.verticalGradient(
+                    colors = listOf(
+                        zenithColors.surface.copy(alpha = 0.96f),
+                        zenithColors.surface.copy(alpha = 0.86f)
+                    )
+                ),
+                shape = cardShape
             )
             .border(
-                BorderStroke(0.9.dp, category.tintColor.copy(alpha = 0.22f)),
+                BorderStroke(
+                    0.95.dp,
+                    Brush.verticalGradient(
+                        colors = listOf(
+                            Color.White.copy(alpha = 0.14f),
+                            category.tintColor.copy(alpha = 0.24f)
+                        )
+                    )
+                ),
                 cardShape
             )
-            .clip(cardShape)
             .clickable(onClick = onClick)
             .padding(horizontal = 14.dp, vertical = 14.dp)
     ) {
@@ -2665,7 +2665,6 @@ private fun SettingsCategoryHubRow(
 @Composable
 private fun SettingsSubPageHeader(
     category: SettingsCategory,
-    backdrop: LayerBackdrop,
     performanceMode: Boolean,
     onBack: () -> Unit
 ) {
@@ -2680,21 +2679,9 @@ private fun SettingsSubPageHeader(
             contentAlignment = Alignment.Center,
             modifier = Modifier
                 .size(40.dp)
-                .liquidGlassSurface(
-                    backdrop = backdrop,
-                    shape = CircleShape,
-                    blurRadius = 10.dp,
-                    refractionHeight = 7.dp,
-                    refractionAmount = 14.dp,
-                    surfaceTint = zenithColors.surface.copy(alpha = 0.58f),
-                    fallbackTint = zenithColors.surface.copy(alpha = 0.92f),
-                    highlightAlpha = 0.55f,
-                    shadowRadius = 0.dp,
-                    shadowAlpha = 0f,
-                    innerShadowColor = Color.White.copy(alpha = 0.14f)
-                )
-                .border(BorderStroke(0.8.dp, Color.White.copy(alpha = 0.16f)), CircleShape)
                 .clip(CircleShape)
+                .background(zenithColors.surface.copy(alpha = 0.92f), CircleShape)
+                .border(BorderStroke(0.85.dp, Color.White.copy(alpha = 0.16f)), CircleShape)
                 .clickable(onClick = onBack)
         ) {
             Icon(
