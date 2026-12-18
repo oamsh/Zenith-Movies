@@ -1,9 +1,9 @@
 {
-  "versionCode": 9,
-  "versionName": "1.0.8",
-  "apkUrl": "https://github.com/oamsh/Zenith-Movies/releases/download/v1.0.8/ZenithMovies.apk",
-  "sha256": "73fc6b60d82196dd5d54b15ca4313e2779744a03595565e742aa47475e575164",
+  "versionCode": 10,
+  "versionName": "1.0.9",
+  "apkUrl": "https://github.com/oamsh/Zenith-Movies/releases/download/v1.0.9/ZenithMovies.apk",
+  "sha256": "952102eaea0daa7901eba36e15f64fe623b87ea06f39da38581e051c187f5b51",
   "mandatory": false,
-  "releaseNotes": "What's New in v1.0.8:\n• Quick OTT / Default Mode Switch: Floating Liquid Glass switch pill on Home to toggle between OTT Mode and Default Mode, synced scroll auto-hide, Settings visibility option, and stylish mode transition (auto-disabled in Performance Mode).\n• OTT Mode & Unified Live Catalogs: Browse Netflix, Prime Video & Disney+ feeds with platform filter chips, official logos, separated Movies & TV Shows tabs, and instant caching.\n• Watch History in OTT Mode: Full Continue Watching tracking, episode resume, and Start Over dialog in OTT Mode.\n• Categorized Settings Hub: Sleek drill-down Settings categories featuring animated icons and live configuration summaries.\n• Custom Seekbars, Material You & Performance Mode: 6 seekbar styles, dynamic Material You wallpaper accents + custom color picker, Liquid Glass toggle, and low-end Performance Mode.\n• Pro Downloader & Cinema Frame Rate: File size prober, multi-audio + subtitle HLS muxing, Wi-Fi-only auto-resume queue, and display refresh rate matching.\n\nWhat's Fixed:\n• Eliminated 35s OTT handshake stalls on connecting screens with background pre-warming.\n• Fixed 1080p quality playback, cookie handling, IPv4 pinning, and subtitles in OTT Mode.\n• Fixed full-season Episodes listing in Player drawer, pagination preservation, and accurate titles/posters.\n• Fixed Player UI accent theming and added remote server config sync without requiring an APK update.",
+  "releaseNotes": "What's Fixed in v1.0.9 (Hotfix):\n• Fixed Settings Tab Crash: Resolved a cyclic LayerBackdrop graphics-layer rendering crash when opening the categorized Settings screen and its sub-pages.\n• Eliminated 35s OTT handshake stalls via non-blocking background pre-warming.\n• Fixed 1080p quality playback, cookie handling, IPv4 DNS pinning, subtitles, and full-season Episodes listing in OTT Mode.\n\nWhat's New (from v1.0.8+):\n• Quick OTT / Default Mode Switch on Home with scroll auto-hide, Settings visibility option, and Performance-Mode-aware mode transition.\n• OTT Watch History (Continue Watching) & Resume / Start Over support inside OTT Mode.\n• Categorized Settings Hub featuring micro-animated icons and live summaries.\n• 6 Custom Player Seekbars, Material You / custom accent picker, Liquid Glass toggle, Performance Mode, pro downloader upgrades, and remote server config sync.",
   "minimumSupportedVersion": 1
 }
