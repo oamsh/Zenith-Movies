@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
-  "configVersion": 3,
+  "configVersion": 4,
   "minAppVersionCode": 1,
   "theme": {
     "accentColorHex": "#E50914",
@@ -67,5 +67,68 @@
     "showTop10Badges": true,
     "showSearchBar": true,
     "showDownloadsTab": true
+  },
+  "servers": {
+    "defaultMode": {
+      "providerUrls": {
+        "Vega": "https://vegamovies.latino",
+        "drive": "https://new5.moviesdrive.cyou",
+        "hdhub": "https://new17.hdhub4u.cl",
+        "Moviesmod": "https://moviesmod.free",
+        "moviebox": "https://officialmoviebox.com",
+        "vidlink": "https://vidlink.pro",
+        "vidfast": "https://vidfast.vc",
+        "pingoraSearch": "https://search.pingora.fyi/collections/post/documents/search",
+        "tmdbProxy": "https://db.wecollege.net",
+        "gofileApi": "https://api.gofile.io",
+        "gofileWtJs": "https://gofile.io/js/wt.obf.js"
+      },
+      "vegaMirrors": [
+        "https://vegamovies.latino",
+        "https://new1.vegamovies.lease",
+        "https://vegamovies.gallery",
+        "https://1vegamovies.tw",
+        "https://vegamovies.yt",
+        "https://vegamovies.pages.dev"
+      ],
+      "driveMirrors": [
+        "https://new5.moviesdrive.cyou",
+        "https://moviesdrive.space",
+        "https://moviesdrive.world",
+        "https://moviesdrive.site"
+      ],
+      "vidLinkAllowedHosts": [
+        "vidlink.pro"
+      ],
+      "vidFastAllowedHosts": [
+        "vidfast.vc",
+        "vidfast.pro",
+        "vidfast.to",
+        "vidfast.in",
+        "vidfast.xyz"
+      ],
+      "registryFallbackUrl": "https://raw.githubusercontent.com/Zenda-Cross/vega-providers/refs/heads/main/urls.json",
+      "disabledProviders": []
+    },
+    "ottMode": {
+      "baseUrlOverride": null,
+      "forceBaseUrlOverride": false,
+      "defaultBaseUrlFallback": "https://net89.cc",
+      "newTvBaseOverride": "https://tv.imgcdn.kim",
+      "forceNewTvBaseOverride": false,
+      "discoveryDomains": [
+        "https://mobiledetects.com",
+        "https://mobidetect.app",
+        "https://mobidetect.art",
+        "https://mobidetect.cc",
+        "https://mobidetect.shop",
+        "https://mobidetects.top"
+      ],
+      "userAgent": "Mozilla/5.0 (Linux; Android 13; Pixel 5 Build/TQ3A.230901.001; wv) AppleWebKit/537.36 (KHTML, like Gecko) Version/4.0 Chrome/144.0.7559.132 Safari/537.36 /OS.Gatu v3.0",
+      "extNameCookie": "ext_name=ojplmecpdpgccookcobabopnaifgidhf",
+      "pvExtraOrigin": null,
+      "pvPlaylistOrigin": null,
+      "disabledProviders": []
+    }
   }
 }

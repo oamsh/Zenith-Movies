@@ -3,9 +3,13 @@ package com.oam.zenithmovies.core.network
 import com.oam.zenithmovies.streaming.diagnostics.MediaTelemetryContext
 import com.oam.zenithmovies.streaming.diagnostics.StreamingDiagnosticsEventListenerFactory
 import okhttp3.ConnectionPool
+import okhttp3.CookieJar
+import okhttp3.Dns
 import okhttp3.Interceptor
 import okhttp3.OkHttpClient
 import okhttp3.Response
+import java.net.Inet4Address
+import java.net.InetAddress
 import java.util.concurrent.TimeUnit
 
 /**
@@ -26,6 +30,14 @@ object NetworkClient {
     private const val MEDIA_READ_TIMEOUT_SECONDS = 20L
 
     val connectionPool = ConnectionPool(15, 5, TimeUnit.MINUTES)
+
+    val ipv4PreferringDns: Dns = object : Dns {
+        override fun lookup(hostname: String): List<InetAddress> {
+            val all = AntiCensorshipDns.lookup(hostname)
+            val ipv4 = all.filterIsInstance<Inet4Address>()
+            return ipv4.ifEmpty { all }
+        }
+    }
 
     /**
      * Shared default OkHttpClient instance.
@@ -74,11 +86,20 @@ object NetworkClient {
      */
     fun createMediaOkHttpClient(
         headers: Map<String, String>,
-        telemetryContext: MediaTelemetryContext? = null
+        telemetryContext: MediaTelemetryContext? = null,
+        preferIpv4Dns: Boolean = false
     ): OkHttpClient {
+        val cookieHeader = headers.entries.firstOrNull { it.key.equals("Cookie", ignoreCase = true) }?.value.orEmpty()
+        val hasExplicitSessionCookies = preferIpv4Dns ||
+            cookieHeader.contains("t_hash_t=") ||
+            cookieHeader.contains("hd=on")
         val builder = buildBaseClient()
             .connectTimeout(MEDIA_CONNECT_TIMEOUT_SECONDS, TimeUnit.SECONDS)
             .readTimeout(MEDIA_READ_TIMEOUT_SECONDS, TimeUnit.SECONDS)
+        if (hasExplicitSessionCookies) {
+            builder.dns(ipv4PreferringDns)
+            builder.cookieJar(CookieJar.NO_COOKIES)
+        }
         if (telemetryContext != null) {
             builder.eventListenerFactory(StreamingDiagnosticsEventListenerFactory(telemetryContext))
         }

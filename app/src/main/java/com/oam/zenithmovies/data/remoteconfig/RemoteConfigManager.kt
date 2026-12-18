@@ -35,6 +35,19 @@ class RemoteConfigManager private constructor(
     private val _config = MutableStateFlow(loadCachedConfigOrDefault())
     val config: StateFlow<RemoteUiConfig> = _config.asStateFlow()
 
+    init {
+        propagateServerConfig(_config.value)
+    }
+
+    private fun propagateServerConfig(cfg: RemoteUiConfig) {
+        runCatching {
+            com.oam.zenithmovies.data.provider.ProviderCloudSupport.applyRemoteServerConfig(cfg.servers.defaultMode)
+        }
+        runCatching {
+            com.oam.zenithmovies.data.provider.OttMirrorClient.applyRemoteServerConfig(cfg.servers.ottMode)
+        }
+    }
+
     fun getLastSyncedAtMs(): Long = prefs.getLong(KEY_LAST_SYNC_AT_MS, 0L)
 
     private fun loadCachedConfigOrDefault(): RemoteUiConfig {
@@ -70,6 +83,7 @@ class RemoteConfigManager private constructor(
                         .putLong(KEY_LAST_SYNC_AT_MS, System.currentTimeMillis())
                         .apply()
                     _config.value = parsed.config
+                    propagateServerConfig(parsed.config)
                     Log.i(TAG, "Applied remote UI config v${parsed.config.configVersion}")
                     parsed.config
                 }
@@ -108,6 +122,7 @@ class RemoteConfigManager private constructor(
 
     internal fun setConfigForTest(cfg: RemoteUiConfig) {
         _config.value = cfg
+        propagateServerConfig(cfg)
     }
 
     companion object {
@@ -115,7 +130,7 @@ class RemoteConfigManager private constructor(
         private const val PREFS_NAME = "zenith_remote_config_prefs"
         private const val KEY_CACHED_RAW_JSON = "cached_remote_config_json"
         private const val KEY_LAST_SYNC_AT_MS = "last_remote_config_sync_ms"
-        private const val REFRESH_COOLDOWN_MS = 15 * 60 * 1000L
+        private const val REFRESH_COOLDOWN_MS = 5 * 60 * 1000L
 
         @Volatile
         private var instance: RemoteConfigManager? = null

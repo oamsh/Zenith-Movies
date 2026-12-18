@@ -84,7 +84,8 @@ data class AppearancePreferencesConfig(
     val liquidGlassEnabled: Boolean = true,
     val performanceModeEnabled: Boolean = false,
     val cinemaFrameRateMatching: Boolean = true,
-    val wifiOnlyDownloads: Boolean = false
+    val wifiOnlyDownloads: Boolean = false,
+    val showHomeModeSwitch: Boolean = true
 )
 
 /**
@@ -112,7 +113,8 @@ class AppearancePreferencesManager private constructor(context: Context) {
             liquidGlassEnabled = prefs.getBoolean(KEY_LIQUID_GLASS_ENABLED, true),
             performanceModeEnabled = prefs.getBoolean(KEY_PERFORMANCE_MODE, false),
             cinemaFrameRateMatching = prefs.getBoolean(KEY_CINEMA_FRAMERATE_MATCHING, true),
-            wifiOnlyDownloads = prefs.getBoolean(KEY_WIFI_ONLY_DOWNLOADS, false)
+            wifiOnlyDownloads = prefs.getBoolean(KEY_WIFI_ONLY_DOWNLOADS, false),
+            showHomeModeSwitch = prefs.getBoolean(KEY_SHOW_HOME_MODE_SWITCH, true)
         )
     }
 
@@ -163,6 +165,11 @@ class AppearancePreferencesManager private constructor(context: Context) {
         _configFlow.value = _configFlow.value.copy(wifiOnlyDownloads = enabled)
     }
 
+    fun setShowHomeModeSwitch(enabled: Boolean) {
+        prefs.edit().putBoolean(KEY_SHOW_HOME_MODE_SWITCH, enabled).apply()
+        _configFlow.value = _configFlow.value.copy(showHomeModeSwitch = enabled)
+    }
+
     companion object {
         private const val PREFS_NAME = "zenith_appearance_prefs"
         private const val KEY_IMMERSIVE_SCROLL = "immersive_sticky_scroll"
@@ -173,6 +180,7 @@ class AppearancePreferencesManager private constructor(context: Context) {
         private const val KEY_PERFORMANCE_MODE = "performance_mode_enabled"
         private const val KEY_CINEMA_FRAMERATE_MATCHING = "cinema_framerate_matching"
         private const val KEY_WIFI_ONLY_DOWNLOADS = "wifi_only_downloads"
+        private const val KEY_SHOW_HOME_MODE_SWITCH = "show_home_mode_switch"
 
         @Volatile
         private var instance: AppearancePreferencesManager? = null
@@ -191,7 +199,8 @@ class AppearancePreferencesManager private constructor(context: Context) {
             liquidGlassEnabled: Boolean = true,
             performanceModeEnabled: Boolean = false,
             cinemaFrameRateMatching: Boolean = true,
-            wifiOnlyDownloads: Boolean = false
+            wifiOnlyDownloads: Boolean = false,
+            showHomeModeSwitch: Boolean = true
         ): AppearancePreferencesConfig {
             return AppearancePreferencesConfig(
                 immersiveStickyScroll = immersiveStickyScroll,
@@ -201,7 +210,8 @@ class AppearancePreferencesManager private constructor(context: Context) {
                 liquidGlassEnabled = liquidGlassEnabled,
                 performanceModeEnabled = performanceModeEnabled,
                 cinemaFrameRateMatching = cinemaFrameRateMatching,
-                wifiOnlyDownloads = wifiOnlyDownloads
+                wifiOnlyDownloads = wifiOnlyDownloads,
+                showHomeModeSwitch = showHomeModeSwitch
             )
         }
     }

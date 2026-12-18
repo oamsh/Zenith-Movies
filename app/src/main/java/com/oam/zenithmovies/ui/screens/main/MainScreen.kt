@@ -1,9 +1,18 @@
 package com.oam.zenithmovies.ui.screens.main
 
+import android.view.MotionEvent
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.EnterTransition
+import androidx.compose.animation.ExitTransition
+import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.snap
+import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -14,9 +23,29 @@ import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBars
+import androidx.compose.foundation.layout.offset
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.Icon
+import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -25,23 +54,36 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
 import androidx.compose.ui.input.nestedscroll.NestedScrollSource
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Velocity
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import com.oam.zenithmovies.data.provider.OttMirrorStreamResolver
 import com.oam.zenithmovies.data.repository.AppearancePreferencesManager
+import com.oam.zenithmovies.data.repository.CatalogProviderManager
+import com.oam.zenithmovies.data.repository.PlaybackServerPreferenceManager
+import com.oam.zenithmovies.data.repository.StreamingSourceMode
+import com.oam.zenithmovies.ui.common.ZenithToastManager
+import com.oam.zenithmovies.ui.common.liquidGlassSurface
 import com.oam.zenithmovies.ui.theme.ZenithTheme
 import kotlin.math.abs
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import com.oam.zenithmovies.core.haptics.ZenithHaptics
 import com.oam.zenithmovies.data.api.CastMemberDto
 import com.oam.zenithmovies.data.api.HomeMediaItem
@@ -194,8 +236,16 @@ fun MainScreen() {
 
     val context = LocalContext.current
     val density = LocalDensity.current
+    val coroutineScope = rememberCoroutineScope()
     val appearanceManager = remember(context) { AppearancePreferencesManager.getInstance(context) }
     val appearanceConfig by appearanceManager.configFlow.collectAsState()
+    val serverPrefMgr = remember(context) { PlaybackServerPreferenceManager.getInstance(context) }
+    val streamingSourceMode by serverPrefMgr.streamingSourceModeFlow.collectAsState()
+    val effectiveCatalogId by CatalogProviderManager.effectiveCatalogProviderIdFlow.collectAsState()
+    val ottMirrorIds = remember { OttMirrorStreamResolver.MIRROR_PROVIDERS.map { it.id }.toSet() }
+    val isInOttMode = streamingSourceMode == StreamingSourceMode.OTT_MIRRORS ||
+        effectiveCatalogId == CatalogProviderManager.OTT_COMBINED ||
+        effectiveCatalogId in ottMirrorIds
 
     val hideThresholdPx = remember(density) { with(density) { 24.dp.toPx() } }
     val hapticStepPx = remember(density) { with(density) { 56.dp.toPx() } }
@@ -207,26 +257,41 @@ fun MainScreen() {
     }
 
     var isBottomBarScrollHidden by remember { mutableStateOf(false) }
+    var isHomeSwitchScrollHidden by remember { mutableStateOf(false) }
     var scrollActivityTick by remember { mutableIntStateOf(0) }
 
-    LaunchedEffect(selectedTab, currentDetailRoute, appearanceConfig.immersiveStickyScroll) {
+    LaunchedEffect(
+        selectedTab,
+        currentDetailRoute,
+        appearanceConfig.immersiveStickyScroll,
+        appearanceConfig.showHomeModeSwitch
+    ) {
         isBottomBarScrollHidden = false
+        isHomeSwitchScrollHidden = false
         scrollTracker.onScrollStopped()
-        if (!appearanceConfig.immersiveStickyScroll || currentDetailRoute != null) {
+        if (currentDetailRoute != null) {
             scrollActivityTick = 0
         }
     }
 
-    LaunchedEffect(scrollActivityTick, appearanceConfig.immersiveStickyScroll) {
-        if (!appearanceConfig.immersiveStickyScroll || !isBottomBarScrollHidden) {
+    LaunchedEffect(scrollActivityTick) {
+        if (!isBottomBarScrollHidden && !isHomeSwitchScrollHidden) {
             return@LaunchedEffect
         }
         delay(140L)
         scrollTracker.onScrollStopped()
         isBottomBarScrollHidden = false
+        isHomeSwitchScrollHidden = false
     }
 
-    val bottomBarScrollConnection = remember(appearanceConfig.immersiveStickyScroll, scrollTracker, context) {
+    val bottomBarScrollConnection = remember(
+        appearanceConfig.immersiveStickyScroll,
+        appearanceConfig.showHomeModeSwitch,
+        selectedTab,
+        currentDetailRoute,
+        scrollTracker,
+        context
+    ) {
         object : NestedScrollConnection {
             override fun onPostScroll(
                 consumed: Offset,
@@ -237,17 +302,23 @@ fun MainScreen() {
                     consumedX = consumed.x,
                     consumedY = consumed.y,
                     isUserInput = source == NestedScrollSource.UserInput,
-                    isAlreadyHidden = isBottomBarScrollHidden
+                    isAlreadyHidden = isBottomBarScrollHidden || isHomeSwitchScrollHidden
                 )
                 if (reaction.shouldTriggerHaptic) {
                     ZenithHaptics.scrollTick(context)
                 }
-                if (appearanceConfig.immersiveStickyScroll) {
-                    if (reaction.shouldHideBar) {
+                val canHideHomeSwitch = selectedTab == BottomNavTab.HOME &&
+                    currentDetailRoute == null &&
+                    appearanceConfig.showHomeModeSwitch
+                if (reaction.shouldHideBar && reaction.hasVerticalMovement) {
+                    if (appearanceConfig.immersiveStickyScroll) {
                         isBottomBarScrollHidden = true
-                        if (reaction.hasVerticalMovement) {
-                            scrollActivityTick++
-                        }
+                    }
+                    if (canHideHomeSwitch) {
+                        isHomeSwitchScrollHidden = true
+                    }
+                    if (appearanceConfig.immersiveStickyScroll || canHideHomeSwitch) {
+                        scrollActivityTick++
                     }
                 }
                 return Offset.Zero
@@ -255,9 +326,8 @@ fun MainScreen() {
 
             override suspend fun onPostFling(consumed: Velocity, available: Velocity): Velocity {
                 scrollTracker.onScrollStopped()
-                if (appearanceConfig.immersiveStickyScroll) {
-                    isBottomBarScrollHidden = false
-                }
+                isBottomBarScrollHidden = false
+                isHomeSwitchScrollHidden = false
                 return Velocity.Zero
             }
         }
@@ -515,6 +585,50 @@ fun MainScreen() {
             currentDetailRoute is DetailRoute.ProviderDetails
         val showBottomNavBar = !isOnDetailBottomHiddenRoute &&
             (!appearanceConfig.immersiveStickyScroll || !isBottomBarScrollHidden)
+        val showHomeModePill = currentDetailRoute == null &&
+            selectedTab == BottomNavTab.HOME &&
+            appearanceConfig.showHomeModeSwitch &&
+            !isHomeSwitchScrollHidden &&
+            showBottomNavBar
+
+        AnimatedVisibility(
+            visible = showHomeModePill,
+            enter = slideInVertically(
+                animationSpec = tween(durationMillis = 220, easing = FastOutSlowInEasing),
+                initialOffsetY = { fullHeight -> fullHeight }
+            ) + fadeIn(animationSpec = tween(durationMillis = 180)),
+            exit = slideOutVertically(
+                animationSpec = tween(durationMillis = 180, easing = FastOutSlowInEasing),
+                targetOffsetY = { fullHeight -> fullHeight }
+            ) + fadeOut(animationSpec = tween(durationMillis = 150)),
+            modifier = Modifier
+                .align(Alignment.BottomEnd)
+                .windowInsetsPadding(WindowInsets.navigationBars)
+                .padding(end = 18.dp, bottom = 86.dp)
+        ) {
+            HomeModeSwitchFloatingPill(
+                isInOttMode = isInOttMode,
+                backdrop = backdrop,
+                onToggle = {
+                    ZenithHaptics.click(context)
+                    val targetMode = if (isInOttMode) {
+                        StreamingSourceMode.MULTI_CLOUD
+                    } else {
+                        StreamingSourceMode.OTT_MIRRORS
+                    }
+                    CatalogProviderManager.selectProvider(CatalogProviderManager.ALL_DEFAULT)
+                    serverPrefMgr.setStreamingSourceMode(targetMode)
+                    if (targetMode == StreamingSourceMode.OTT_MIRRORS) {
+                        coroutineScope.launch(Dispatchers.IO) {
+                            runCatching { OttMirrorStreamResolver.preWarmSessionIfNeeded(context) }
+                        }
+                        ZenithToastManager.show(context, "Switched to OTT Mode")
+                    } else {
+                        ZenithToastManager.show(context, "Switched to Default Mode")
+                    }
+                }
+            )
+        }
 
         AnimatedVisibility(
             visible = showBottomNavBar,
@@ -536,6 +650,118 @@ fun MainScreen() {
                     selectedTab = tab
                 },
                 tabs = visibleTabs
+            )
+        }
+    }
+}
+
+@Composable
+private fun HomeModeSwitchFloatingPill(
+    isInOttMode: Boolean,
+    backdrop: com.kyant.backdrop.Backdrop,
+    onToggle: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val zenithColors = ZenithTheme.colors
+    val animateTransitions = com.oam.zenithmovies.data.repository.PerformanceModePolicy
+        .effectiveModeTransitionEnabled(zenithColors.performanceMode)
+    val interactionSource = remember { MutableInteractionSource() }
+    val isPressed by interactionSource.collectIsPressedAsState()
+    val pressScale by animateFloatAsState(
+        targetValue = if (animateTransitions && isPressed) 0.94f else 1f,
+        animationSpec = if (animateTransitions) spring(dampingRatio = 0.65f, stiffness = 480f) else snap(),
+        label = "HomeModePillPressScale"
+    )
+    val thumbOffset by animateDpAsState(
+        targetValue = if (isInOttMode) 18.dp else 2.dp,
+        animationSpec = if (animateTransitions) spring(dampingRatio = 0.72f, stiffness = 440f) else snap(),
+        label = "HomeModeSwitchThumb"
+    )
+    val trackColor by animateColorAsState(
+        targetValue = if (isInOttMode) zenithColors.accent else Color.White.copy(alpha = 0.24f),
+        animationSpec = if (animateTransitions) tween(durationMillis = 200) else snap(),
+        label = "HomeModeSwitchTrack"
+    )
+    val borderColor by animateColorAsState(
+        targetValue = if (isInOttMode) zenithColors.accent.copy(alpha = 0.55f) else Color.White.copy(alpha = 0.24f),
+        animationSpec = if (animateTransitions) tween(durationMillis = 200) else snap(),
+        label = "HomeModePillBorder"
+    )
+
+    val labelText = if (isInOttMode) "Default Mode" else "OTT Mode"
+    val pillShape = RoundedCornerShape(50)
+
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
+        modifier = modifier
+            .graphicsLayer {
+                scaleX = pressScale
+                scaleY = pressScale
+            }
+            .liquidGlassSurface(
+                backdrop = backdrop,
+                shape = pillShape,
+                blurRadius = 11.dp,
+                refractionHeight = 10.dp,
+                refractionAmount = 18.dp,
+                surfaceTint = Color(0xFF141622).copy(alpha = 0.52f),
+                fallbackTint = Color(0xFF141622).copy(alpha = 0.88f),
+                highlightAlpha = 0.62f,
+                shadowRadius = 16.dp,
+                shadowAlpha = 0.45f,
+                innerShadowColor = Color.White.copy(alpha = 0.16f)
+            )
+            .border(BorderStroke(0.9.dp, borderColor), pillShape)
+            .clip(pillShape)
+            .clickable(
+                interactionSource = interactionSource,
+                indication = null,
+                onClick = onToggle
+            )
+            .padding(start = 13.dp, end = 10.dp, top = 7.dp, bottom = 7.dp)
+    ) {
+        Icon(
+            imageVector = TablerIcons.DeviceTv,
+            contentDescription = labelText,
+            tint = if (isInOttMode) zenithColors.accent else zenithColors.textPrimary,
+            modifier = Modifier.size(18.dp)
+        )
+        AnimatedContent(
+            targetState = labelText,
+            transitionSpec = {
+                if (animateTransitions) {
+                    (fadeIn(tween(180)) + scaleIn(initialScale = 0.94f, animationSpec = tween(180)))
+                        .togetherWith(fadeOut(tween(120)))
+                } else {
+                    EnterTransition.None togetherWith ExitTransition.None
+                }
+            },
+            label = "HomeModePillLabel"
+        ) { targetLabel ->
+            Text(
+                text = targetLabel,
+                color = zenithColors.textPrimary,
+                fontSize = 13.sp,
+                fontWeight = FontWeight.SemiBold,
+                letterSpacing = (-0.1).sp
+            )
+        }
+        Box(
+            modifier = Modifier
+                .width(40.dp)
+                .height(24.dp)
+                .clip(CircleShape)
+                .background(trackColor)
+                .border(0.7.dp, Color.White.copy(alpha = 0.22f), CircleShape)
+        ) {
+            Box(
+                modifier = Modifier
+                    .align(Alignment.CenterStart)
+                    .offset(x = thumbOffset)
+                    .size(20.dp)
+                    .clip(CircleShape)
+                    .background(Color.White)
             )
         }
     }

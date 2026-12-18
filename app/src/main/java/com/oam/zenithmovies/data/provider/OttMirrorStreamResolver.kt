@@ -94,13 +94,21 @@ object OttMirrorStreamResolver {
         val useSandboxMock = VegaProviderRepository.sandboxInvokerOverrideForTest != null
         if (!useSandboxMock) {
             onStatusUpdate("Verifying OTT Mirror session & searching servers...")
-            OttMirrorClient.ensureSessionToken(forceRefresh = false, allowWafPrompt = true)
+            val token = OttMirrorClient.ensureSessionToken(
+                forceRefresh = false,
+                allowWafPrompt = true,
+                maxWaitMs = 4_500L
+            )
+            if (token.isNullOrBlank()) {
+                return@withContext emptyList()
+            }
         } else {
             onStatusUpdate("Searching OTT Mirror HLS servers for '$cleanTitle'...")
         }
 
+        val enabledMirrors = MIRROR_PROVIDERS.filterNot { OttMirrorClient.isProviderDisabledRemotely(it.id) }
         val allStreams = supervisorScope {
-            MIRROR_PROVIDERS.map { spec ->
+            enabledMirrors.map { spec ->
                 async {
                     extractFromSingleMirror(
                         spec = spec,
@@ -170,7 +178,12 @@ object OttMirrorStreamResolver {
                 val streamType = if (isTv) "series" else "movie"
                 val fallbackTitle = if (isTv) "$title - S${season}E${episode}" else title
                 val streams = if (nativeProvider != null) {
-                    OttMirrorClient.getStreams(nativeProvider, targetLinkAndType.first, fallbackTitle)
+                    OttMirrorClient.getStreams(
+                        provider = nativeProvider,
+                        link = targetLinkAndType.first,
+                        fallbackTitle = fallbackTitle,
+                        maxHandshakeWaitMs = 4_500L
+                    )
                 } else {
                     VegaProviderRepository.getStreams(
                         providerId = spec.id,

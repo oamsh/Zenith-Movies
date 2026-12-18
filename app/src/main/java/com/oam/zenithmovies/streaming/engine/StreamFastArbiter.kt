@@ -39,6 +39,37 @@ object StreamFastArbiter {
             .build()
     }
 
+    private val ipv4ProbeClient: OkHttpClient by lazy {
+        probeClient.newBuilder()
+            .dns(NetworkClient.ipv4PreferringDns)
+            .cookieJar(okhttp3.CookieJar.NO_COOKIES)
+            .build()
+    }
+
+    private fun selectEffectiveProbeClient(stream: StreamItem, requestedClient: OkHttpClient): OkHttpClient {
+        if (requestedClient !== probeClient) return requestedClient
+        val cookieText = listOfNotNull(
+            stream.cookie,
+            stream.headers.entries.firstOrNull { it.key.equals("Cookie", ignoreCase = true) }?.value
+        ).joinToString("; ")
+        return if (cookieText.contains("t_hash_t=") || cookieText.contains("hd=on")) {
+            ipv4ProbeClient
+        } else {
+            requestedClient
+        }
+    }
+
+    internal fun isUnplayableHlsSample(sampleText: String): Boolean {
+        if (sampleText.contains("220884") || sampleText.contains("Only Valid Users Allowed", ignoreCase = true)) {
+            return true
+        }
+        val hasAudioGroup = sampleText.contains("#EXTM3U") &&
+            sampleText.contains("#EXT-X-MEDIA:TYPE=AUDIO", ignoreCase = true)
+        val hasVideoOrSegments = sampleText.contains("#EXT-X-STREAM-INF", ignoreCase = true) ||
+            sampleText.contains("#EXTINF:", ignoreCase = true)
+        return hasAudioGroup && !hasVideoOrSegments
+    }
+
     data class ProbeResult(
         val stream: StreamItem,
         val isHealthy: Boolean,
@@ -82,8 +113,11 @@ object StreamFastArbiter {
             streamReferer.contains("moviebox")
 
         if (isMovieBoxInfra) {
-            reqBuilder.header("Referer", "https://officialmoviebox.com/")
-            reqBuilder.header("Origin", "https://officialmoviebox.com")
+            val mbOrigin = com.oam.zenithmovies.data.provider.ProviderCloudSupport
+                .getDynamicUrl("moviebox", "https://officialmoviebox.com")
+                .trimEnd('/')
+            reqBuilder.header("Referer", "$mbOrigin/")
+            reqBuilder.header("Origin", mbOrigin)
         }
         return reqBuilder.build()
     }
@@ -109,8 +143,9 @@ object StreamFastArbiter {
             val initialRange = if (stream.mediaType == StreamMediaType.PROGRESSIVE) "bytes=0-65535" else null
             val targetHost = runCatching { java.net.URI(stream.url).host?.lowercase() }.getOrNull().orEmpty()
             val isWorkersDev = targetHost == "workers.dev" || targetHost.endsWith(".workers.dev")
+            val effectiveClient = selectEffectiveProbeClient(stream, client)
 
-            client.newCall(buildProbeRequest(stream, initialRange)).execute().use { response ->
+            effectiveClient.newCall(buildProbeRequest(stream, initialRange)).execute().use { response ->
                 val headerElapsed = (System.currentTimeMillis() - startTime).coerceAtLeast(1L)
                 val code = response.code
                 val contentType = response.header("Content-Type")?.lowercase().orEmpty()
@@ -136,6 +171,7 @@ object StreamFastArbiter {
 
                 // Sample up to 64 KB to distinguish fast CDNs (~2 MB/s) from throttled edges (< 400 KB/s)
                 var sampledBytes = 0L
+                val sampleStreamBuffer = java.io.ByteArrayOutputStream()
                 val sampleStart = System.currentTimeMillis()
                 runCatching {
                     response.body?.byteStream()?.use { input ->
@@ -143,18 +179,32 @@ object StreamFastArbiter {
                         while (sampledBytes < 65_536L) {
                             val read = input.read(buf)
                             if (read <= 0) break
+                            val toRecord = minOf(read, (65_536L - sampledBytes).toInt())
+                            sampleStreamBuffer.write(buf, 0, toRecord)
                             sampledBytes += read
                         }
                     }
                 }
+                val isHls = contentType.contains("application/vnd.apple.mpegurl") ||
+                    contentType.contains("application/x-mpegurl") ||
+                    stream.url.contains(".m3u8", ignoreCase = true) ||
+                    stream.url.contains("getm3u8", ignoreCase = true)
                 val totalElapsed = (System.currentTimeMillis() - startTime).coerceAtLeast(1L)
+                if (isHls && sampledBytes > 0L) {
+                    val sampleText = sampleStreamBuffer.toString(Charsets.UTF_8.name())
+                    if (isUnplayableHlsSample(sampleText)) {
+                        val res = ProbeResult(stream, false, totalElapsed, contentType, "Audio-only or token-rejected HLS manifest")
+                        healthCache[stream.url] = res to now
+                        return@withContext res
+                    }
+                }
                 val transferElapsed = (System.currentTimeMillis() - sampleStart).coerceAtLeast(1L)
                 val throughputBps = if (sampledBytes > 0L) (sampledBytes * 1000L) / transferElapsed else 0L
 
                 // Verify a second byte range on workers.dev Drive proxies so a single lucky token
                 // does not mask quota-exhausted tokens returning HTTP 403 on subsequent chunks.
                 if (isWorkersDev && stream.mediaType == StreamMediaType.PROGRESSIVE) {
-                    val secondCode = client.newCall(buildProbeRequest(stream, "bytes=65536-131071")).execute().use { secondResp ->
+                    val secondCode = effectiveClient.newCall(buildProbeRequest(stream, "bytes=65536-131071")).execute().use { secondResp ->
                         val cType = secondResp.header("Content-Type")?.lowercase().orEmpty()
                         if (cType.contains("text/html") && secondResp.code !in 200..299) {
                             secondResp.code
@@ -173,10 +223,6 @@ object StreamFastArbiter {
 
                 // Auto-detect HLS stream misclassified as Progressive
                 var updatedStream = stream
-                val isHls = contentType.contains("application/vnd.apple.mpegurl") ||
-                    contentType.contains("application/x-mpegurl") ||
-                    stream.url.contains(".m3u8", ignoreCase = true) ||
-                    stream.url.contains("getm3u8", ignoreCase = true)
 
                 if (isHls && stream.mediaType != StreamMediaType.HLS) {
                     updatedStream = stream.copy(

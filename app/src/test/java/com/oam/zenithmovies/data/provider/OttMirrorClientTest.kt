@@ -11,6 +11,7 @@ import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.runBlocking
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -1245,5 +1246,282 @@ class OttMirrorClientTest {
         assertEquals(1, unlockCount)
         assertTrue(observedPostCookies.last().contains("PHPSESSID=php_sess_verified"))
         assertTrue(observedPostCookies.last().contains("t_hash_t=tok111::h222::1799999999::ni::m"))
+    }
+
+    @Test
+    fun `single-item Invalid User keeps valid session when mobile home probe confirms no addhash gate`() = runBlocking {
+        OttMirrorClient.seedSessionForTest("https://net89.cc", "tok111::h222::1799999999::ni::m")
+        OttMirrorClient.baseUrlOverrideForTest = "https://net89.cc"
+        OttMirrorClient.handshakePollIntervalMsForTest = 1L
+        OttMirrorClient.handshakeMaxWaitMsForTest = 500L
+
+        var verifyCalls = 0
+        var homeProbes = 0
+
+        OttMirrorClient.transportOverrideForTest = object : OttMirrorClient.HttpTransport {
+            override suspend fun execute(request: OttMirrorClient.HttpRequestSpec): OttMirrorClient.HttpResponseSpec {
+                return when {
+                    request.url.contains("post.php?id=bad1") -> OttMirrorClient.HttpResponseSpec(
+                        200,
+                        request.url,
+                        emptyMap(),
+                        """{"error":"Invalid User"}"""
+                    )
+                    request.url.contains("/mobile/home") -> {
+                        homeProbes++
+                        OttMirrorClient.HttpResponseSpec(200, request.url, emptyMap(), "<html><body>Active session catalog</body></html>")
+                    }
+                    request.url.contains("verify2.php") -> {
+                        verifyCalls++
+                        OttMirrorClient.HttpResponseSpec(200, request.url, emptyMap(), """{"statusup":"All Done"}""")
+                    }
+                    request.url.contains("post.php?id=good1") -> OttMirrorClient.HttpResponseSpec(
+                        200,
+                        request.url,
+                        emptyMap(),
+                        """{"status":"y","title":"Still Valid Title","year":"2026","type":"m"}"""
+                    )
+                    else -> OttMirrorClient.HttpResponseSpec(404, request.url, emptyMap(), "")
+                }
+            }
+        }
+
+        // Foreground single-item failure probes /mobile/home (which is still authenticated) -> zero verify2 handshake
+        OttMirrorClient.getMeta(OttMirrorClient.OttProvider.PRIME, "bad1|pv|", allowWafPrompt = true, resolveTmdbArtwork = false)
+        assertEquals(1, homeProbes)
+        assertEquals(0, verifyCalls)
+
+        // Subsequent item works immediately with the preserved token
+        val goodMeta = OttMirrorClient.getMeta(OttMirrorClient.OttProvider.NETFLIX, "good1|nf|", allowWafPrompt = true, resolveTmdbArtwork = false)
+        assertNotNull(goodMeta)
+        assertEquals("Still Valid Title", goodMeta?.title)
+        assertEquals(0, verifyCalls)
+    }
+
+    @Test
+    fun `buildInstantTmdbFallbackMeta builds rich Details payload without requiring active OTT session`() = runBlocking {
+        OttMirrorClient.tmdbArtworkLookupOverrideForTest = { _, _, _ ->
+            OttMirrorClient.TmdbArtworkMatch(909, "https://tmdb.test/ed_poster.jpg", "https://tmdb.test/ed_bg.jpg")
+        }
+        OttMirrorClient.tmdbLogoLookupOverrideForTest = { id, _ ->
+            if (id == 909) "https://image.tmdb.org/t/p/w500/ed_logo.png" else null
+        }
+        // Dummy hash check too
+        assertEquals(null, OttMirrorClient.usableSessionToken("1e004325b9ede3cb0e3a563eff057331"))
+
+        val fallback = OttMirrorClient.buildInstantTmdbFallbackMeta(
+            provider = OttMirrorClient.OttProvider.NETFLIX,
+            postLink = "mv909|nf|Evil+Dead+Burn",
+            titleHint = "Evil Dead Burn"
+        )
+        assertNotNull(fallback)
+        assertEquals("Evil Dead Burn", fallback?.title)
+        assertEquals("https://tmdb.test/ed_poster.jpg", fallback?.posterUrl)
+        assertEquals("https://tmdb.test/ed_bg.jpg", fallback?.backdropUrl)
+        assertEquals("https://image.tmdb.org/t/p/w500/ed_logo.png", fallback?.logoUrl)
+        assertEquals(909, fallback?.tmdbId)
+        assertEquals("mv909|nf|Evil+Dead+Burn", fallback?.link)
+        assertEquals(1, fallback?.linkList?.size)
+        assertTrue(fallback?.linkList?.firstOrNull()?.directLinks?.firstOrNull()?.link?.startsWith("mv909||") == true)
+
+        // Blank title hint still returns usable fallback instead of keeping Details skeleton spinning
+        val minimalFallback = OttMirrorClient.buildInstantTmdbFallbackMeta(
+            provider = OttMirrorClient.OttProvider.PRIME,
+            postLink = "pv123|pv|",
+            titleHint = ""
+        )
+        assertNotNull(minimalFallback)
+        assertEquals("Prime Video", minimalFallback?.title)
+        assertEquals(1, minimalFallback?.linkList?.size)
+    }
+
+    @Test
+    fun `getStreams uses instant NewTV fallback instead of blocking 35s on handshake when playlist is stale`() = runBlocking {
+        OttMirrorClient.seedSessionForTest("https://net89.cc", "tok111::h222::1799999999::ni::m")
+        OttMirrorClient.baseUrlOverrideForTest = "https://net89.cc"
+        OttMirrorClient.handshakePollIntervalMsForTest = 1L
+        OttMirrorClient.handshakeMaxWaitMsForTest = 500L
+
+        var verifyCalls = 0
+        OttMirrorClient.transportOverrideForTest = object : OttMirrorClient.HttpTransport {
+            override suspend fun execute(request: OttMirrorClient.HttpRequestSpec): OttMirrorClient.HttpResponseSpec {
+                return when {
+                    request.url.contains("/mobile/playlist.php") -> OttMirrorClient.HttpResponseSpec(
+                        200,
+                        request.url,
+                        emptyMap(),
+                        """[{"sources":[{"file":"/mobile/hls/77.m3u8?in=unknown::ni","label":"Auto"}]}]"""
+                    )
+                    request.url.contains("/newtv/player.php") -> OttMirrorClient.HttpResponseSpec(
+                        200,
+                        request.url,
+                        emptyMap(),
+                        """{"status":"ok","video_link":"https://cdn.test/master.m3u8","referer":"https://net89.cc/"}"""
+                    )
+                    request.url == "https://cdn.test/master.m3u8" -> OttMirrorClient.HttpResponseSpec(
+                        200,
+                        request.url,
+                        emptyMap(),
+                        "#EXTM3U\nhttps://cdn.test/1080p.m3u8\nhttps://cdn.test/720p.m3u8"
+                    )
+                    request.url.contains("verify2.php") -> {
+                        verifyCalls++
+                        OttMirrorClient.HttpResponseSpec(200, request.url, emptyMap(), """{"statusup":"All Done"}""")
+                    }
+                    else -> OttMirrorClient.HttpResponseSpec(404, request.url, emptyMap(), "")
+                }
+            }
+        }
+
+        val streams = OttMirrorClient.getStreams(OttMirrorClient.OttProvider.NETFLIX, "77||Movie", "Movie")
+        assertEquals(0, verifyCalls)
+        assertEquals(2, streams.size)
+        assertEquals("1080p", streams.first().qualityBadge)
+    }
+
+    @Test
+    fun `network timeout during home probe does not wipe working session token`() = runBlocking {
+        OttMirrorClient.seedSessionForTest("https://net89.cc", "tok111::h222::1799999999::ni::m")
+        OttMirrorClient.baseUrlOverrideForTest = "https://net89.cc"
+
+        var unlockCalls = 0
+        OttMirrorClient.transportOverrideForTest = object : OttMirrorClient.HttpTransport {
+            override suspend fun execute(request: OttMirrorClient.HttpRequestSpec): OttMirrorClient.HttpResponseSpec {
+                return when {
+                    request.url.contains("post.php?id=err1") -> OttMirrorClient.HttpResponseSpec(
+                        200,
+                        request.url,
+                        emptyMap(),
+                        """{"error":"Invalid User"}"""
+                    )
+                    request.url.contains("/mobile/home") -> throw java.net.SocketTimeoutException("probe timeout")
+                    request.url.contains("verify2.php") -> {
+                        unlockCalls++
+                        OttMirrorClient.HttpResponseSpec(200, request.url, emptyMap(), """{"statusup":"All Done"}""")
+                    }
+                    request.url.contains("post.php?id=ok2") -> OttMirrorClient.HttpResponseSpec(
+                        200,
+                        request.url,
+                        emptyMap(),
+                        """{"status":"y","title":"Preserved After Timeout","year":"2026","type":"m"}"""
+                    )
+                    else -> OttMirrorClient.HttpResponseSpec(404, request.url, emptyMap(), "")
+                }
+            }
+        }
+
+        OttMirrorClient.getMeta(OttMirrorClient.OttProvider.NETFLIX, "err1||", allowWafPrompt = true, resolveTmdbArtwork = false)
+        assertEquals(0, unlockCalls)
+
+        val ok = OttMirrorClient.getMeta(OttMirrorClient.OttProvider.NETFLIX, "ok2||", allowWafPrompt = true, resolveTmdbArtwork = false)
+        assertNotNull(ok)
+        assertEquals("Preserved After Timeout", ok?.title)
+        assertEquals(0, unlockCalls)
+    }
+
+    @Test
+    fun `getStreams returns within maxHandshakeWaitMs while background unlock finishes silently`() = runBlocking {
+        OttMirrorClient.baseUrlOverrideForTest = "https://net89.cc"
+        OttMirrorClient.handshakePollIntervalMsForTest = 10L
+        OttMirrorClient.handshakeMaxWaitMsForTest = 1_500L
+
+        val backgroundUnlockFinished = kotlinx.coroutines.CompletableDeferred<Unit>()
+        var verifyPolls = 0
+        OttMirrorClient.transportOverrideForTest = object : OttMirrorClient.HttpTransport {
+            override suspend fun execute(request: OttMirrorClient.HttpRequestSpec): OttMirrorClient.HttpResponseSpec {
+                return when {
+                    request.url.contains("/mobile/home") -> OttMirrorClient.HttpResponseSpec(
+                        200,
+                        request.url,
+                        mapOf("Set-Cookie" to listOf("PHPSESSID=abc123; path=/")),
+                        """<div data-addhash="hash_slow_123"></div>"""
+                    )
+                    request.url.contains("verify2.php") -> {
+                        verifyPolls++
+                        kotlinx.coroutines.delay(350L)
+                        backgroundUnlockFinished.complete(Unit)
+                        OttMirrorClient.HttpResponseSpec(
+                            200,
+                            request.url,
+                            mapOf("Set-Cookie" to listOf("t_hash_t=tok_bg_ready::h::1799999999::ni::m; path=/")),
+                            """{"statusup":"All Done"}"""
+                        )
+                    }
+                    request.url.contains("/newtv/player.php") -> OttMirrorClient.HttpResponseSpec(
+                        200,
+                        request.url,
+                        emptyMap(),
+                        """{"status":"otp","video_link":"https://tv.imgcdn.kim/newtv/hls/nf/999.m3u8"}"""
+                    )
+                    request.url.contains("/mobile/playlist.php") -> OttMirrorClient.HttpResponseSpec(
+                        200,
+                        request.url,
+                        emptyMap(),
+                        """[{"sources":[{"file":"https://cdn.test/999/1080p.m3u8","label":"Full HD"}]}]"""
+                    )
+                    request.url.contains("cdn.test/999") -> OttMirrorClient.HttpResponseSpec(
+                        200,
+                        request.url,
+                        emptyMap(),
+                        "#EXTM3U\n#EXTINF:10,\nseg0.ts"
+                    )
+                    else -> OttMirrorClient.HttpResponseSpec(404, request.url, emptyMap(), "")
+                }
+            }
+        }
+
+        val elapsedMs = kotlin.system.measureTimeMillis {
+            val fastFail = OttMirrorClient.getStreams(
+                provider = OttMirrorClient.OttProvider.NETFLIX,
+                link = "999|nf|Spider-Man",
+                fallbackTitle = "Spider-Man",
+                allowWafPrompt = true,
+                maxHandshakeWaitMs = 100L
+            )
+            assertTrue(fastFail.isEmpty())
+        }
+        // Did not block waiting for the slow handshake + newtv poll
+        assertTrue("Expected quick timeout bail-out, took ${elapsedMs}ms", elapsedMs < 3_000L)
+
+        // Wait cleanly for the background keepAliveScope handshake to finish uninterrupted
+        kotlinx.coroutines.withTimeout(3_000L) {
+            backgroundUnlockFinished.await()
+        }
+        // Give token persistence a tiny tick after verify2.php returns
+        kotlinx.coroutines.delay(50L)
+
+        val readyStreams = OttMirrorClient.getStreams(
+            provider = OttMirrorClient.OttProvider.NETFLIX,
+            link = "999|nf|Spider-Man",
+            fallbackTitle = "Spider-Man",
+            allowWafPrompt = true,
+            maxHandshakeWaitMs = 500L
+        )
+        assertEquals(1, readyStreams.size)
+        assertEquals(1, verifyPolls)
+        val cookieHeader = readyStreams.first().headers["Cookie"].orEmpty()
+        assertTrue(cookieHeader.contains("t_hash_t=tok_bg_ready"))
+        assertTrue(cookieHeader.contains("PHPSESSID=abc123"))
+        assertTrue(cookieHeader.contains("hd=on"))
+        assertEquals(cookieHeader, readyStreams.first().cookie)
+    }
+
+    @Test
+    fun `isUnplayableManifestBody detects audio-only 1080p manifests without video streams`() {
+        val audioOnlyManifest = """
+            #EXTM3U
+            #EXT-X-VERSION:3
+            #EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="aac",LANGUAGE="eng",NAME="2. English",URI="https://cdn.example/a/1/1.m3u8"
+        """.trimIndent()
+        assertTrue(OttMirrorClient.isUnplayableManifestBody(audioOnlyManifest))
+
+        val fullHdManifest = """
+            #EXTM3U
+            #EXT-X-VERSION:3
+            #EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="aac",LANGUAGE="eng",NAME="2. English",URI="https://cdn.example/a/1/1.m3u8"
+            #EXT-X-STREAM-INF:BANDWIDTH=1000002,AUDIO="aac",RESOLUTION=1920x1080
+            https://cdn.example/1080p/1080p.m3u8
+        """.trimIndent()
+        assertFalse(OttMirrorClient.isUnplayableManifestBody(fullHdManifest))
     }
 }

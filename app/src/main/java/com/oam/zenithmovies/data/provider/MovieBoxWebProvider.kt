@@ -68,7 +68,8 @@ object MovieBoxWebProvider {
 
     private fun activeClient(): OkHttpClient = httpClientOverrideForTest ?: httpClient
 
-    private fun activeBaseUrl(): String = (baseUrlOverrideForTest ?: BASE_URL).trimEnd('/')
+    private fun activeBaseUrl(): String =
+        (baseUrlOverrideForTest ?: ProviderCloudSupport.getDynamicUrl("moviebox", BASE_URL)).trimEnd('/')
 
     data class MovieBoxCandidate(
         val subjectId: String,

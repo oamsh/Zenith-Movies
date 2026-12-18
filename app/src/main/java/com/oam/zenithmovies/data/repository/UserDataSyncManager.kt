@@ -56,7 +56,8 @@ data class BackupAppearanceSettings(
     val customAccentArgb: Int? = null,
     val liquidGlassEnabled: Boolean? = null,
     val performanceModeEnabled: Boolean? = null,
-    val cinemaFrameRateMatching: Boolean? = null
+    val cinemaFrameRateMatching: Boolean? = null,
+    val showHomeModeSwitch: Boolean? = null
 )
 
 data class BackupAppSettings(
@@ -263,7 +264,8 @@ class UserDataSyncManager private constructor(context: Context) {
                 customAccentArgb = appearanceConfig.customAccentArgb,
                 liquidGlassEnabled = appearanceConfig.liquidGlassEnabled,
                 performanceModeEnabled = appearanceConfig.performanceModeEnabled,
-                cinemaFrameRateMatching = appearanceConfig.cinemaFrameRateMatching
+                cinemaFrameRateMatching = appearanceConfig.cinemaFrameRateMatching,
+                showHomeModeSwitch = appearanceConfig.showHomeModeSwitch
             ),
             downloadMetadata = downloadMetaMap
         )
@@ -374,6 +376,9 @@ class UserDataSyncManager private constructor(context: Context) {
                     }
                     ap.cinemaFrameRateMatching?.let { enabled ->
                         appearanceMgr.setCinemaFrameRateMatching(enabled)
+                    }
+                    ap.showHomeModeSwitch?.let { enabled ->
+                        appearanceMgr.setShowHomeModeSwitch(enabled)
                     }
                 }
                 settings.wifiOnlyDownloads?.let { wifiOnly ->

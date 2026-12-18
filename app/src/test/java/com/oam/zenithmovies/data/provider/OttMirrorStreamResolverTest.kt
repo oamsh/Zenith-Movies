@@ -313,4 +313,99 @@ class OttMirrorStreamResolverTest {
         assertEquals("Disney+ Mirror", withFallback.first().providerName)
         assertFalse(withFallback.first().url.isBlank())
     }
+
+    @Test
+    fun `MultiProviderResolver bypassOttMirrorMode forces direct cloud mirrors even in OTT_MIRRORS mode`() = runBlocking {
+        MultiProviderResolver.streamingSourceModeOverrideForTest = StreamingSourceMode.OTT_MIRRORS
+        MultiProviderResolver.enabledProviderOrderOverrideForTest = listOf("vegamovies")
+        MultiProviderResolver.metadataResolverOverrideForTest = { tmdbId, title, isTv, season, episode ->
+            MultiProviderResolver.ResolvedMediaMeta(
+                tmdbId = tmdbId,
+                imdbId = "tt9999999",
+                title = title,
+                year = "2026",
+                releaseDate = "2026-07-31",
+                isTv = isTv,
+                season = season,
+                episode = episode
+            )
+        }
+        MultiProviderResolver.primaryExtractorOverrideForTest = { _, title, _, _, _, _, onStreamFound ->
+            val item = StreamItem(
+                url = "https://cloud.example/spiderman_1080p.mkv",
+                mediaType = StreamMediaType.PROGRESSIVE,
+                title = title,
+                providerId = "vegamovies",
+                providerName = "VMovies",
+                serverName = "CF Storage",
+                qualityBadge = "1080p"
+            )
+            onStreamFound(item)
+            listOf(item)
+        }
+
+        val resolved = MultiProviderResolver.resolveAllStreams(
+            tmdbId = 999999,
+            initialTitle = "Spider-Man: Brand New Day",
+            isTv = false,
+            season = 1,
+            episode = 1,
+            imdbId = "tt9999999",
+            releaseYear = "2026",
+            bypassOttMirrorMode = true,
+            onFirstStream = {},
+            onStreamsUpdated = {}
+        )
+
+        assertEquals(1, resolved.size)
+        assertEquals("vegamovies", resolved.first().providerId)
+        assertEquals("CF Storage", resolved.first().serverName)
+    }
+
+    @Test
+    fun `MultiProviderResolver in OTT_MIRRORS falls through to cloud mirrors when OTT yields 0 fast streams`() = runBlocking {
+        MultiProviderResolver.streamingSourceModeOverrideForTest = StreamingSourceMode.OTT_MIRRORS
+        MultiProviderResolver.enabledProviderOrderOverrideForTest = listOf("vegamovies")
+        VegaProviderRepository.sandboxInvokerOverrideForTest = { _, _, _, _ -> JsonParser.parseString("[]") }
+        MultiProviderResolver.metadataResolverOverrideForTest = { tmdbId, title, isTv, season, episode ->
+            MultiProviderResolver.ResolvedMediaMeta(
+                tmdbId = tmdbId,
+                imdbId = "tt8888888",
+                title = title,
+                year = "2026",
+                releaseDate = "2026-01-01",
+                isTv = isTv,
+                season = season,
+                episode = episode
+            )
+        }
+        MultiProviderResolver.primaryExtractorOverrideForTest = { _, title, _, _, _, _, onStreamFound ->
+            val item = StreamItem(
+                url = "https://cloud.example/fallback.m3u8",
+                mediaType = StreamMediaType.HLS,
+                title = title,
+                providerId = "vegamovies",
+                providerName = "VMovies",
+                serverName = "VMovies Cloud",
+                qualityBadge = "1080p"
+            )
+            onStreamFound(item)
+            listOf(item)
+        }
+
+        val resolved = MultiProviderResolver.resolveAllStreams(
+            tmdbId = 888888,
+            initialTitle = "Brand New Day",
+            isTv = false,
+            season = 1,
+            episode = 1,
+            imdbId = "tt8888888",
+            releaseYear = "2026",
+            onFirstStream = {},
+            onStreamsUpdated = {}
+        )
+
+        assertEquals(1, resolved.size)
+        assertEquals("https://cloud.example/fallback.m3u8", resolved.first().url)
+    }
 }

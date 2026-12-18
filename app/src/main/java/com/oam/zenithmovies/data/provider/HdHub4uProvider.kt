@@ -54,7 +54,9 @@ object HdHub4uProvider {
         (baseUrlOverrideForTest ?: ProviderCloudSupport.getDynamicUrl("hdhub", DEFAULT_BASE_URL, activeClient()))
             .trimEnd('/')
 
-    private fun activePingoraUrl(): String = pingoraSearchUrlOverrideForTest ?: PINGORA_SEARCH_URL
+    private fun activePingoraUrl(): String =
+        pingoraSearchUrlOverrideForTest
+            ?: ProviderCloudSupport.getDynamicUrl("pingoraSearch", PINGORA_SEARCH_URL, activeClient())
 
     data class HdHubPostHit(
         val title: String,

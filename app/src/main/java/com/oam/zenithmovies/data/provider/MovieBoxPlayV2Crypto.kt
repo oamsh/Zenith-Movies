@@ -149,7 +149,9 @@ internal object MovieBoxPlayV2Crypto {
      * Builds the `X-Play-Fingerprint` header expected by MovieBox Play V2 endpoints.
      * Reports only signals available on this runtime and marks unsupported browser signals `"u"`.
      */
-    fun buildPlayFingerprint(pageUrl: String = DEFAULT_FINGERPRINT_URL): String {
+    fun buildPlayFingerprint(
+        pageUrl: String = ProviderCloudSupport.getDynamicUrl("moviebox", DEFAULT_FINGERPRINT_URL).trimEnd('/') + "/"
+    ): String {
         val d = JsonObject()
         val e = JsonObject()
 

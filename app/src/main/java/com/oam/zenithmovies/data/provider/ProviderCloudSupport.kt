@@ -36,11 +36,41 @@ internal object ProviderCloudSupport {
     private const val KEY_SAVED_AT_MS = "saved_at_ms"
 
     private val registryCache = ConcurrentHashMap<String, String>()
+    private val remoteOverrideUrls = ConcurrentHashMap<String, String>()
     private val registryLock = Any()
+    @Volatile
+    private var remoteServerConfig = com.oam.zenithmovies.data.remoteconfig.RemoteDefaultServersConfig()
     @Volatile
     private var registryExpiresAtMs: Long = 0L
     @Volatile
     private var appContext: Context? = null
+
+    fun applyRemoteServerConfig(config: com.oam.zenithmovies.data.remoteconfig.RemoteDefaultServersConfig) {
+        val prevFallback = remoteServerConfig.registryFallbackUrl
+        remoteServerConfig = config
+        val nextOverrides = LinkedHashMap<String, String>()
+        config.providerUrls.forEach { (key, url) ->
+            val cleanKey = key.trim()
+            val cleanUrl = url.trim().trimEnd('/')
+            if (cleanKey.isNotBlank() && cleanUrl.startsWith("http")) {
+                nextOverrides[cleanKey] = cleanUrl
+                nextOverrides[cleanKey.lowercase()] = cleanUrl
+            }
+        }
+        remoteOverrideUrls.clear()
+        remoteOverrideUrls.putAll(nextOverrides)
+        if (config.registryFallbackUrl != prevFallback) {
+            registryExpiresAtMs = 0L
+        }
+    }
+
+    fun getRemoteServerConfig(): com.oam.zenithmovies.data.remoteconfig.RemoteDefaultServersConfig =
+        remoteServerConfig
+
+    fun isProviderDisabledRemotely(providerId: String): Boolean {
+        val normalized = providerId.trim().lowercase()
+        return normalized.isNotBlank() && normalized in remoteServerConfig.disabledProviders
+    }
 
     @Volatile
     internal var cloudResolverOverrideForTest:
@@ -65,6 +95,8 @@ internal object ProviderCloudSupport {
 
     internal fun resetForTest() {
         cloudResolverOverrideForTest = null
+        remoteServerConfig = com.oam.zenithmovies.data.remoteconfig.RemoteDefaultServersConfig()
+        remoteOverrideUrls.clear()
         registryCache.clear()
         registryExpiresAtMs = 0L
     }
@@ -128,8 +160,11 @@ internal object ProviderCloudSupport {
             }
             try {
                 val effectiveClient = if (client === sharedProviderClient) registryClient else client
+                val targetRegistryUrl = remoteServerConfig.registryFallbackUrl
+                    ?.takeIf { it.startsWith("https://", ignoreCase = true) }
+                    ?: URLS_ENDPOINT
                 val req = Request.Builder()
-                    .url(URLS_ENDPOINT)
+                    .url(targetRegistryUrl)
                     .header("User-Agent", DESKTOP_USER_AGENT)
                     .build()
                 effectiveClient.newCall(req).execute().use { resp ->
@@ -159,6 +194,10 @@ internal object ProviderCloudSupport {
         defaultUrl: String,
         client: OkHttpClient = registryClient
     ): String {
+        val remoteOverride = remoteOverrideUrls[key] ?: remoteOverrideUrls[key.lowercase()]
+        if (!remoteOverride.isNullOrBlank()) {
+            return remoteOverride
+        }
         val now = System.currentTimeMillis()
         if (now < registryExpiresAtMs) {
             registryCache[key]?.let { return it }

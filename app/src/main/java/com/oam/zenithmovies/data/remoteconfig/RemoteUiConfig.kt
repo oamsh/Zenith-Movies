@@ -60,6 +60,35 @@ data class RemoteFeatureFlags(
     val showDownloadsTab: Boolean = true
 )
 
+data class RemoteDefaultServersConfig(
+    val providerUrls: Map<String, String> = emptyMap(),
+    val vegaMirrors: List<String> = emptyList(),
+    val driveMirrors: List<String> = emptyList(),
+    val vidLinkAllowedHosts: List<String> = emptyList(),
+    val vidFastAllowedHosts: List<String> = emptyList(),
+    val registryFallbackUrl: String? = null,
+    val disabledProviders: Set<String> = emptySet()
+)
+
+data class RemoteOttServersConfig(
+    val baseUrlOverride: String? = null,
+    val forceBaseUrlOverride: Boolean = false,
+    val defaultBaseUrlFallback: String? = null,
+    val newTvBaseOverride: String? = null,
+    val forceNewTvBaseOverride: Boolean = false,
+    val discoveryDomains: List<String> = emptyList(),
+    val userAgent: String? = null,
+    val extNameCookie: String? = null,
+    val pvExtraOrigin: String? = null,
+    val pvPlaylistOrigin: String? = null,
+    val disabledProviders: Set<String> = emptySet()
+)
+
+data class RemoteServersConfig(
+    val defaultMode: RemoteDefaultServersConfig = RemoteDefaultServersConfig(),
+    val ottMode: RemoteOttServersConfig = RemoteOttServersConfig()
+)
+
 data class RemoteUiConfig(
     val schemaVersion: Int = 1,
     val configVersion: Int = 1,
@@ -75,7 +104,8 @@ data class RemoteUiConfig(
     val featuredBanners: List<RemoteFeaturedBannerOverride> = emptyList(),
     val replaceHeroWithRemoteBanners: Boolean = false,
     val customCategories: List<RemoteCustomCategoryConfig> = emptyList(),
-    val features: RemoteFeatureFlags = RemoteFeatureFlags()
+    val features: RemoteFeatureFlags = RemoteFeatureFlags(),
+    val servers: RemoteServersConfig = RemoteServersConfig()
 ) {
     fun isSectionVisible(sectionId: String): Boolean = visibleSections[sectionId] ?: true
 
@@ -296,6 +326,8 @@ object RemoteUiConfigParser {
             showDownloadsTab = featObj?.get("showDownloadsTab")?.takeIf { it.isJsonPrimitive }?.asBoolean ?: true
         )
 
+        val serversConfig = parseServersConfig(root.getAsJsonObject("servers"))
+
         return RemoteConfigParseResult.Valid(
             RemoteUiConfig(
                 schemaVersion = schemaVersion,
@@ -312,8 +344,99 @@ object RemoteUiConfigParser {
                 featuredBanners = featuredList,
                 replaceHeroWithRemoteBanners = replaceHero,
                 customCategories = customCategories,
-                features = flags
+                features = flags,
+                servers = serversConfig
             )
+        )
+    }
+
+    private val HOST_REGEX = Regex("^[a-z0-9](?:[a-z0-9.-]*[a-z0-9])?$")
+
+    private fun safeHttpsUrl(raw: String?): String? {
+        val cleaned = raw?.trim()?.trimEnd('/')?.takeIf { it.isNotBlank() } ?: return null
+        return cleaned.takeIf { UpdateManifestParser.isValidHttpsUrl(it) }
+    }
+
+    private fun safeHttpsUrlList(arr: com.google.gson.JsonArray?): List<String> {
+        if (arr == null) return emptyList()
+        return arr.mapNotNull { elem ->
+            elem.takeIf { it.isJsonPrimitive }?.asString?.let { safeHttpsUrl(it) }
+        }.distinct()
+    }
+
+    private fun safeHostList(arr: com.google.gson.JsonArray?): List<String> {
+        if (arr == null) return emptyList()
+        return arr.mapNotNull { elem ->
+            val raw = elem.takeIf { it.isJsonPrimitive }?.asString?.trim()?.lowercase().orEmpty()
+            val cleaned = raw.removePrefix("https://").removePrefix("http://").substringBefore("/").substringBefore(":")
+            cleaned.takeIf { it.isNotBlank() && HOST_REGEX.matches(it) }
+        }.distinct()
+    }
+
+    private fun parseDisabledProviders(arr: com.google.gson.JsonArray?): Set<String> {
+        if (arr == null) return emptySet()
+        return arr.mapNotNull { elem ->
+            elem.takeIf { it.isJsonPrimitive }?.asString?.trim()?.lowercase()?.takeIf { it.isNotBlank() }
+        }.toSet()
+    }
+
+    private fun parseServersConfig(serversObj: com.google.gson.JsonObject?): RemoteServersConfig {
+        if (serversObj == null) return RemoteServersConfig()
+        val defObj = serversObj.getAsJsonObject("defaultMode")
+        val ottObj = serversObj.getAsJsonObject("ottMode")
+
+        val providerUrls = linkedMapOf<String, String>()
+        defObj?.getAsJsonObject("providerUrls")?.entrySet()?.forEach { (k, v) ->
+            if (k.isNotBlank() && v.isJsonPrimitive) {
+                safeHttpsUrl(v.asString)?.let { validUrl ->
+                    providerUrls[k.trim()] = validUrl
+                }
+            }
+        }
+        val defaultMode = RemoteDefaultServersConfig(
+            providerUrls = providerUrls,
+            vegaMirrors = safeHttpsUrlList(defObj?.getAsJsonArray("vegaMirrors")),
+            driveMirrors = safeHttpsUrlList(defObj?.getAsJsonArray("driveMirrors")),
+            vidLinkAllowedHosts = safeHostList(defObj?.getAsJsonArray("vidLinkAllowedHosts")),
+            vidFastAllowedHosts = safeHostList(defObj?.getAsJsonArray("vidFastAllowedHosts")),
+            registryFallbackUrl = safeHttpsUrl(
+                defObj?.get("registryFallbackUrl")?.takeIf { it.isJsonPrimitive }?.asString
+            ),
+            disabledProviders = parseDisabledProviders(defObj?.getAsJsonArray("disabledProviders"))
+        )
+
+        val rawUa = ottObj?.get("userAgent")?.takeIf { it.isJsonPrimitive }?.asString?.trim()
+            ?.takeIf { it.isNotBlank() && it.length <= 512 && !it.contains('\n') && !it.contains('\r') }
+        val rawExtCookie = ottObj?.get("extNameCookie")?.takeIf { it.isJsonPrimitive }?.asString?.trim()
+            ?.takeIf { it.startsWith("ext_name=") && it.length <= 160 && !it.contains(';') }
+
+        val ottMode = RemoteOttServersConfig(
+            baseUrlOverride = safeHttpsUrl(
+                ottObj?.get("baseUrlOverride")?.takeIf { it.isJsonPrimitive }?.asString
+            ),
+            forceBaseUrlOverride = ottObj?.get("forceBaseUrlOverride")?.takeIf { it.isJsonPrimitive }?.asBoolean == true,
+            defaultBaseUrlFallback = safeHttpsUrl(
+                ottObj?.get("defaultBaseUrlFallback")?.takeIf { it.isJsonPrimitive }?.asString
+            ),
+            newTvBaseOverride = safeHttpsUrl(
+                ottObj?.get("newTvBaseOverride")?.takeIf { it.isJsonPrimitive }?.asString
+            ),
+            forceNewTvBaseOverride = ottObj?.get("forceNewTvBaseOverride")?.takeIf { it.isJsonPrimitive }?.asBoolean == true,
+            discoveryDomains = safeHttpsUrlList(ottObj?.getAsJsonArray("discoveryDomains")),
+            userAgent = rawUa,
+            extNameCookie = rawExtCookie,
+            pvExtraOrigin = safeHttpsUrl(
+                ottObj?.get("pvExtraOrigin")?.takeIf { it.isJsonPrimitive }?.asString
+            ),
+            pvPlaylistOrigin = safeHttpsUrl(
+                ottObj?.get("pvPlaylistOrigin")?.takeIf { it.isJsonPrimitive }?.asString
+            ),
+            disabledProviders = parseDisabledProviders(ottObj?.getAsJsonArray("disabledProviders"))
+        )
+
+        return RemoteServersConfig(
+            defaultMode = defaultMode,
+            ottMode = ottMode
         )
     }
 }

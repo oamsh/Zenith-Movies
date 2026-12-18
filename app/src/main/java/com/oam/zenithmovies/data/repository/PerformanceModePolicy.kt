@@ -85,6 +85,8 @@ object PerformanceModePolicy {
         performanceMode: Boolean
     ): Boolean = !performanceMode && userStickyScrollEnabled
 
+    fun effectiveModeTransitionEnabled(performanceMode: Boolean): Boolean = !performanceMode
+
     fun isLowEndDeviceRecommended(
         totalRamBytes: Long,
         isLowRamDevice: Boolean

@@ -136,6 +136,8 @@ class PlayerActivity : ComponentActivity() {
     private var activeEpisode: Int = 1
     private var activeTitle: String = ""
     private var activeEpisodeTitle: String? = null
+    @Volatile
+    private var activeLockedEpisodeLink: String? = null
 
     private val pipReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
@@ -185,12 +187,14 @@ class PlayerActivity : ComponentActivity() {
         val tmdbId = intent.getIntExtra(EXTRA_TMDB_ID, -1)
         val isTrailer = intent.getBooleanExtra(EXTRA_IS_TRAILER, false)
         val lockedProviderId = intent.getStringExtra(EXTRA_LOCKED_PROVIDER_ID)?.takeIf { it.isNotBlank() }
+        val providerPostLink = intent.getStringExtra(EXTRA_PROVIDER_POST_LINK)?.takeIf { it.isNotBlank() }
         val vegaStreamLink = intent.getStringExtra(EXTRA_VEGA_STREAM_LINK)?.takeIf { it.isNotBlank() }
         val vegaStreamType = intent.getStringExtra(EXTRA_VEGA_STREAM_TYPE)?.takeIf { it.isNotBlank() } ?: "movie"
         if (tmdbId == -1 && !isTrailer && (lockedProviderId == null || vegaStreamLink == null)) {
             finish()
             return
         }
+        activeLockedEpisodeLink = vegaStreamLink
         val initialTitle = intent.getStringExtra(EXTRA_TITLE) ?: "Movie Stream"
         val isTv = intent.getBooleanExtra(EXTRA_IS_TV, false)
         val initialSeason = intent.getIntExtra(EXTRA_SEASON, 1)
@@ -316,58 +320,217 @@ class PlayerActivity : ComponentActivity() {
 
                 // TV Seasons & Episodes repository cache
                 val movieRepo = remember { MovieRepository() }
+                var resolvedTmdbId by remember { mutableIntStateOf(tmdbId) }
+                var currentVegaStreamLink by remember { mutableStateOf(vegaStreamLink) }
                 var tvSeasons by remember { mutableStateOf<List<TvSeasonSummaryDto>>(emptyList()) }
+                var tmdbSeasonsRaw by remember { mutableStateOf<List<TvSeasonSummaryDto>>(emptyList()) }
+                var providerSeasonGroups by remember { mutableStateOf<Map<Int, com.oam.zenithmovies.data.provider.vega.VegaLinkGroup>>(emptyMap()) }
+                var providerEpisodesBySeason by remember { mutableStateOf<Map<Int, List<com.oam.zenithmovies.data.provider.vega.VegaEpisode>>>(emptyMap()) }
                 var seasonEpisodesMap by remember { mutableStateOf<Map<Int, List<TvEpisodeDto>>>(emptyMap()) }
                 var isEpisodesLoading by remember { mutableStateOf(false) }
                 var seriesBackdropUrl by remember { mutableStateOf(intent.getStringExtra(EXTRA_BACKDROP_URL)) }
                 var artworkPosterUrl by remember { mutableStateOf(intent.getStringExtra(EXTRA_POSTER_URL)) }
 
+                suspend fun loadProviderAndTmdbSeasonEpisodes(
+                    seasonNum: Int,
+                    groupsSnapshot: Map<Int, com.oam.zenithmovies.data.provider.vega.VegaLinkGroup>,
+                    tmdbIdForLookup: Int,
+                    tmdbSeasonsSnapshot: List<TvSeasonSummaryDto>
+                ) {
+                    var providerEps = providerEpisodesBySeason[seasonNum].orEmpty()
+                    if (lockedProviderId != null && providerEps.isEmpty()) {
+                        val group = groupsSnapshot[seasonNum]
+                        if (group != null) {
+                            providerEps = when {
+                                group.episodesLink.isNotBlank() -> runCatching {
+                                    VegaProviderRepository.getEpisodes(lockedProviderId, group.episodesLink)
+                                }.getOrDefault(emptyList())
+                                group.directLinks.isNotEmpty() -> group.directLinks.mapIndexed { idx, dl ->
+                                    com.oam.zenithmovies.data.provider.vega.VegaEpisode(
+                                        id = "${seasonNum}_${idx + 1}",
+                                        title = dl.title.ifBlank { "Episode ${idx + 1}" },
+                                        link = dl.link
+                                    )
+                                }
+                                else -> emptyList()
+                            }
+                        }
+                    }
+
+                    val tmdbEps = if (tmdbIdForLookup > 0) {
+                        movieRepo.getTvSeasonDetails(tmdbIdForLookup, seasonNum).getOrNull()?.episodes.orEmpty()
+                    } else {
+                        emptyList()
+                    }
+
+                    val merged = com.oam.zenithmovies.streaming.player.ProviderEpisodeMapper.mergeProviderAndTmdbEpisodes(
+                        seasonNum = seasonNum,
+                        providerEpisodes = providerEps,
+                        tmdbEpisodes = tmdbEps
+                    )
+
+                    withContext(Dispatchers.Main) {
+                        val updatedProvMap = if (providerEps.isNotEmpty()) {
+                            providerEpisodesBySeason + (seasonNum to providerEps)
+                        } else {
+                            providerEpisodesBySeason
+                        }
+                        providerEpisodesBySeason = updatedProvMap
+                        if (merged.isNotEmpty()) {
+                            seasonEpisodesMap = seasonEpisodesMap + (seasonNum to merged)
+                        }
+                        if (lockedProviderId != null) {
+                            tvSeasons = com.oam.zenithmovies.streaming.player.ProviderEpisodeMapper.buildTvSeasons(
+                                seasonGroups = groupsSnapshot,
+                                episodesBySeason = updatedProvMap,
+                                tmdbSeasons = tmdbSeasonsSnapshot,
+                                fallbackSeason = currentSeason,
+                                fallbackTotalEpisodes = totalEpisodes
+                            )
+                        }
+                    }
+                }
+
                 val loadSeasonEpisodes: (Int) -> Unit = { seasonNum ->
-                    if (!isTrailer && isTv && !seasonEpisodesMap.containsKey(seasonNum)) {
+                    val needsProvider = lockedProviderId != null && !providerEpisodesBySeason.containsKey(seasonNum)
+                    val needsTmdb = !seasonEpisodesMap.containsKey(seasonNum)
+                    if (!isTrailer && isTv && (needsProvider || needsTmdb)) {
                         isEpisodesLoading = true
                         lifecycleScope.launch(Dispatchers.IO) {
-                            movieRepo.getTvSeasonDetails(tmdbId, seasonNum).onSuccess { details ->
-                                val list = details.episodes.orEmpty()
+                            try {
+                                loadProviderAndTmdbSeasonEpisodes(
+                                    seasonNum = seasonNum,
+                                    groupsSnapshot = providerSeasonGroups,
+                                    tmdbIdForLookup = resolvedTmdbId,
+                                    tmdbSeasonsSnapshot = tmdbSeasonsRaw
+                                )
+                            } finally {
                                 withContext(Dispatchers.Main) {
-                                    seasonEpisodesMap = seasonEpisodesMap + (seasonNum to list)
+                                    isEpisodesLoading = false
                                 }
                             }
-                            withContext(Dispatchers.Main) {
-                                isEpisodesLoading = false
-                            }
                         }
                     }
                 }
 
-                LaunchedEffect(tmdbId, isTv, lockedProviderId, isTrailer) {
+                LaunchedEffect(tmdbId, isTv, lockedProviderId, providerPostLink, isTrailer) {
                     if (isTrailer) return@LaunchedEffect
-                    if (tmdbId > 0 && lockedProviderId == null && isTv) {
-                        movieRepo.getTvDetails(tmdbId).onSuccess { tv ->
-                            tvSeasons = tv.seasons.orEmpty()
-                                .filter { it.seasonNumber > 0 }
-                                .sortedBy { it.seasonNumber }
-                            if (seriesBackdropUrl.isNullOrBlank()) {
-                                seriesBackdropUrl = tv.fullBackdropUrl ?: tv.fullPosterUrl
-                            }
-                            if (artworkPosterUrl.isNullOrBlank()) {
-                                artworkPosterUrl = tv.fullPosterUrl ?: tv.fullBackdropUrl
-                            }
-                        }
-                        loadSeasonEpisodes(currentSeason)
-                    } else if (tmdbId > 0 && lockedProviderId == null && (artworkPosterUrl.isNullOrBlank() || seriesBackdropUrl.isNullOrBlank())) {
-                        movieRepo.getMovieDetails(tmdbId).onSuccess { movie ->
-                            if (seriesBackdropUrl.isNullOrBlank()) {
-                                seriesBackdropUrl = movie.fullBackdropUrl ?: movie.fullPosterUrl
-                            }
-                            if (artworkPosterUrl.isNullOrBlank()) {
-                                artworkPosterUrl = movie.fullPosterUrl ?: movie.fullBackdropUrl
+                    if (!isTv && lockedProviderId == null) {
+                        if (tmdbId > 0 && (artworkPosterUrl.isNullOrBlank() || seriesBackdropUrl.isNullOrBlank())) {
+                            movieRepo.getMovieDetails(tmdbId).onSuccess { movie ->
+                                if (seriesBackdropUrl.isNullOrBlank()) {
+                                    seriesBackdropUrl = movie.fullBackdropUrl ?: movie.fullPosterUrl
+                                }
+                                if (artworkPosterUrl.isNullOrBlank()) {
+                                    artworkPosterUrl = movie.fullPosterUrl ?: movie.fullBackdropUrl
+                                }
                             }
                         }
+                        return@LaunchedEffect
+                    }
+                    if (!isTv) return@LaunchedEffect
+
+                    withContext(Dispatchers.IO) {
+                        var groups = providerSeasonGroups
+                        var effectiveTmdb = resolvedTmdbId
+
+                        if (lockedProviderId != null) {
+                            val meta = if (!providerPostLink.isNullOrBlank()) {
+                                VegaProviderRepository.getCachedMeta(lockedProviderId, providerPostLink)
+                                    ?: runCatching {
+                                        kotlinx.coroutines.withTimeoutOrNull(8_000L) {
+                                            VegaProviderRepository.getMetaFast(lockedProviderId, providerPostLink)
+                                        }
+                                    }.getOrNull()
+                            } else {
+                                null
+                            }
+
+                            if (meta != null) {
+                                groups = com.oam.zenithmovies.streaming.player.ProviderEpisodeMapper.buildSeasonGroups(meta)
+                                withContext(Dispatchers.Main) {
+                                    providerSeasonGroups = groups
+                                    if (seriesBackdropUrl.isNullOrBlank()) {
+                                        seriesBackdropUrl = meta.backdropUrl.ifBlank { meta.posterUrl }
+                                    }
+                                    if (artworkPosterUrl.isNullOrBlank()) {
+                                        artworkPosterUrl = meta.posterUrl.ifBlank { meta.backdropUrl }
+                                    }
+                                    tvSeasons = com.oam.zenithmovies.streaming.player.ProviderEpisodeMapper.buildTvSeasons(
+                                        seasonGroups = groups,
+                                        episodesBySeason = providerEpisodesBySeason,
+                                        tmdbSeasons = tmdbSeasonsRaw,
+                                        fallbackSeason = currentSeason,
+                                        fallbackTotalEpisodes = totalEpisodes
+                                    )
+                                }
+                            }
+
+                            if (effectiveTmdb <= 0) {
+                                val cachedOtt = com.oam.zenithmovies.data.provider.OttMirrorClient.OttProvider
+                                    .fromId(lockedProviderId)
+                                    ?.let { ott ->
+                                        listOfNotNull(providerPostLink, vegaStreamLink)
+                                            .firstNotNullOfOrNull { link ->
+                                                com.oam.zenithmovies.data.provider.OttMirrorClient.getCachedTmdbId(ott, link)
+                                            }
+                                    }
+                                effectiveTmdb = meta?.tmdbId ?: cachedOtt ?: runCatching {
+                                    val searchRes = com.oam.zenithmovies.data.api.TmdbApiService.instance
+                                        .searchTv(query = seriesCleanName).results
+                                    searchRes.firstOrNull {
+                                        com.oam.zenithmovies.data.provider.TitleMatcher.isTitleMatch(seriesCleanName, it.name, isTv = true)
+                                    }?.id ?: searchRes.firstOrNull()?.id
+                                }.getOrNull() ?: -1
+                                if (effectiveTmdb > 0) {
+                                    withContext(Dispatchers.Main) {
+                                        resolvedTmdbId = effectiveTmdb
+                                    }
+                                }
+                            }
+                        }
+
+                        var loadedTmdbSeasons = tmdbSeasonsRaw
+                        if (effectiveTmdb > 0) {
+                            movieRepo.getTvDetails(effectiveTmdb).onSuccess { tv ->
+                                val filteredSeasons = tv.seasons.orEmpty()
+                                    .filter { it.seasonNumber > 0 }
+                                    .sortedBy { it.seasonNumber }
+                                loadedTmdbSeasons = filteredSeasons
+                                withContext(Dispatchers.Main) {
+                                    tmdbSeasonsRaw = filteredSeasons
+                                    if (seriesBackdropUrl.isNullOrBlank()) {
+                                        seriesBackdropUrl = tv.fullBackdropUrl ?: tv.fullPosterUrl
+                                    }
+                                    if (artworkPosterUrl.isNullOrBlank()) {
+                                        artworkPosterUrl = tv.fullPosterUrl ?: tv.fullBackdropUrl
+                                    }
+                                    tvSeasons = if (lockedProviderId != null) {
+                                        com.oam.zenithmovies.streaming.player.ProviderEpisodeMapper.buildTvSeasons(
+                                            seasonGroups = groups,
+                                            episodesBySeason = providerEpisodesBySeason,
+                                            tmdbSeasons = filteredSeasons,
+                                            fallbackSeason = currentSeason,
+                                            fallbackTotalEpisodes = totalEpisodes
+                                        )
+                                    } else {
+                                        filteredSeasons
+                                    }
+                                }
+                            }
+                        }
+
+                        loadProviderAndTmdbSeasonEpisodes(
+                            seasonNum = currentSeason,
+                            groupsSnapshot = groups,
+                            tmdbIdForLookup = effectiveTmdb,
+                            tmdbSeasonsSnapshot = loadedTmdbSeasons
+                        )
                     }
                 }
 
-                LaunchedEffect(currentSeason, isTv, tmdbId, lockedProviderId, isTrailer) {
-                    if (!isTrailer && tmdbId > 0 && lockedProviderId == null && isTv) {
+                LaunchedEffect(currentSeason, isTv, resolvedTmdbId, lockedProviderId, isTrailer) {
+                    if (!isTrailer && isTv && (resolvedTmdbId > 0 || lockedProviderId != null)) {
                         loadSeasonEpisodes(currentSeason)
                     }
                 }
@@ -458,15 +621,41 @@ class PlayerActivity : ComponentActivity() {
                                 season = targetSeason,
                                 episode = targetEpisode
                             )
-                            freshStreams = if (lockedProviderId != null && vegaStreamLink != null) {
-                                kotlinx.coroutines.withTimeoutOrNull(25_000L) {
-                                    VegaProviderRepository.getStreams(
+                            val currentEpisodeLink = activeLockedEpisodeLink ?: vegaStreamLink
+                            freshStreams = if (lockedProviderId != null && currentEpisodeLink != null) {
+                                val ottProvider = com.oam.zenithmovies.data.provider.OttMirrorClient.OttProvider.fromId(lockedProviderId)
+                                val fastLocked = kotlinx.coroutines.withTimeoutOrNull(
+                                    if (ottProvider != null) 8_000L else 25_000L
+                                ) {
+                                    VegaProviderRepository.getStreamsFast(
                                         providerId = lockedProviderId,
-                                        link = vegaStreamLink,
+                                        link = currentEpisodeLink,
                                         type = vegaStreamType,
-                                        fallbackTitle = seriesCleanName
+                                        fallbackTitle = seriesCleanName,
+                                        maxHandshakeWaitMs = 4_500L
                                     ).filter { it.url.startsWith("http", ignoreCase = true) }
                                 }.orEmpty()
+                                if (fastLocked.isNotEmpty() || ottProvider == null) {
+                                    fastLocked
+                                } else {
+                                    val cachedOttTmdbId = com.oam.zenithmovies.data.provider.OttMirrorClient
+                                        .getCachedTmdbId(ottProvider, currentEpisodeLink) ?: resolvedTmdbId
+                                    kotlinx.coroutines.withTimeoutOrNull(18_000L) {
+                                        MultiProviderResolver.resolveAllStreams(
+                                            tmdbId = cachedOttTmdbId,
+                                            initialTitle = seriesCleanName,
+                                            isTv = isTv,
+                                            season = targetSeason,
+                                            episode = targetEpisode,
+                                            imdbId = extraImdbId,
+                                            releaseYear = extraReleaseYear,
+                                            preferredAudio = targetStream.audioInfo.ifBlank { initialStreamAudio },
+                                            bypassOttMirrorMode = true,
+                                            onFirstStream = {},
+                                            onStreamsUpdated = {}
+                                        )
+                                    }.orEmpty()
+                                }
                             } else {
                                 kotlinx.coroutines.withTimeoutOrNull(18_000L) {
                                     MultiProviderResolver.resolveAllStreams(
@@ -746,13 +935,47 @@ class PlayerActivity : ComponentActivity() {
                                 ?.name
                                 ?.takeIf { it.isNotBlank() }
 
-                        currentSeason = targetSeason
-                        currentEpisode = targetEpisode
-                        val suffix = resolvedEpName?.let { " - $it" }.orEmpty()
-                        currentTitle = "$seriesCleanName (S${targetSeason}:E${targetEpisode})$suffix"
-                        currentEpisodeTitle = resolvedEpName ?: "Episode $targetEpisode"
+                        val applyEpisodeSelection: (String?) -> Unit = { targetEpLink ->
+                            activeLockedEpisodeLink = targetEpLink
+                            currentVegaStreamLink = targetEpLink
+                            currentSeason = targetSeason
+                            currentEpisode = targetEpisode
+                            activeSeason = targetSeason
+                            activeEpisode = targetEpisode
+                            val suffix = resolvedEpName?.let { " - $it" }.orEmpty()
+                            val newTitle = "$seriesCleanName (S${targetSeason}:E${targetEpisode})$suffix"
+                            currentTitle = newTitle
+                            activeTitle = newTitle
+                            val newEpTitle = resolvedEpName ?: "Episode $targetEpisode"
+                            currentEpisodeTitle = newEpTitle
+                            activeEpisodeTitle = newEpTitle
+                            engine.setResolving("Connecting to fastest cloud server...")
+                        }
 
-                        engine.setResolving("Connecting to fastest cloud server...")
+                        if (lockedProviderId != null) {
+                            val cachedList = providerEpisodesBySeason[targetSeason].orEmpty()
+                            val cachedTargetEp = com.oam.zenithmovies.streaming.player.ProviderEpisodeMapper
+                                .findEpisodeForTarget(cachedList, targetEpisode)
+                            if (cachedTargetEp != null) {
+                                applyEpisodeSelection(cachedTargetEp.link)
+                            } else {
+                                lifecycleScope.launch(Dispatchers.IO) {
+                                    loadProviderAndTmdbSeasonEpisodes(
+                                        seasonNum = targetSeason,
+                                        groupsSnapshot = providerSeasonGroups,
+                                        tmdbIdForLookup = resolvedTmdbId,
+                                        tmdbSeasonsSnapshot = tmdbSeasonsRaw
+                                    )
+                                    val fetchedTargetEp = com.oam.zenithmovies.streaming.player.ProviderEpisodeMapper
+                                        .findEpisodeForTarget(providerEpisodesBySeason[targetSeason].orEmpty(), targetEpisode)
+                                    withContext(Dispatchers.Main) {
+                                        applyEpisodeSelection(fetchedTargetEp?.link)
+                                    }
+                                }
+                            }
+                        } else {
+                            applyEpisodeSelection(currentVegaStreamLink)
+                        }
                     }
                 }
 
@@ -1160,11 +1383,11 @@ class PlayerActivity : ComponentActivity() {
                     }
 
                     // 1. Fetch external subtitles in background
-                    LaunchedEffect(tmdbId, isTv, currentSeason, currentEpisode, lockedProviderId) {
-                        if (tmdbId <= 0 || lockedProviderId != null) return@LaunchedEffect
+                    LaunchedEffect(resolvedTmdbId, isTv, currentSeason, currentEpisode) {
+                        if (resolvedTmdbId <= 0) return@LaunchedEffect
                         try {
                             val subs = SubtitleRepository.fetchSubtitles(
-                                tmdbId = tmdbId,
+                                tmdbId = resolvedTmdbId,
                                 isTv = isTv,
                                 season = currentSeason,
                                 episode = currentEpisode
@@ -1230,38 +1453,110 @@ class PlayerActivity : ComponentActivity() {
                     }
 
                     // 2. Launch Stream Resolution (Trailer if isTrailer, locked single-provider if set, else MultiProvider)
-                    LaunchedEffect(tmdbId, isTv, currentSeason, currentEpisode, lockedProviderId, vegaStreamLink, isTrailer, isLocalOfflinePlayback) {
+                    LaunchedEffect(resolvedTmdbId, isTv, currentSeason, currentEpisode, lockedProviderId, currentVegaStreamLink, isTrailer, isLocalOfflinePlayback) {
                         if (isLocalOfflinePlayback) return@LaunchedEffect
+                        val activeProviderLink = currentVegaStreamLink
                         lifecycleScope.launch(Dispatchers.IO) {
                             try {
                                 if (isTrailer) {
                                     resolveTrailerForPlayer()
                                     return@launch
                                 }
-                                if (lockedProviderId != null && vegaStreamLink != null) {
+                                if (lockedProviderId != null && activeProviderLink != null) {
                                     val providerTitle = CatalogProviderManager.getProviderInfo(lockedProviderId)?.displayName
                                         ?: lockedProviderId
+                                    val ottProvider = com.oam.zenithmovies.data.provider.OttMirrorClient.OttProvider.fromId(lockedProviderId)
+                                    val preferredAudioChoice = serverPrefMgr.getPreferredAudioLanguage().takeIf { it != "auto" } ?: initialStreamAudio
                                     val preWarmed = com.oam.zenithmovies.data.provider.StreamCacheManager
-                                        .getProviderStreams(lockedProviderId, vegaStreamLink)
+                                        .getProviderStreams(lockedProviderId, activeProviderLink)
+                                    var usedCloudFallback = false
                                     val rawStreams = if (!preWarmed.isNullOrEmpty()) {
                                         preWarmed
                                     } else {
                                         runOnUiThread {
                                             engine.updateResolvingStatus("Connecting to $providerTitle...")
                                         }
-                                        kotlinx.coroutines.withTimeoutOrNull(42_000L) {
-                                            VegaProviderRepository.getStreams(
-                                                providerId = lockedProviderId,
-                                                link = vegaStreamLink,
-                                                type = vegaStreamType,
-                                                fallbackTitle = seriesCleanName
-                                            )
+                                        val primaryStreams = kotlinx.coroutines.withTimeoutOrNull(
+                                            if (ottProvider != null) 9_000L else 42_000L
+                                        ) {
+                                            if (ottProvider != null) {
+                                                VegaProviderRepository.getStreamsFast(
+                                                    providerId = lockedProviderId,
+                                                    link = activeProviderLink,
+                                                    type = vegaStreamType,
+                                                    fallbackTitle = seriesCleanName,
+                                                    maxHandshakeWaitMs = 4_500L
+                                                )
+                                            } else {
+                                                VegaProviderRepository.getStreams(
+                                                    providerId = lockedProviderId,
+                                                    link = activeProviderLink,
+                                                    type = vegaStreamType,
+                                                    fallbackTitle = seriesCleanName
+                                                )
+                                            }
                                         }?.also { fetched ->
-                                            com.oam.zenithmovies.data.provider.StreamCacheManager.putProviderStreams(
-                                                lockedProviderId,
-                                                vegaStreamLink,
-                                                fetched
-                                            )
+                                            if (fetched.isNotEmpty()) {
+                                                com.oam.zenithmovies.data.provider.StreamCacheManager.putProviderStreams(
+                                                    lockedProviderId,
+                                                    activeProviderLink,
+                                                    fetched
+                                                )
+                                            }
+                                        }
+                                        val hasFastPlayable = primaryStreams.orEmpty().any {
+                                            it.url.startsWith("http://", ignoreCase = true) ||
+                                                it.url.startsWith("https://", ignoreCase = true)
+                                        }
+                                        if (hasFastPlayable || ottProvider == null) {
+                                            primaryStreams
+                                        } else {
+                                            usedCloudFallback = true
+                                            val cachedOttTmdbId = com.oam.zenithmovies.data.provider.OttMirrorClient
+                                                .getCachedTmdbId(ottProvider, activeProviderLink) ?: resolvedTmdbId
+                                            val preferredFallbackServer = if (cachedOttTmdbId > 0) {
+                                                serverPrefMgr.getPreferredServer(cachedOttTmdbId, isTv, currentSeason, currentEpisode)
+                                            } else {
+                                                null
+                                            }
+                                            runOnUiThread {
+                                                engine.updateResolvingStatus("Session syncing — checking fast cloud mirrors...")
+                                            }
+                                            kotlinx.coroutines.withTimeoutOrNull(25_000L) {
+                                                MultiProviderResolver.resolveAllStreams(
+                                                    tmdbId = cachedOttTmdbId,
+                                                    initialTitle = seriesCleanName,
+                                                    isTv = isTv,
+                                                    season = currentSeason,
+                                                    episode = currentEpisode,
+                                                    imdbId = extraImdbId,
+                                                    releaseYear = extraReleaseYear,
+                                                    preferredServer = preferredFallbackServer,
+                                                    preferredAudio = preferredAudioChoice,
+                                                    includeBackgroundEmbeds = true,
+                                                    bypassOttMirrorMode = true,
+                                                    onStatusUpdate = { status ->
+                                                        runOnUiThread {
+                                                            engine.updateResolvingStatus(status)
+                                                        }
+                                                    },
+                                                    onFirstStream = { firstStream ->
+                                                        runOnUiThread {
+                                                            val currentState = engine.playbackState.value
+                                                            if (!isInitialReleaseResolving &&
+                                                                currentState !is PlaybackState.PlayingNative
+                                                            ) {
+                                                                engine.handleCapturedStream(firstStream)
+                                                            }
+                                                        }
+                                                    },
+                                                    onStreamsUpdated = { updatedList ->
+                                                        runOnUiThread {
+                                                            multiProviderStreams = (multiProviderStreams + updatedList).distinctBy { it.url }
+                                                        }
+                                                    }
+                                                )
+                                            }
                                         }
                                     }
                                     val playable = rawStreams.orEmpty().filter {
@@ -1272,16 +1567,20 @@ class PlayerActivity : ComponentActivity() {
                                         val sorted = MultiProviderResolver.sortStreams(
                                             playable,
                                             preferredServer = null,
-                                            preferredAudio = serverPrefMgr.getPreferredAudioLanguage().takeIf { it != "auto" } ?: initialStreamAudio
+                                            preferredAudio = preferredAudioChoice
                                         )
-                                        val firstTarget = com.oam.zenithmovies.streaming.engine.StreamFastArbiter
-                                            .findFastestHealthyStream(
-                                                candidates = sorted,
-                                                preferredAudio = serverPrefMgr.getPreferredAudioLanguage().takeIf { it != "auto" } ?: initialStreamAudio,
-                                                failedUrls = failedStreamUrls
-                                            ) ?: sorted.first()
+                                        val firstTarget = if (!usedCloudFallback && engine.playbackState.value !is PlaybackState.PlayingNative) {
+                                            com.oam.zenithmovies.streaming.engine.StreamFastArbiter
+                                                .findFastestHealthyStream(
+                                                    candidates = sorted,
+                                                    preferredAudio = preferredAudioChoice,
+                                                    failedUrls = failedStreamUrls
+                                                ) ?: sorted.first()
+                                        } else {
+                                            sorted.first()
+                                        }
                                         runOnUiThread {
-                                            multiProviderStreams = sorted
+                                            multiProviderStreams = (multiProviderStreams + sorted).distinctBy { it.url }
                                             if (engine.playbackState.value !is PlaybackState.PlayingNative) {
                                                 engine.handleCapturedStream(firstTarget)
                                             }
@@ -1308,7 +1607,7 @@ class PlayerActivity : ComponentActivity() {
 
                                 val finalStreams = kotlinx.coroutines.withTimeoutOrNull(42_000L) {
                                     MultiProviderResolver.resolveAllStreams(
-                                        tmdbId = tmdbId,
+                                        tmdbId = resolvedTmdbId,
                                         initialTitle = seriesCleanName,
                                         isTv = isTv,
                                         season = currentSeason,
@@ -2048,16 +2347,24 @@ class PlayerActivity : ComponentActivity() {
         val currentPosition = engine.uiState.value.currentPositionMs
         val duration = engine.uiState.value.durationMs
         val tmdbId = intent.getIntExtra(EXTRA_TMDB_ID, -1)
-        if (tmdbId == -1) return
+        val lockedProviderId = intent.getStringExtra(EXTRA_LOCKED_PROVIDER_ID)?.takeIf { it.isNotBlank() }
+        val activeStreamLink = (activeLockedEpisodeLink ?: intent.getStringExtra(EXTRA_VEGA_STREAM_LINK))
+            ?.takeIf { it.isNotBlank() }
+        if (tmdbId == -1 && (lockedProviderId == null || activeStreamLink == null)) return
         val isTv = intent.getBooleanExtra(EXTRA_IS_TV, false)
         val posterUrl = intent.getStringExtra(EXTRA_POSTER_URL)
         val backdropUrl = intent.getStringExtra(EXTRA_BACKDROP_URL)
+        val cleanTitle = intent.getStringExtra(EXTRA_CLEAN_TITLE)?.takeIf { it.isNotBlank() }
+        val providerPostLink = intent.getStringExtra(EXTRA_PROVIDER_POST_LINK)?.takeIf { it.isNotBlank() }
+        val streamType = intent.getStringExtra(EXTRA_VEGA_STREAM_TYPE)?.takeIf { it.isNotBlank() }
+        val totalEpisodes = intent.getIntExtra(EXTRA_TOTAL_EPISODES, 1).coerceAtLeast(1)
+        val saveTitle = if (lockedProviderId != null && cleanTitle != null) cleanTitle else activeTitle
 
         if (currentPosition > 5_000L) {
             WatchProgressRepository.getInstance(this).saveProgress(
                 WatchProgressItem(
                     tmdbId = tmdbId,
-                    title = activeTitle,
+                    title = saveTitle,
                     posterUrl = posterUrl,
                     backdropUrl = backdropUrl,
                     isTv = isTv,
@@ -2065,7 +2372,12 @@ class PlayerActivity : ComponentActivity() {
                     episode = activeEpisode,
                     episodeTitle = activeEpisodeTitle,
                     lastPositionMs = currentPosition,
-                    durationMs = duration
+                    durationMs = duration,
+                    providerId = lockedProviderId,
+                    providerStreamLink = activeStreamLink,
+                    providerPostLink = providerPostLink,
+                    providerStreamType = streamType,
+                    totalEpisodes = totalEpisodes
                 )
             )
         }
@@ -2415,6 +2727,7 @@ class PlayerActivity : ComponentActivity() {
         const val EXTRA_IS_UNRELEASED = "extra_is_unreleased"
         const val EXTRA_RELEASE_DATE_LABEL = "extra_release_date_label"
         const val EXTRA_LOCKED_PROVIDER_ID = "extra_locked_provider_id"
+        const val EXTRA_PROVIDER_POST_LINK = "extra_provider_post_link"
         const val EXTRA_VEGA_STREAM_LINK = "extra_vega_stream_link"
         const val EXTRA_VEGA_STREAM_TYPE = "extra_vega_stream_type"
         const val EXTRA_IS_TRAILER = "extra_is_trailer"
@@ -2463,17 +2776,24 @@ class PlayerActivity : ComponentActivity() {
             episode: Int = 1,
             episodeTitle: String? = null,
             posterUrl: String? = null,
-            backdropUrl: String? = null
+            backdropUrl: String? = null,
+            tmdbId: Int = -1,
+            postLink: String? = null,
+            totalEpisodes: Int = 1,
+            startPositionMs: Long = 0L
         ) {
             val intent = Intent(context, PlayerActivity::class.java).apply {
-                putExtra(EXTRA_TMDB_ID, -1)
+                putExtra(EXTRA_TMDB_ID, tmdbId)
                 putExtra(EXTRA_LOCKED_PROVIDER_ID, providerId)
+                if (!postLink.isNullOrBlank()) putExtra(EXTRA_PROVIDER_POST_LINK, postLink)
                 putExtra(EXTRA_VEGA_STREAM_LINK, streamLink)
                 putExtra(EXTRA_VEGA_STREAM_TYPE, streamType)
                 putExtra(EXTRA_TITLE, title)
                 putExtra(EXTRA_IS_TV, isTv)
                 putExtra(EXTRA_SEASON, season)
                 putExtra(EXTRA_EPISODE, episode)
+                putExtra(EXTRA_START_POSITION_MS, startPositionMs)
+                putExtra(EXTRA_TOTAL_EPISODES, totalEpisodes.coerceAtLeast(1))
                 putExtra(EXTRA_POSTER_URL, posterUrl)
                 putExtra(EXTRA_BACKDROP_URL, backdropUrl)
                 putExtra(EXTRA_EPISODE_TITLE, episodeTitle)

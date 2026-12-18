@@ -426,6 +426,36 @@ class PlaybackResilienceTest {
         assertTrue(positionHolder.position < totalLen - RecoveringMatroskaExtractor.MIN_REFINE_STEP_BYTES)
     }
 
+    @Test
+    fun cookieMergeAndHlsSanityProtectHdPlaybackCookies() {
+        com.oam.zenithmovies.core.network.CookieSyncManager.clearAll()
+        com.oam.zenithmovies.core.network.CookieSyncManager.setCookie("https://net89.cc/mobile/hls/82647423.m3u8", "cf_clearance=cf_ok; Path=/")
+        com.oam.zenithmovies.core.network.CookieSyncManager.setCookie("https://net89.cc/mobile/hls/82647423.m3u8", "t_hash_t=old_tok; Path=/")
+
+        val merged = com.oam.zenithmovies.core.network.CookieSyncManager.mergeCookieHeaders(
+            url = "https://net89.cc/mobile/hls/82647423.m3u8?q=1080p",
+            suppliedCookie = "t_hash_t=fresh_tok; hd=on; ext_name=abc; ott=nf"
+        ).orEmpty()
+        assertTrue(merged.contains("cf_clearance=cf_ok"))
+        assertTrue(merged.contains("t_hash_t=fresh_tok"))
+        assertFalse(merged.contains("t_hash_t=old_tok"))
+        assertTrue(merged.contains("hd=on"))
+
+        val audioOnly1080 = """
+            #EXTM3U
+            #EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="aac",LANGUAGE="eng",NAME="English",URI="https://cdn.test/a/1.m3u8"
+        """.trimIndent()
+        assertTrue(com.oam.zenithmovies.streaming.engine.StreamFastArbiter.isUnplayableHlsSample(audioOnly1080))
+
+        val valid1080 = """
+            #EXTM3U
+            #EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="aac",LANGUAGE="eng",NAME="English",URI="https://cdn.test/a/1.m3u8"
+            #EXT-X-STREAM-INF:BANDWIDTH=1000002,RESOLUTION=1920x1080
+            https://cdn.test/1080p.m3u8
+        """.trimIndent()
+        assertFalse(com.oam.zenithmovies.streaming.engine.StreamFastArbiter.isUnplayableHlsSample(valid1080))
+    }
+
     private class SparseExtractorInput(
         private val totalLength: Long,
         initialPos: Long,

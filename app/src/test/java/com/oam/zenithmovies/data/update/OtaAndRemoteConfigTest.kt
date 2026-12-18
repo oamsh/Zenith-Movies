@@ -677,4 +677,78 @@ class OtaAndRemoteConfigTest {
         )
         assertTrue("Root remote-config.json should parse cleanly: $rcRes", rcRes is RemoteConfigParseResult.Valid)
     }
+
+    @Test
+    fun remoteServerConfigPropagatesToDefaultAndOttProvidersWithoutOta() = runBlocking {
+        val ctx = FakeAppContext(tempFolder.newFolder("remote_servers_files"))
+        val rcUrl = BuildConfig.REMOTE_CONFIG_URL
+        val remoteJson = """
+            {
+              "schemaVersion": 1,
+              "configVersion": 9,
+              "minAppVersionCode": 1,
+              "servers": {
+                "defaultMode": {
+                  "providerUrls": {
+                    "Vega": "https://vega.updated.example/",
+                    "moviebox": "https://mb.updated.example",
+                    "insecure": "http://insecure.example"
+                  },
+                  "vegaMirrors": ["https://mirror1.updated.example/", "http://bad.example"],
+                  "driveMirrors": ["https://drive1.updated.example"],
+                  "vidFastAllowedHosts": ["https://vidfast.new.example/path"],
+                  "disabledProviders": ["vidlink"]
+                },
+                "ottMode": {
+                  "baseUrlOverride": "https://net99.example/",
+                  "forceBaseUrlOverride": true,
+                  "defaultBaseUrlFallback": "https://fallback.example",
+                  "discoveryDomains": ["https://disc1.example/"],
+                  "userAgent": "CustomOTTAgent/2.0",
+                  "extNameCookie": "ext_name=customhash123",
+                  "disabledProviders": ["disneyMirror"]
+                }
+              }
+            }
+        """.trimIndent()
+
+        val client = OkHttpClient.Builder()
+            .addInterceptor { chain ->
+                Response.Builder()
+                    .request(chain.request())
+                    .protocol(Protocol.HTTP_1_1)
+                    .code(200)
+                    .message("OK")
+                    .body(remoteJson.toResponseBody("application/json".toMediaType()))
+                    .build()
+            }
+            .build()
+
+        try {
+            val mgr = RemoteConfigManager.createForTest(ctx, client, rcUrl, installedVersionCode = 1)
+            val cfg = mgr.fetchAndApply(force = true)
+
+            assertEquals(9, cfg.configVersion)
+            assertEquals("https://vega.updated.example", cfg.servers.defaultMode.providerUrls["Vega"])
+            assertFalse(cfg.servers.defaultMode.providerUrls.containsKey("insecure"))
+            assertEquals(listOf("https://mirror1.updated.example"), cfg.servers.defaultMode.vegaMirrors)
+            assertEquals(listOf("vidfast.new.example"), cfg.servers.defaultMode.vidFastAllowedHosts)
+            assertTrue(com.oam.zenithmovies.data.provider.ProviderCloudSupport.isProviderDisabledRemotely("vidlink"))
+            assertEquals(
+                "https://vega.updated.example",
+                com.oam.zenithmovies.data.provider.ProviderCloudSupport.getDynamicUrl("Vega", "https://fallback")
+            )
+            assertEquals(
+                "https://mb.updated.example",
+                com.oam.zenithmovies.data.provider.ProviderCloudSupport.getDynamicUrl("moviebox", "https://fallback")
+            )
+
+            assertEquals("https://net99.example", com.oam.zenithmovies.data.provider.OttMirrorClient.getBaseUrl())
+            assertTrue(com.oam.zenithmovies.data.provider.OttMirrorClient.isProviderDisabledRemotely("disneyMirror"))
+            assertFalse(com.oam.zenithmovies.data.provider.OttMirrorClient.isProviderDisabledRemotely("netflixMirror"))
+        } finally {
+            com.oam.zenithmovies.data.provider.ProviderCloudSupport.resetForTest()
+            com.oam.zenithmovies.data.provider.OttMirrorClient.resetForTest()
+        }
+    }
 }

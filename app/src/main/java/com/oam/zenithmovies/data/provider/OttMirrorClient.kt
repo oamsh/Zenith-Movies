@@ -9,6 +9,7 @@ import com.google.gson.JsonElement
 import com.google.gson.JsonObject
 import com.google.gson.JsonParser
 import com.oam.zenithmovies.BuildConfig
+import com.oam.zenithmovies.core.network.AntiCensorshipDns
 import com.oam.zenithmovies.core.network.CookieSyncManager
 import com.oam.zenithmovies.core.network.NetworkClient
 import com.oam.zenithmovies.core.network.WafResolver
@@ -41,12 +42,16 @@ import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import okhttp3.CookieJar
+import okhttp3.Dns
 import okhttp3.FormBody
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.Response
 import java.io.File
+import java.net.Inet4Address
+import java.net.InetAddress
 import java.net.URI
 import java.net.URLDecoder
 import java.net.URLEncoder
@@ -76,6 +81,8 @@ object OttMirrorClient {
     private const val KEY_NEWTV_TS = "newtv_ts"
     private const val KEY_CF_COOKIES_PREFIX = "cf_cookies_"
     private const val KEY_CF_TS_PREFIX = "cf_ts_"
+    private const val KEY_SITE_COOKIES_PREFIX = "site_cookies_"
+    private const val POISONED_DUMMY_HASH = "1e004325b9ede3cb0e3a563eff057331"
 
     private const val DEFAULT_BASE_URL = "https://net89.cc"
     private const val DEFAULT_NEWTV_BASE = "https://tv.imgcdn.kim"
@@ -83,11 +90,12 @@ object OttMirrorClient {
 
     private const val BASE_URL_TTL_MS = 60 * 60 * 1000L
     private const val SESSION_TTL_MS = 11 * 60 * 60 * 1000L + 30 * 60 * 1000L
-    private const val SESSION_KEEPALIVE_INTERVAL_MS = 3 * 60 * 1000L + 30 * 1000L
+    private const val SESSION_KEEPALIVE_INTERVAL_MS = 2 * 60 * 1000L
     private const val NEWTV_TTL_MS = 24 * 60 * 60 * 1000L
     private const val CF_TTL_MS = 12 * 60 * 60 * 1000L
     private const val HANDSHAKE_MAX_WAIT_MS = 48_000L
     private const val HANDSHAKE_POLL_INTERVAL_MS = 2_500L
+    private const val QUICK_HANDSHAKE_WAIT_MS = 4_500L
 
     internal const val NETMIRROR_APP_UA =
         "Mozilla/5.0 (Linux; Android 13; Pixel 5 Build/TQ3A.230901.001; wv) " +
@@ -161,8 +169,18 @@ object OttMirrorClient {
         val verifyField: String
     )
 
+    // Keep outbound IP family stable on dual-stack 5G/VPN links so session tokens remain valid on the edge.
+    private val ottDns = object : Dns {
+        override fun lookup(hostname: String): List<InetAddress> {
+            val all = AntiCensorshipDns.lookup(hostname)
+            val ipv4 = all.filterIsInstance<Inet4Address>()
+            return ipv4.ifEmpty { all }
+        }
+    }
+
     private val defaultHttpClient: OkHttpClient by lazy {
         NetworkClient.buildBaseClient()
+            .dns(ottDns)
             .cookieJar(CookieJar.NO_COOKIES)
             .connectTimeout(6, TimeUnit.SECONDS)
             .readTimeout(10, TimeUnit.SECONDS)
@@ -251,6 +269,12 @@ object OttMirrorClient {
     @Volatile
     private var cachedNewTvTs: Long = 0L
 
+    @Volatile
+    private var pvExtraOrigin: String? = null
+
+    @Volatile
+    private var pvPlaylistOrigin: String? = null
+
     private data class CachedSurfaceTrays(
         val rows: List<VegaHomeRow>,
         val timestampMs: Long
@@ -308,6 +332,49 @@ object OttMirrorClient {
 
     @Volatile
     private var lastDiskWriteMs: Long = 0L
+
+    @Volatile
+    private var remoteServerConfig = com.oam.zenithmovies.data.remoteconfig.RemoteOttServersConfig()
+
+    fun applyRemoteServerConfig(config: com.oam.zenithmovies.data.remoteconfig.RemoteOttServersConfig) {
+        val prev = remoteServerConfig
+        remoteServerConfig = config
+        synchronized(lock) {
+            if (config.baseUrlOverride != prev.baseUrlOverride ||
+                config.forceBaseUrlOverride != prev.forceBaseUrlOverride ||
+                config.discoveryDomains != prev.discoveryDomains ||
+                config.defaultBaseUrlFallback != prev.defaultBaseUrlFallback
+            ) {
+                cachedBaseUrl = null
+                cachedBaseUrlTs = 0L
+            }
+            if (config.newTvBaseOverride != prev.newTvBaseOverride ||
+                config.forceNewTvBaseOverride != prev.forceNewTvBaseOverride
+            ) {
+                cachedNewTvBase = null
+                cachedNewTvTs = 0L
+            }
+        }
+        config.pvExtraOrigin?.let { pvExtraOrigin = it }
+        config.pvPlaylistOrigin?.let { pvPlaylistOrigin = it }
+    }
+
+    fun isProviderDisabledRemotely(providerId: String): Boolean {
+        val clean = providerId.trim().lowercase()
+        return clean.isNotBlank() && clean in remoteServerConfig.disabledProviders
+    }
+
+    private fun effectiveDiscoveryDomains(): List<String> =
+        remoteServerConfig.discoveryDomains.ifEmpty { DISCOVERY_DOMAINS }
+
+    private fun effectiveFallbackBaseUrl(): String =
+        remoteServerConfig.defaultBaseUrlFallback ?: DEFAULT_BASE_URL
+
+    private fun effectiveAppUserAgent(): String =
+        remoteServerConfig.userAgent ?: NETMIRROR_APP_UA
+
+    private fun effectiveExtNameCookie(): String =
+        remoteServerConfig.extNameCookie ?: EXT_NAME_COOKIE
 
     internal data class TmdbArtworkMatch(
         val tmdbId: Int,
@@ -434,6 +501,8 @@ object OttMirrorClient {
             cachedTokenTs = 0L
             cachedNewTvBase = null
             cachedNewTvTs = 0L
+            pvExtraOrigin = null
+            pvPlaylistOrigin = null
             diskCacheDir = null
             diskCacheLoaded = false
             lastDiskWriteMs = 0L
@@ -454,7 +523,8 @@ object OttMirrorClient {
             tmdbArtworkCache.clear()
             tmdbMissKeys.clear()
             tmdbLogoLookupCache.clear()
-            tmdbLogoMissKeys.clear()
+            remoteServerConfig = com.oam.zenithmovies.data.remoteconfig.RemoteOttServersConfig()
+        tmdbLogoMissKeys.clear()
         }
     }
 
@@ -470,6 +540,10 @@ object OttMirrorClient {
     suspend fun getBaseUrl(forceRefresh: Boolean = false): String {
         baseUrlOverrideForTest?.let { return it.trimEnd('/') }
         ensurePrefsInitialized()
+        val remote = remoteServerConfig
+        if (remote.forceBaseUrlOverride && !remote.baseUrlOverride.isNullOrBlank()) {
+            return remote.baseUrlOverride.trimEnd('/')
+        }
         val now = System.currentTimeMillis()
         if (!forceRefresh) {
             synchronized(lock) {
@@ -480,13 +554,14 @@ object OttMirrorClient {
             }
         }
         val transport = activeTransport()
-        for (domain in DISCOVERY_DOMAINS) {
+        val ua = effectiveAppUserAgent()
+        for (domain in effectiveDiscoveryDomains()) {
             try {
                 val resp = transport.execute(
                     HttpRequestSpec(
                         url = "$domain/check.php",
                         headers = mapOf(
-                            "User-Agent" to NETMIRROR_APP_UA,
+                            "User-Agent" to ua,
                             "X-Requested-With" to "com.netmirror.app",
                             "Accept" to "application/json, text/plain, */*"
                         ),
@@ -508,7 +583,7 @@ object OttMirrorClient {
             } catch (_: Exception) {
             }
         }
-        return DEFAULT_BASE_URL
+        return remote.baseUrlOverride ?: effectiveFallbackBaseUrl()
     }
 
     private fun saveBaseUrl(origin: String) {
@@ -537,29 +612,48 @@ object OttMirrorClient {
                 cachedTokenTs = 0L
             }
         }
+        if (transportOverrideForTest == null) {
+            val probeUrl = cachedBaseUrl ?: DEFAULT_BASE_URL
+            val cmCookie = runCatching { CookieSyncManager.getCookie(probeUrl) }.getOrNull()
+            val recovered = cmCookie?.let { raw ->
+                Regex("""(?:^|;\s*)t_hash_t=([^;]+)""").find(raw)?.groupValues?.getOrNull(1)
+            }?.let { usableSessionToken(it) }
+            if (recovered != null) {
+                return saveToken(recovered)
+            }
+        }
         return null
     }
 
     private fun saveToken(rawToken: String?): String? {
         val usable = usableSessionToken(rawToken) ?: return null
         val now = System.currentTimeMillis()
+        var syncOrigin: String? = null
         synchronized(lock) {
             cachedToken = usable
             cachedTokenTs = now
             lastSessionHeartbeatMs = now
+            syncOrigin = cachedBaseUrl ?: effectiveFallbackBaseUrl()
             appPrefs?.edit()
                 ?.putString(KEY_TOKEN, usable)
                 ?.putLong(KEY_TOKEN_TS, now)
                 ?.apply()
         }
+        if (transportOverrideForTest == null && !syncOrigin.isNullOrBlank()) {
+            runCatching {
+                CookieSyncManager.setCookie(syncOrigin!!, "t_hash_t=$usable; Path=/")
+                CookieSyncManager.setCookie(syncOrigin!!, "hd=on; Path=/")
+                CookieSyncManager.setCookie(syncOrigin!!, "${effectiveExtNameCookie()}; Path=/")
+            }
+        }
         return usable
     }
 
-    private fun maybeScheduleBackgroundKeepAlive() {
+    private fun maybeScheduleBackgroundKeepAlive(forceProbe: Boolean = false) {
         if (transportOverrideForTest != null) return
         val token = getSavedValidToken() ?: return
         val now = System.currentTimeMillis()
-        if (now - lastSessionHeartbeatMs < SESSION_KEEPALIVE_INTERVAL_MS) return
+        if (!forceProbe && now - lastSessionHeartbeatMs < SESSION_KEEPALIVE_INTERVAL_MS) return
         if (keepAliveJob?.isActive == true) return
         keepAliveJob = keepAliveScope.launch {
             runCatching {
@@ -567,13 +661,13 @@ object OttMirrorClient {
                 val cookieStr = mergeCookies(
                     getCfCookieHeader(activeOrigin),
                     getSiteCookieHeader(activeOrigin),
-                    "t_hash_t=$token; hd=on;$EXT_NAME_COOKIE"
+                    "t_hash_t=$token; hd=on;${effectiveExtNameCookie()}; ott=nf"
                 )
                 val resp = activeTransport().execute(
                     HttpRequestSpec(
                         url = "$activeOrigin/mobile/home?app=1",
                         headers = mapOf(
-                            "User-Agent" to NETMIRROR_APP_UA,
+                            "User-Agent" to effectiveAppUserAgent(),
                             "Referer" to "$activeOrigin/home",
                             "Origin" to activeOrigin,
                             "X-Requested-With" to "com.netmirror.app",
@@ -588,8 +682,41 @@ object OttMirrorClient {
                 if (freshToken != null) {
                     saveToken(freshToken)
                 } else if (resp.body.contains("data-addhash") || resp.body.contains("verify2.php")) {
-                    // Proactively re-verify in background BEFORE user taps a movie/series card
-                    ensureSessionToken(forceRefresh = true, allowWafPrompt = false)
+                    // Single-flight silent background unlock under unlockMutex (never collides with foreground)
+                    val deferred: CompletableDeferred<String?>
+                    var isOwner = false
+                    unlockMutex.withLock {
+                        val current = inFlightUnlock
+                        if (current != null && !current.isCompleted) {
+                            deferred = current
+                        } else {
+                            deferred = CompletableDeferred()
+                            inFlightUnlock = deferred
+                            isOwner = true
+                        }
+                    }
+                    if (!isOwner) {
+                        deferred.await()
+                    } else {
+                        try {
+                            val unlocked = unlockMobileSession(allowWafPrompt = false)
+                            deferred.complete(unlocked)
+                            if (!unlocked.isNullOrBlank()) {
+                                saveToken(unlocked)
+                            }
+                        } catch (ce: CancellationException) {
+                            deferred.cancel(ce)
+                            throw ce
+                        } catch (_: Exception) {
+                            deferred.complete(null)
+                        } finally {
+                            unlockMutex.withLock {
+                                if (inFlightUnlock === deferred) {
+                                    inFlightUnlock = null
+                                }
+                            }
+                        }
+                    }
                 } else if (!isCloudflareChallenge(resp) && resp.statusCode in 200..399) {
                     lastSessionHeartbeatMs = System.currentTimeMillis()
                 }
@@ -609,7 +736,18 @@ object OttMirrorClient {
         }
     }
 
-    suspend fun ensureSessionToken(forceRefresh: Boolean = false, allowWafPrompt: Boolean = true): String? {
+    fun getCachedTmdbId(provider: OttProvider, link: String): Int? {
+        val id = link.substringBefore("|").trim()
+        if (id.isBlank()) return null
+        val cacheKey = "${provider.providerId}:$id"
+        return synchronized(lock) { postTmdbIdCache[cacheKey] }
+    }
+
+    suspend fun ensureSessionToken(
+        forceRefresh: Boolean = false,
+        allowWafPrompt: Boolean = true,
+        maxWaitMs: Long = Long.MAX_VALUE
+    ): String? {
         if (!forceRefresh) {
             getSavedValidToken()?.let {
                 maybeScheduleBackgroundKeepAlive()
@@ -638,26 +776,34 @@ object OttMirrorClient {
             }
         }
 
-        if (!isOwner) {
-            return deferred.await()
-        }
-
-        return try {
-            val unlocked = unlockMobileSession(allowWafPrompt)
-            deferred.complete(unlocked)
-            unlocked
-        } catch (ce: CancellationException) {
-            deferred.cancel(ce)
-            throw ce
-        } catch (e: Exception) {
-            deferred.complete(null)
-            null
-        } finally {
-            unlockMutex.withLock {
-                if (inFlightUnlock === deferred) {
-                    inFlightUnlock = null
+        if (isOwner) {
+            // Run the upstream verify2.php handshake on keepAliveScope so interactive UI
+            // timeouts or back presses do not cancel an in-progress session unlock.
+            keepAliveScope.launch {
+                try {
+                    val unlocked = unlockMobileSession(allowWafPrompt)
+                    deferred.complete(unlocked)
+                } catch (ce: CancellationException) {
+                    deferred.cancel(ce)
+                    throw ce
+                } catch (_: Exception) {
+                    deferred.complete(null)
+                } finally {
+                    unlockMutex.withLock {
+                        if (inFlightUnlock === deferred) {
+                            inFlightUnlock = null
+                        }
+                    }
                 }
             }
+        }
+
+        return if (maxWaitMs <= 0L) {
+            null
+        } else if (maxWaitMs == Long.MAX_VALUE) {
+            deferred.await()
+        } else {
+            withTimeoutOrNull(maxWaitMs) { deferred.await() }
         }
     }
 
@@ -701,7 +847,7 @@ object OttMirrorClient {
         val pollCookies = mergeCookies(
             getCfCookieHeader(activeOrigin),
             homeCookies,
-            EXT_NAME_COOKIE,
+            effectiveExtNameCookie(),
             "addhash=${urlEncode(addhash)}"
         )
 
@@ -733,7 +879,7 @@ object OttMirrorClient {
 
             try {
                 val verifyHeaders = buildMap {
-                    put("User-Agent", NETMIRROR_APP_UA)
+                    put("User-Agent", effectiveAppUserAgent())
                     put("Referer", "$activeOrigin/mobile/home")
                     put("Origin", activeOrigin)
                     put("Accept", "application/json, text/plain, */*")
@@ -799,43 +945,61 @@ object OttMirrorClient {
         val cfCookie = getCfCookieHeader(uOrigin) ?: getCfCookieHeader(baseOrigin)
         val merged = mergeCookies(cfCookie, cookieStr)
         val headers = buildMap {
-            put("User-Agent", NETMIRROR_APP_UA)
+            put("User-Agent", effectiveAppUserAgent())
             put("Referer", "$baseOrigin/mobile/home?app=1")
             put("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8")
             if (merged.isNotBlank()) put("Cookie", merged)
         }
         return try {
-            val resp = transport.execute(
-                HttpRequestSpec(
-                    url = userverUrl,
-                    method = "GET",
-                    headers = headers,
-                    followRedirects = false,
-                    timeoutMs = 5_000L
-                )
-            )
-            if (!isCloudflareChallenge(resp)) return true
-            if (!allowWafPrompt) return false
-
-            val wafResult = WafResolver.resolve(url = userverUrl, headers = headers, waitForCookie = "cf_clearance")
-            if (wafResult.cookies.isNotBlank() && wafResult.cookies.contains("cf_clearance", ignoreCase = true)) {
-                saveCfCookies(uOrigin, wafResult.cookies)
-                val retryHeaders = headers + ("Cookie" to mergeCookies(wafResult.cookies, cookieStr))
-                runCatching {
-                    transport.execute(
-                        HttpRequestSpec(
-                            url = userverUrl,
-                            method = "GET",
-                            headers = retryHeaders,
-                            followRedirects = false,
-                            timeoutMs = 5_000L
-                        )
+            var currentUrl = userverUrl
+            var currentOrigin = uOrigin
+            var hops = 0
+            while (hops < 3) {
+                val resp = transport.execute(
+                    HttpRequestSpec(
+                        url = currentUrl,
+                        method = "GET",
+                        headers = headers + ("Cookie" to mergeCookies(getCfCookieHeader(currentOrigin), getSiteCookieHeader(currentOrigin), cookieStr)),
+                        followRedirects = false,
+                        timeoutMs = 5_000L
                     )
+                )
+                captureResponseCookies(currentOrigin, resp.headerValues("Set-Cookie"))
+                if (isCloudflareChallenge(resp)) {
+                    if (!allowWafPrompt) return false
+                    val wafResult = WafResolver.resolve(url = currentUrl, headers = headers, waitForCookie = "cf_clearance")
+                    if (wafResult.cookies.isNotBlank() && wafResult.cookies.contains("cf_clearance", ignoreCase = true)) {
+                        saveCfCookies(currentOrigin, wafResult.cookies)
+                        runCatching {
+                            val retryResp = transport.execute(
+                                HttpRequestSpec(
+                                    url = currentUrl,
+                                    method = "GET",
+                                    headers = headers + ("Cookie" to mergeCookies(wafResult.cookies, cookieStr)),
+                                    followRedirects = false,
+                                    timeoutMs = 5_000L
+                                )
+                            )
+                            captureResponseCookies(currentOrigin, retryResp.headerValues("Set-Cookie"))
+                        }
+                        return true
+                    }
+                    return false
                 }
-                true
-            } else {
-                false
+                val location = resp.firstHeader("Location").takeIf { it.isNotBlank() }
+                if (resp.statusCode in 300..399 && location != null) {
+                    val resolvedLoc = resolveAbsoluteUrl(currentOrigin, location)
+                    val nextOrigin = extractOrigin(resolvedLoc)
+                    if (nextOrigin != null && sharesParentDomain(nextOrigin, baseOrigin)) {
+                        currentUrl = resolvedLoc
+                        currentOrigin = nextOrigin
+                        hops++
+                        continue
+                    }
+                }
+                return true
             }
+            true
         } catch (ce: CancellationException) {
             throw ce
         } catch (_: Exception) {
@@ -851,7 +1015,7 @@ object OttMirrorClient {
         val clean = query.trim()
         if (clean.isBlank()) return emptyList()
         val token = ensureSessionToken(forceRefresh = false, allowWafPrompt = allowWafPrompt) ?: return emptyList()
-        val baseUrl = getBaseUrl()
+        val baseUrl = effectivePostBaseUrl(provider, getBaseUrl())
         val epoch = System.currentTimeMillis() / 1000L
         val searchPath = "/mobile/${provider.prefixPath}search.php?s=${urlEncode(clean)}&t=$epoch"
 
@@ -1052,7 +1216,7 @@ object OttMirrorClient {
             val result = executeWithCfAndRedirectHandling(
                 origin = baseUrl,
                 path = surface.path,
-                cookieStr = buildSessionCookieHeader(provider, curToken),
+                cookieStr = buildSessionCookieHeader(provider, curToken, baseUrl),
                 extraHeaders = mapOf(
                     "X-Requested-With" to "XMLHttpRequest",
                     "Accept" to "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8"
@@ -1064,6 +1228,10 @@ object OttMirrorClient {
         }
 
         var (effectiveOrigin, html) = requestTraysHtml(token)
+        if (provider == OttProvider.PRIME) {
+            extractJsOriginVar(html, "extraurl")?.let { pvExtraOrigin = it }
+            extractJsOriginVar(html, "PListLink")?.let { pvPlaylistOrigin = it }
+        }
         var rows = parseHtmlTrays(html, provider, surface, effectiveOrigin)
         if (rows.isEmpty() && (html.contains("data-addhash") || html.contains("verify2.php"))) {
             val refreshed = ensureSessionToken(forceRefresh = true, allowWafPrompt = allowWafPrompt)
@@ -1693,7 +1861,7 @@ object OttMirrorClient {
         }
 
         if (idsToFetch.isNotEmpty()) {
-            val semaphore = Semaphore(10)
+            val semaphore = Semaphore(3)
             supervisorScope {
                 idsToFetch.map { id ->
                     async {
@@ -1889,7 +2057,7 @@ object OttMirrorClient {
             }
         }
         if (missingTargets.isNotEmpty()) {
-            val semaphore = Semaphore(12)
+            val semaphore = Semaphore(3)
             supervisorScope {
                 missingTargets.values.map { (provider, id) ->
                     async {
@@ -1986,6 +2154,137 @@ object OttMirrorClient {
         return synchronized(lock) { metaCache["${provider.providerId}:$id"] }
     }
 
+    /**
+     * Builds rich instant Details metadata from TMDB + local caches in <300ms so Details never blocks
+     * for 30-35s if the OTT gateway session is refreshing in the background.
+     */
+    suspend fun buildInstantTmdbFallbackMeta(
+        provider: OttProvider,
+        postLink: String,
+        titleHint: String = "",
+        yearHint: String? = null,
+        isTvHint: Boolean? = null,
+        posterHint: String = ""
+    ): VegaMetaInfo? {
+        getCachedMeta(provider, postLink)?.let { return it }
+        val parts = postLink.split("|")
+        val id = parts.firstOrNull()?.trim().orEmpty()
+        if (id.isBlank()) return null
+        val cacheKey = "${provider.providerId}:$id"
+        val resolvedTitle = titleHint.ifBlank {
+            parts.getOrNull(2)?.let { urlDecodeSafe(it) }.orEmpty()
+        }.ifBlank {
+            synchronized(lock) { postTitleCache[cacheKey] }.orEmpty()
+        }
+        val displayTitle = resolvedTitle.ifBlank { provider.serverBrand }
+
+        val yearStr = yearHint?.takeIf { it.isNotBlank() }
+            ?: synchronized(lock) { postYearCache[cacheKey] }
+        val knownIsTv = isTvHint ?: synchronized(lock) { postIsTvCache[cacheKey] }
+
+        val match = if (resolvedTitle.isNotBlank()) {
+            withTimeoutOrNull(1_600L) {
+                lookupTmdbArtwork(title = resolvedTitle, year = yearStr, isTvHint = knownIsTv)
+            }?.also { cacheTmdbArtwork(cacheKey, it) }
+        } else {
+            null
+        }
+        val tmdbId = match?.tmdbId ?: synchronized(lock) { postTmdbIdCache[cacheKey] }
+        val isSeries = knownIsTv == true
+
+        var synopsis = ""
+        val tags = mutableListOf<String>()
+        yearStr?.let(tags::add)
+        var cast = emptyList<String>()
+        var rating = ""
+        var resolvedLogo = synchronized(lock) { postHdLogoCache[cacheKey] }.orEmpty()
+        var resolvedPoster = match?.posterUrl
+            ?: synchronized(lock) { postHdPosterCache[cacheKey] }
+            ?: posterHint.ifBlank { posterUrl(id, provider) }
+        var resolvedBackdrop = match?.backdropUrl
+            ?: synchronized(lock) { postHdBackdropCache[cacheKey] }
+            ?: defaultHeroBackdropUrl(id, provider).orEmpty()
+
+        if (tmdbId != null &&
+            transportOverrideForTest == null &&
+            tmdbArtworkLookupOverrideForTest == null &&
+            BuildConfig.TMDB_API_KEY.isNotBlank()
+        ) {
+            withTimeoutOrNull(1_600L) {
+                runCatching {
+                    val api = TmdbApiService.instance
+                    if (isSeries) {
+                        val tv = api.getTvDetails(tvId = tmdbId, appendToResponse = "credits,images")
+                        synopsis = tv.overview.orEmpty()
+                        tv.firstAirDate?.take(4)?.takeIf { it.isNotBlank() && it !in tags }?.let(tags::add)
+                        tv.genres?.mapNotNull { it.name.takeIf { n -> n.isNotBlank() } }?.forEach { g ->
+                            if (g !in tags) tags.add(g)
+                        }
+                        cast = tv.credits?.cast?.mapNotNull { it.name.takeIf { n -> n.isNotBlank() } }?.take(8).orEmpty()
+                        if (tv.voteAverage > 0.0) rating = "${(tv.voteAverage * 10).toInt()}% match"
+                        tv.fullPosterUrl?.let { resolvedPoster = it }
+                        tv.fullBackdropUrl?.let { resolvedBackdrop = it }
+                        tv.fullLogoUrl?.let {
+                            resolvedLogo = it
+                            synchronized(lock) { postHdLogoCache[cacheKey] = it }
+                        }
+                    } else {
+                        val mv = api.getMovieDetails(movieId = tmdbId, appendToResponse = "credits,images")
+                        synopsis = mv.overview.orEmpty()
+                        mv.releaseDate?.take(4)?.takeIf { it.isNotBlank() && it !in tags }?.let(tags::add)
+                        mv.genres?.mapNotNull { it.name.takeIf { n -> n.isNotBlank() } }?.forEach { g ->
+                            if (g !in tags) tags.add(g)
+                        }
+                        cast = mv.credits?.cast?.mapNotNull { it.name.takeIf { n -> n.isNotBlank() } }?.take(8).orEmpty()
+                        if (mv.voteAverage > 0.0) rating = "${(mv.voteAverage * 10).toInt()}% match"
+                        mv.fullPosterUrl?.let { resolvedPoster = it }
+                        mv.fullBackdropUrl?.let { resolvedBackdrop = it }
+                        mv.fullLogoUrl?.let {
+                            resolvedLogo = it
+                            synchronized(lock) { postHdLogoCache[cacheKey] = it }
+                        }
+                    }
+                }
+            }
+        }
+        if (resolvedLogo.isBlank() && tmdbId != null) {
+            withTimeoutOrNull(1_200L) {
+                lookupTmdbLogoUrl(tmdbId = tmdbId, isSeries = isSeries)
+            }?.let {
+                resolvedLogo = it
+                synchronized(lock) { postHdLogoCache[cacheKey] = it }
+            }
+        }
+
+        return VegaMetaInfo(
+            providerId = provider.providerId,
+            link = postLink,
+            title = displayTitle,
+            posterUrl = resolvedPoster,
+            backdropUrl = resolvedBackdrop,
+            logoUrl = resolvedLogo,
+            synopsis = synopsis,
+            imdbId = "",
+            tmdbId = tmdbId,
+            type = if (isSeries) "series" else "movie",
+            tags = tags,
+            cast = cast,
+            rating = rating,
+            linkList = listOf(
+                VegaLinkGroup(
+                    title = displayTitle,
+                    directLinks = listOf(
+                        VegaDirectLink(
+                            title = displayTitle,
+                            link = "$id|${provider.prefix}|${urlEncode(displayTitle)}",
+                            type = if (isSeries) "series" else "movie"
+                        )
+                    )
+                )
+            )
+        )
+    }
+
     suspend fun enrichMetaArtwork(provider: OttProvider, meta: VegaMetaInfo): VegaMetaInfo {
         val id = meta.link.substringBefore("|").trim()
         if (id.isBlank() || meta.title.isBlank() || meta.title == "Untitled") return meta
@@ -2058,7 +2357,7 @@ object OttMirrorClient {
         }
         val titleHint = parts.getOrNull(2)?.let { urlDecodeSafe(it) }.orEmpty()
         val token = ensureSessionToken(forceRefresh = false, allowWafPrompt = allowWafPrompt) ?: return null
-        val baseUrl = getBaseUrl()
+        val baseUrl = effectivePostBaseUrl(provider, getBaseUrl())
         val epoch = System.currentTimeMillis() / 1000L
 
         val data = executeAuthenticatedApi(
@@ -2229,7 +2528,7 @@ object OttMirrorClient {
         }
 
         val token = ensureSessionToken(forceRefresh = false, allowWafPrompt = allowWafPrompt) ?: return emptyList()
-        val baseUrl = getBaseUrl()
+        val baseUrl = effectivePostBaseUrl(provider, getBaseUrl())
         val collected = mutableListOf<VegaEpisode>()
         val seenIds = HashSet<String>()
 
@@ -2293,15 +2592,25 @@ object OttMirrorClient {
         provider: OttProvider,
         link: String,
         fallbackTitle: String,
-        allowWafPrompt: Boolean = true
+        allowWafPrompt: Boolean = true,
+        maxHandshakeWaitMs: Long = Long.MAX_VALUE
     ): List<StreamItem> {
         val parts = link.split("|")
         val id = parts.firstOrNull()?.trim().orEmpty()
         if (id.isBlank()) return emptyList()
         val parsedTitle = parts.getOrNull(2)?.let { urlDecodeSafe(it) }.orEmpty().ifBlank { fallbackTitle }
 
-        var token = ensureSessionToken(forceRefresh = false, allowWafPrompt = allowWafPrompt) ?: return emptyList()
-        val baseUrl = getBaseUrl()
+        val baseUrl = effectivePlaylistBaseUrl(provider, getBaseUrl())
+        var token = ensureSessionToken(
+            forceRefresh = false,
+            allowWafPrompt = allowWafPrompt,
+            maxWaitMs = maxHandshakeWaitMs
+        )
+        if (token == null) {
+            return withTimeoutOrNull(2_500L) {
+                fetchNewTvFallback(provider, id, baseUrl, fallbackTitle)
+            }.orEmpty()
+        }
         val pathsToTry = buildList {
             if (provider.prefixPath.isNotBlank()) add("/mobile/${provider.prefixPath}playlist.php")
             add("/mobile/playlist.php")
@@ -2329,7 +2638,19 @@ object OttMirrorClient {
         var items = fetchFromPlaylist(token)
         val hasStaleTokenMarker = items.any { it.url.contains("in=unknown", ignoreCase = true) }
         if (items.isNotEmpty() && (hasStaleTokenMarker || containsAbuseVideo(items.first(), provider, baseUrl))) {
-            val refreshed = ensureSessionToken(forceRefresh = true, allowWafPrompt = allowWafPrompt)
+            // Try fast sessionless NewTV streams FIRST before blocking Play for 35s on handshake
+            val newTvQuick = withTimeoutOrNull(3_500L) {
+                fetchNewTvFallback(provider, id, baseUrl, fallbackTitle)
+            }.orEmpty()
+            if (newTvQuick.isNotEmpty()) {
+                maybeScheduleBackgroundKeepAlive(forceProbe = true)
+                return newTvQuick
+            }
+            val refreshed = ensureSessionToken(
+                forceRefresh = true,
+                allowWafPrompt = allowWafPrompt,
+                maxWaitMs = maxHandshakeWaitMs
+            )
             if (!refreshed.isNullOrBlank()) {
                 token = refreshed
                 items = fetchFromPlaylist(token)
@@ -2377,7 +2698,55 @@ object OttMirrorClient {
             (result.response.statusCode == 401 || result.response.statusCode == 403)
         val shouldRefreshSession = hasInvalidUserMarker || hasChallengeHtml || isAuthFailureStatus
         if (shouldRefreshSession && retryOnInvalidUser) {
-            val refreshed = ensureSessionToken(forceRefresh = true, allowWafPrompt = allowWafPrompt)
+            if (!allowWafPrompt) {
+                // Background enrichment / prefetches must never nuke a working global token or trigger 35s blocks
+                maybeScheduleBackgroundKeepAlive(forceProbe = true)
+                return null
+            }
+            // Before assuming session expiry, quickly probe /mobile/home?app=1 with existing token + cookies
+            val probeResp = runCatching {
+                executeWithCfAndRedirectHandling(
+                    origin = result.effectiveOrigin,
+                    path = "/mobile/home?app=1",
+                    cookieStr = cookieHeader,
+                    extraHeaders = mapOf(
+                        "X-Requested-With" to "com.netmirror.app",
+                        "Accept" to "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8"
+                    ),
+                    allowWafPrompt = false,
+                    timeoutMs = 5_000L
+                ).response
+            }.getOrNull()
+
+            if (probeResp == null) {
+                // Network timeout / transient socket blip during probe must NEVER wipe a working token
+                return obj
+            }
+
+            val directToken = extractSetCookieToken(probeResp.headerValues("Set-Cookie"))
+            if (directToken != null) {
+                saveToken(directToken)
+                return executeAuthenticatedApi(
+                    baseUrl = result.effectiveOrigin,
+                    path = path,
+                    provider = provider,
+                    token = directToken,
+                    allowWafPrompt = true,
+                    retryOnInvalidUser = false
+                )
+            }
+            val sessionConfirmedDead = probeResp.body.contains("data-addhash") ||
+                probeResp.body.contains("verify2.php") ||
+                probeResp.statusCode == 401
+            if (!sessionConfirmedDead && (probeResp.statusCode in 200..299 || isCloudflareChallenge(probeResp) || probeResp.statusCode >= 500)) {
+                // Session is still healthy (or server/CF hiccup) -> keep existing token intact
+                if (probeResp.statusCode in 200..299) {
+                    lastSessionHeartbeatMs = System.currentTimeMillis()
+                }
+                return obj
+            }
+
+            val refreshed = ensureSessionToken(forceRefresh = true, allowWafPrompt = true)
             if (!refreshed.isNullOrBlank()) {
                 return executeAuthenticatedApi(
                     baseUrl = result.effectiveOrigin,
@@ -2437,12 +2806,22 @@ object OttMirrorClient {
                     timeoutMs = 3_000L
                 )
             )
-            resp.body.contains("220884") || resp.body.contains("Only Valid Users Allowed", ignoreCase = true)
+            isUnplayableManifestBody(resp.body)
         } catch (ce: CancellationException) {
             throw ce
         } catch (_: Exception) {
             false
         }
+    }
+
+    internal fun isUnplayableManifestBody(body: String): Boolean {
+        if (body.contains("220884") || body.contains("Only Valid Users Allowed", ignoreCase = true)) {
+            return true
+        }
+        val hasAudioGroup = body.contains("#EXTM3U") && body.contains("#EXT-X-MEDIA:TYPE=AUDIO", ignoreCase = true)
+        val hasVideoOrMediaSegments = body.contains("#EXT-X-STREAM-INF", ignoreCase = true) ||
+            body.contains("#EXTINF:", ignoreCase = true)
+        return hasAudioGroup && !hasVideoOrMediaSegments
     }
 
     private fun mapPlaylistToStreams(
@@ -2471,11 +2850,12 @@ object OttMirrorClient {
             )
         }
 
+        val mergedCookieHeader = mergeCookies(getCfCookieHeader(baseUrl), buildSessionCookieHeader(provider, token, baseUrl))
         val streamHeaders = linkedMapOf(
-            "User-Agent" to NETMIRROR_APP_UA,
+            "User-Agent" to effectiveAppUserAgent(),
             "Referer" to "$baseUrl/home",
             "Origin" to baseUrl,
-            "Cookie" to mergeCookies(getCfCookieHeader(baseUrl), buildSessionCookieHeader(provider, token))
+            "Cookie" to mergedCookieHeader
         )
 
         val sources = entry.get("sources")?.takeIf { it.isJsonArray }?.asJsonArray ?: return emptyList()
@@ -2521,6 +2901,7 @@ object OttMirrorClient {
                 StreamItem(
                     url = resolvedUrl,
                     headers = streamHeaders,
+                    cookie = mergedCookieHeader,
                     mediaType = StreamMediaType.HLS,
                     mimeType = "application/vnd.apple.mpegurl",
                     title = fallbackTitle,
@@ -2571,7 +2952,7 @@ object OttMirrorClient {
             val m3u8Resp = activeTransport().execute(
                 HttpRequestSpec(
                     url = videoLink,
-                    headers = mapOf("Referer" to referer, "User-Agent" to NETMIRROR_APP_UA),
+                    headers = mapOf("Referer" to referer, "User-Agent" to effectiveAppUserAgent()),
                     timeoutMs = 4_000L
                 )
             )
@@ -2627,13 +3008,17 @@ object OttMirrorClient {
     }
 
     private suspend fun resolveNewTvApiBase(): String {
+        val remote = remoteServerConfig
+        if (remote.forceNewTvBaseOverride && !remote.newTvBaseOverride.isNullOrBlank()) {
+            return remote.newTvBaseOverride.trimEnd('/')
+        }
         val now = System.currentTimeMillis()
         synchronized(lock) {
             val saved = cachedNewTvBase
             if (!saved.isNullOrBlank() && now - cachedNewTvTs < NEWTV_TTL_MS) return saved
         }
         val transport = activeTransport()
-        for (domain in DISCOVERY_DOMAINS) {
+        for (domain in effectiveDiscoveryDomains()) {
             try {
                 val resp = transport.execute(
                     HttpRequestSpec(
@@ -2664,7 +3049,7 @@ object OttMirrorClient {
             } catch (_: Exception) {
             }
         }
-        return DEFAULT_NEWTV_BASE
+        return remote.newTvBaseOverride ?: DEFAULT_NEWTV_BASE
     }
 
     private data class RequestWithOrigin(
@@ -2687,7 +3072,7 @@ object OttMirrorClient {
 
         fun headersFor(curOrigin: String, cf: String?): Map<String, String> {
             val map = linkedMapOf(
-                "User-Agent" to NETMIRROR_APP_UA,
+                "User-Agent" to effectiveAppUserAgent(),
                 "Referer" to "$curOrigin/home",
                 "Origin" to curOrigin,
                 "Accept" to "application/json, text/plain, */*"
@@ -2746,7 +3131,7 @@ object OttMirrorClient {
         val base = listOfNotNull(
             token.takeIf { it.isNotBlank() }?.let { "t_hash_t=$it" },
             "hd=on",
-            EXT_NAME_COOKIE,
+            effectiveExtNameCookie(),
             "ott=${provider.ottCookie}"
         ).joinToString("; ")
         return mergeCookies(siteCookies, base)
@@ -2754,7 +3139,25 @@ object OttMirrorClient {
 
     private fun getSiteCookieHeader(origin: String): String? {
         val cleanOrigin = extractOrigin(origin) ?: return null
-        return synchronized(lock) { siteSessionCookiesByOrigin[cleanOrigin] }
+        val fromMemOrPrefs = synchronized(lock) {
+            siteSessionCookiesByOrigin[cleanOrigin] ?: appPrefs
+                ?.getString("$KEY_SITE_COOKIES_PREFIX$cleanOrigin", null)
+                ?.takeIf { it.isNotBlank() }
+                ?.also { siteSessionCookiesByOrigin[cleanOrigin] = it }
+        }
+        if (transportOverrideForTest != null) return fromMemOrPrefs
+        val fromCm = runCatching {
+            CookieSyncManager.getCookie(cleanOrigin)
+                ?.split(";")
+                ?.map { it.trim() }
+                ?.filter { seg ->
+                    val name = seg.substringBefore("=").trim().lowercase()
+                    name.isNotBlank() && name !in setOf("ott", "hd", "addhash", "ext_name", "t_hash_t")
+                }
+                ?.joinToString("; ")
+                ?.takeIf { it.isNotBlank() }
+        }.getOrNull()
+        return mergeCookies(fromCm, fromMemOrPrefs).takeIf { it.isNotBlank() }
     }
 
     private fun captureResponseCookies(origin: String, setCookies: List<String>) {
@@ -2777,12 +3180,37 @@ object OttMirrorClient {
             first
         }
         if (filtered.isEmpty()) return
-        synchronized(lock) {
+        val mergedCookies = synchronized(lock) {
             val merged = mergeCookies(siteSessionCookiesByOrigin[cleanOrigin], filtered.joinToString("; "))
             if (merged.isNotBlank()) {
                 siteSessionCookiesByOrigin[cleanOrigin] = merged
+                appPrefs?.edit()?.putString("$KEY_SITE_COOKIES_PREFIX$cleanOrigin", merged)?.apply()
             }
+            merged
         }
+        if (transportOverrideForTest == null && mergedCookies.isNotBlank()) {
+            runCatching { CookieSyncManager.storeWafCookies(cleanOrigin, mergedCookies) }
+        }
+    }
+
+    private fun effectivePostBaseUrl(provider: OttProvider, defaultBase: String): String =
+        if (provider == OttProvider.PRIME) pvExtraOrigin ?: defaultBase else defaultBase
+
+    private fun effectivePlaylistBaseUrl(provider: OttProvider, defaultBase: String): String =
+        if (provider == OttProvider.PRIME) pvPlaylistOrigin ?: defaultBase else defaultBase
+
+    private fun extractJsOriginVar(html: String, varName: String): String? {
+        val m = Regex("""\b(?:var|let|const|window\.)\s*$varName\s*=\s*["'](https?://[^"']+)["']""")
+            .find(html)?.groupValues?.getOrNull(1)
+        return extractOrigin(m)
+    }
+
+    private fun sharesParentDomain(originA: String, originB: String): Boolean {
+        val hostA = runCatching { URI(originA).host?.lowercase() }.getOrNull() ?: return false
+        val hostB = runCatching { URI(originB).host?.lowercase() }.getOrNull() ?: return false
+        if (hostA == hostB) return true
+        val rootB = hostB.removePrefix("www.").removePrefix("userver.")
+        return hostA.endsWith(".$rootB") || hostA == rootB
     }
 
     internal fun extractVerifyConfig(html: String, baseUrl: String, addhash: String, rand: Double = Random.nextDouble()): VerifyConfig {
@@ -2837,7 +3265,7 @@ object OttMirrorClient {
     internal fun usableSessionToken(rawValue: String?): String? {
         if (rawValue.isNullOrBlank()) return null
         var token = urlDecodeSafe(rawValue.trim())
-        if (token.isBlank() || token.contains("::99")) return null
+        if (token.isBlank() || token.contains("::99") || token.contains(POISONED_DUMMY_HASH, ignoreCase = true)) return null
         val timestamp = token.split("::").getOrNull(2)
         if (timestamp != null && Regex("""^\d{10}$""").matches(timestamp)) {
             val ageSec = (System.currentTimeMillis() / 1000L) - timestamp.toLong()

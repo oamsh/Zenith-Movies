@@ -26,7 +26,12 @@ data class WatchProgressItem(
     val episodeTitle: String? = null,
     val lastPositionMs: Long = 0L,
     val durationMs: Long = 0L,
-    val updatedAt: Long = System.currentTimeMillis()
+    val updatedAt: Long = System.currentTimeMillis(),
+    val providerId: String? = null,
+    val providerStreamLink: String? = null,
+    val providerPostLink: String? = null,
+    val providerStreamType: String? = null,
+    val totalEpisodes: Int = 1
 ) {
     val progressFraction: Float
         get() = if (durationMs > 0L) (lastPositionMs.toFloat() / durationMs.toFloat()).coerceIn(0f, 1f) else 0f
@@ -109,7 +114,7 @@ class WatchProgressRepository(context: Context) {
         scope.launch {
             try {
                 val currentMap = getStoredMap().toMutableMap()
-                val key = buildKey(item.tmdbId, item.isTv, item.season, item.episode)
+                val key = itemStorageKey(item)
 
                 // If user finished more than 96% of the video, consider it completed and remove from continue watching
                 if (item.durationMs > 0 && item.lastPositionMs >= (item.durationMs * 0.96f)) {
@@ -220,6 +225,50 @@ class WatchProgressRepository(context: Context) {
         private const val PREFS_NAME = "zenith_watch_progress_prefs"
         private const val KEY_WATCH_PROGRESS = "key_watch_progress_map"
         private const val BACKUP_FILE_NAME = "zenith_watch_data_backup.json"
+
+        fun itemStorageKey(item: WatchProgressItem): String {
+            val cleanProviderId = item.providerId?.trim()?.lowercase()?.takeIf { it.isNotBlank() }
+            if (cleanProviderId != null) {
+                val rawRef = item.providerPostLink?.takeIf { it.isNotBlank() }
+                    ?: item.providerStreamLink?.takeIf { it.isNotBlank() }
+                    ?: item.title
+                val stableHash = rawRef.trim().lowercase().hashCode().toUInt().toString(16)
+                return if (item.isTv) {
+                    "prov_${cleanProviderId}_tv_${stableHash}_s${item.season}_e${item.episode}"
+                } else {
+                    "prov_${cleanProviderId}_movie_${stableHash}"
+                }
+            }
+            return if (item.isTv) "tv_${item.tmdbId}_s${item.season}_e${item.episode}" else "movie_${item.tmdbId}"
+        }
+
+        fun filterForCatalogMode(
+            items: List<WatchProgressItem>,
+            activeCatalogProviderId: String,
+            ottMirrorIds: Set<String> = setOf("netflixmirror", "primemirror", "disneymirror"),
+            selectedOttPlatformId: String? = null
+        ): List<WatchProgressItem> {
+            val cleanCatalogId = activeCatalogProviderId.trim().lowercase()
+            return when {
+                cleanCatalogId == CatalogProviderManager.ALL_DEFAULT.lowercase() -> {
+                    items.filter { it.providerId.isNullOrBlank() }
+                }
+                cleanCatalogId == CatalogProviderManager.OTT_COMBINED.lowercase() -> {
+                    val normalizedPlatform = selectedOttPlatformId?.trim()?.lowercase()?.takeIf { it.isNotBlank() }
+                    items.filter { item ->
+                        val pId = item.providerId?.trim()?.lowercase() ?: return@filter false
+                        if (normalizedPlatform != null) {
+                            pId == normalizedPlatform
+                        } else {
+                            pId in ottMirrorIds.map { it.lowercase() }
+                        }
+                    }
+                }
+                else -> {
+                    items.filter { it.providerId?.trim()?.lowercase() == cleanCatalogId }
+                }
+            }
+        }
 
         @Volatile
         private var instance: WatchProgressRepository? = null

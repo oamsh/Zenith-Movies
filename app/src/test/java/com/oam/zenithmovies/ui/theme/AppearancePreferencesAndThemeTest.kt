@@ -5,6 +5,7 @@ import com.oam.zenithmovies.core.haptics.HapticConfig
 import com.oam.zenithmovies.data.repository.AppAccentMode
 import com.oam.zenithmovies.data.repository.AppearancePreferencesConfig
 import com.oam.zenithmovies.data.repository.AppearancePreferencesManager
+import com.oam.zenithmovies.data.repository.PerformanceModePolicy
 import com.oam.zenithmovies.data.repository.PlayerSeekbarStyle
 import com.oam.zenithmovies.ui.screens.main.SmartScrollBehaviorTracker
 import com.oam.zenithmovies.ui.screens.player.waveformAmplitudeAt
@@ -145,5 +146,26 @@ class AppearancePreferencesAndThemeTest {
             val amp = waveformAmplitudeAt(i, 40)
             assertTrue("Expected waveform amp in 0.24..0.96, got $amp", amp in 0.24f..0.96f)
         }
+    }
+
+    @Test
+    fun homeModeSwitch_isEnabledByDefaultAndParsesExplicitToggle() {
+        val defaults = AppearancePreferencesConfig()
+        assertTrue("Home OTT / Default Quick Switch must default to enabled", defaults.showHomeModeSwitch)
+
+        val disabled = AppearancePreferencesManager.parseConfig(
+            immersiveStickyScroll = false,
+            showHomeModeSwitch = false
+        )
+        assertFalse(disabled.showHomeModeSwitch)
+
+        assertTrue(
+            "OTT/Default transition must be enabled when Performance Mode is off",
+            PerformanceModePolicy.effectiveModeTransitionEnabled(performanceMode = false)
+        )
+        assertFalse(
+            "OTT/Default transition must be disabled when Performance Mode is enabled",
+            PerformanceModePolicy.effectiveModeTransitionEnabled(performanceMode = true)
+        )
     }
 }

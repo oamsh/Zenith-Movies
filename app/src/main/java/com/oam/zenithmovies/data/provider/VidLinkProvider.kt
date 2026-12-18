@@ -22,6 +22,14 @@ object VidLinkProvider {
         autoplayQuery = "autoplay=true"
     )
 
+    private fun activeConfig(): EmbedProviderConfig {
+        val remoteBase = ProviderCloudSupport.getDynamicUrl("vidlink", BASE_URL).trimEnd('/')
+        val remoteHost = runCatching { java.net.URI(remoteBase).host?.lowercase() }.getOrNull()
+        val extraHosts = ProviderCloudSupport.getRemoteServerConfig().vidLinkAllowedHosts
+        val combinedHosts = (CONFIG.allowedHosts + extraHosts + listOfNotNull(remoteHost)).toSet()
+        return CONFIG.copy(baseUrl = remoteBase, allowedHosts = combinedHosts)
+    }
+
     internal var extractionOverrideForTest: (suspend (tmdbId: Int, isTv: Boolean, season: Int, episode: Int, title: String) -> List<StreamItem>)? = null
 
     /**
@@ -46,7 +54,7 @@ object VidLinkProvider {
         }
 
         return WebViewEmbedSniffer.extractStreams(
-            config = CONFIG,
+            config = activeConfig(),
             tmdbId = tmdbId,
             title = title,
             isTv = isTv,

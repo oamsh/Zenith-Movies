@@ -268,6 +268,25 @@ object VegaProviderRepository {
         meta
     }
 
+    suspend fun getTmdbFallbackMeta(
+        providerId: String,
+        link: String,
+        titleHint: String = "",
+        posterHint: String = ""
+    ): VegaMetaInfo? = withContext(Dispatchers.IO) {
+        if (sandboxInvokerOverrideForTest == null) {
+            OttMirrorClient.OttProvider.fromId(providerId)?.let { ott ->
+                return@withContext OttMirrorClient.buildInstantTmdbFallbackMeta(
+                    provider = ott,
+                    postLink = link,
+                    titleHint = titleHint,
+                    posterHint = posterHint
+                )
+            }
+        }
+        null
+    }
+
     suspend fun getMeta(
         providerId: String,
         link: String
@@ -309,6 +328,31 @@ object VegaProviderRepository {
             args = mapOf("url" to episodesLink)
         )
         parseEpisodesArray(elem)
+    }
+
+    suspend fun getStreamsFast(
+        providerId: String,
+        link: String,
+        type: String = "movie",
+        fallbackTitle: String = "",
+        maxHandshakeWaitMs: Long = 4_500L
+    ): List<StreamItem> = withContext(Dispatchers.IO) {
+        if (sandboxInvokerOverrideForTest == null) {
+            OttMirrorClient.OttProvider.fromId(providerId)?.let { ott ->
+                return@withContext OttMirrorClient.getStreams(
+                    provider = ott,
+                    link = link,
+                    fallbackTitle = fallbackTitle,
+                    maxHandshakeWaitMs = maxHandshakeWaitMs
+                )
+            }
+        }
+        getStreams(
+            providerId = providerId,
+            link = link,
+            type = type,
+            fallbackTitle = fallbackTitle
+        )
     }
 
     suspend fun getStreams(

@@ -185,11 +185,16 @@ object MultiProviderResolver {
         preferredAudio: String? = null,
         includeBackgroundEmbeds: Boolean = false,
         allowWafPrompt: Boolean = true,
+        bypassOttMirrorMode: Boolean = false,
         onStatusUpdate: (String) -> Unit = {},
         onFirstStream: (StreamItem) -> Unit,
         onStreamsUpdated: (List<StreamItem>) -> Unit
     ): List<StreamItem> = withContext(Dispatchers.IO) {
-        val sourceMode = activeStreamingSourceMode()
+        val sourceMode = if (bypassOttMirrorMode) {
+            StreamingSourceMode.MULTI_CLOUD
+        } else {
+            activeStreamingSourceMode()
+        }
 
         // 0. Ultra-Fast Cache Hit: if streams were already discovered or pre-fetched, emit immediately!
         val cached = StreamCacheManager.get(tmdbId, isTv, season, episode)
@@ -285,6 +290,7 @@ object MultiProviderResolver {
                         preferredAudio = preferredAudio,
                         includeBackgroundEmbeds = includeBackgroundEmbeds,
                         allowWafPrompt = allowWafPrompt,
+                        bypassOttMirrorMode = bypassOttMirrorMode,
                         onStatusUpdate = { status ->
                             flight.latestStatus = status
                             for (sub in flight.subscribers) {
@@ -355,6 +361,7 @@ object MultiProviderResolver {
             preferredAudio = preferredAudio,
             includeBackgroundEmbeds = includeBackgroundEmbeds,
             allowWafPrompt = allowWafPrompt,
+            bypassOttMirrorMode = bypassOttMirrorMode,
             onStatusUpdate = onStatusUpdate,
             onFirstStream = onFirstStream,
             onStreamsUpdated = onStreamsUpdated
@@ -373,6 +380,7 @@ object MultiProviderResolver {
         preferredAudio: String? = null,
         includeBackgroundEmbeds: Boolean = false,
         allowWafPrompt: Boolean = true,
+        bypassOttMirrorMode: Boolean = false,
         onStatusUpdate: (String) -> Unit = {},
         onFirstStream: (StreamItem) -> Unit,
         onStreamsUpdated: (List<StreamItem>) -> Unit
@@ -381,7 +389,7 @@ object MultiProviderResolver {
         onStatusUpdate("Matching title metadata (TMDB / IMDb)...")
 
         // Fast-path metadata: skip TMDB network calls if already supplied by caller
-        val meta = if (!releaseYear.isNullOrBlank() && (isTv || !imdbId.isNullOrBlank())) {
+        val meta = if (tmdbId > 0 && !releaseYear.isNullOrBlank() && (isTv || !imdbId.isNullOrBlank())) {
             val clean = initialTitle.replace(Regex("""\s*-\s*S\d+E\d+.*"""), "").replace(Regex("""\s*\([S\d:E\d\s-]+\).*"""), "").trim()
             ResolvedMediaMeta(
                 tmdbId = tmdbId,
@@ -477,6 +485,7 @@ object MultiProviderResolver {
         val enabledOrder = activeEnabledProviderOrder()
         val isCustomOrder = StreamPreferencePolicy.isCustomProviderOrder(enabledOrder)
         val filteredOrder = enabledOrder.filter { id ->
+            if (ProviderCloudSupport.isProviderDisabledRemotely(id)) return@filter false
             when (id) {
                 "moviebox_web" -> activeFeatureFlags.enableMovieBoxFallback
                 "vidlink" -> activeFeatureFlags.enableVidLinkFallback
@@ -567,7 +576,11 @@ object MultiProviderResolver {
             }
         }
 
-        val sourceMode = activeStreamingSourceMode()
+        val sourceMode = if (bypassOttMirrorMode) {
+            StreamingSourceMode.MULTI_CLOUD
+        } else {
+            activeStreamingSourceMode()
+        }
         if (sourceMode == StreamingSourceMode.OTT_MIRRORS) {
             Log.i(TAG, "StreamingSourceMode=OTT_MIRRORS active — routing '${meta.title}' to OTT Mirror HLS servers")
             OttMirrorStreamResolver.extractStreams(
@@ -581,11 +594,14 @@ object MultiProviderResolver {
             )
             val finalSorted = synchronized(lock) { sortStreams(collectedStreams, preferredServer, preferredAudio) }
             Log.i(TAG, "OTT Mirror resolution complete: ${finalSorted.size} HLS stream(s) found")
-            if (firstEmitted.compareAndSet(false, true) && finalSorted.isNotEmpty()) {
-                val fallbackTop = finalSorted.first()
-                onFirstStream(fallbackTop)
+            if (finalSorted.isNotEmpty()) {
+                if (firstEmitted.compareAndSet(false, true)) {
+                    onFirstStream(finalSorted.first())
+                }
+                return@withContext finalSorted
             }
-            return@withContext finalSorted
+            Log.i(TAG, "OTT Mirror returned 0 fast streams for '${meta.title}' — falling through to cloud mirrors")
+            onStatusUpdate("Session syncing — checking fast cloud mirrors...")
         }
 
         val embedIds = setOf("vidlink", "vidfast")
@@ -945,30 +961,60 @@ object MultiProviderResolver {
         season: Int,
         episode: Int
     ): ResolvedMediaMeta = supervisorScope {
-        var cleanTitle = initialTitle.replace(Regex("""\s*-\s*S\d+E\d+.*"""), "").trim()
+        var cleanTitle = initialTitle
+            .replace(Regex("""\s*-\s*S\d+E\d+.*"""), "")
+            .replace(Regex("""\s*\([S\d:E\d\s-]+\).*"""), "")
+            .trim()
+        var effectiveTmdbId = tmdbId
         var imdbId = ""
         var releaseDate = ""
 
-        val tmdbDetailsJob = async {
+        if (effectiveTmdbId <= 0 && cleanTitle.isNotBlank()) {
             try {
                 if (isTv) {
-                    val details = TmdbApiService.instance.getTvDetails(tmdbId)
-                    if (details.name.isNotBlank()) cleanTitle = details.name
-                    releaseDate = details.firstAirDate.orEmpty()
+                    val tvResults = TmdbApiService.instance.searchTv(query = cleanTitle).results
+                    val best = tvResults.firstOrNull { TitleMatcher.isTitleMatch(cleanTitle, it.name, isTv = true) }
+                        ?: tvResults.firstOrNull()
+                    if (best != null) {
+                        effectiveTmdbId = best.id
+                        if (best.name.isNotBlank()) cleanTitle = best.name
+                        releaseDate = best.firstAirDate.orEmpty()
+                    }
                 } else {
-                    val details = TmdbApiService.instance.getMovieDetails(tmdbId)
+                    val movieResults = TmdbApiService.instance.searchMovies(query = cleanTitle).results
+                    val best = movieResults.firstOrNull { TitleMatcher.isTitleMatch(cleanTitle, it.title, isTv = false) }
+                        ?: movieResults.firstOrNull()
+                    if (best != null) {
+                        effectiveTmdbId = best.id
+                        if (best.title.isNotBlank()) cleanTitle = best.title
+                        releaseDate = best.releaseDate.orEmpty()
+                    }
+                }
+            } catch (_: Exception) {}
+        }
+
+        val tmdbDetailsJob = async {
+            if (effectiveTmdbId <= 0) return@async
+            try {
+                if (isTv) {
+                    val details = TmdbApiService.instance.getTvDetails(effectiveTmdbId)
+                    if (details.name.isNotBlank()) cleanTitle = details.name
+                    if (releaseDate.isBlank()) releaseDate = details.firstAirDate.orEmpty()
+                } else {
+                    val details = TmdbApiService.instance.getMovieDetails(effectiveTmdbId)
                     if (details.title.isNotBlank()) cleanTitle = details.title
-                    releaseDate = details.releaseDate.orEmpty()
+                    if (releaseDate.isBlank()) releaseDate = details.releaseDate.orEmpty()
                 }
             } catch (_: Exception) {}
         }
 
         val externalIdsJob = async {
+            if (effectiveTmdbId <= 0) return@async
             try {
                 val ext = if (isTv) {
-                    TmdbApiService.instance.getTvExternalIds(tmdbId)
+                    TmdbApiService.instance.getTvExternalIds(effectiveTmdbId)
                 } else {
-                    TmdbApiService.instance.getMovieExternalIds(tmdbId)
+                    TmdbApiService.instance.getMovieExternalIds(effectiveTmdbId)
                 }
                 imdbId = ext.imdbId.orEmpty()
             } catch (_: Exception) {}
@@ -978,9 +1024,10 @@ object MultiProviderResolver {
         externalIdsJob.await()
 
         // Fallback to db.wecollege.net proxy if TMDB external_ids or releaseDate wasn't resolved
-        if (imdbId.isBlank() || releaseDate.isBlank()) {
+        if (effectiveTmdbId > 0 && (imdbId.isBlank() || releaseDate.isBlank())) {
             try {
-                val url = "https://db.wecollege.net/3/${if (isTv) "tv" else "movie"}/$tmdbId?append_to_response=external_ids"
+                val proxyBase = ProviderCloudSupport.getDynamicUrl("tmdbProxy", "https://db.wecollege.net").trimEnd('/')
+                val url = "$proxyBase/3/${if (isTv) "tv" else "movie"}/$effectiveTmdbId?append_to_response=external_ids"
                 val req = Request.Builder()
                     .url(url)
                     .header("Referer", "https://www.movy.sx/")
@@ -1005,7 +1052,7 @@ object MultiProviderResolver {
 
         val year = releaseDate.take(4)
         ResolvedMediaMeta(
-            tmdbId = tmdbId,
+            tmdbId = effectiveTmdbId,
             imdbId = imdbId,
             title = cleanTitle.ifBlank { initialTitle },
             year = year,

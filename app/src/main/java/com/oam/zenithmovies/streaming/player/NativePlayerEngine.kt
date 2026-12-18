@@ -1228,8 +1228,11 @@ class NativePlayerEngine(
             streamReferer.contains("moviebox")
 
         if (isMovieBoxInfra) {
-            mergedHeaders["Referer"] = "https://officialmoviebox.com/"
-            mergedHeaders["Origin"] = "https://officialmoviebox.com"
+            val mbOrigin = com.oam.zenithmovies.data.provider.ProviderCloudSupport
+                .getDynamicUrl("moviebox", "https://officialmoviebox.com")
+                .trimEnd('/')
+            mergedHeaders["Referer"] = "$mbOrigin/"
+            mergedHeaders["Origin"] = mbOrigin
         } else if (streamReferer.isNotBlank()) {
             mergedHeaders["Referer"] = streamReferer
             val originVal = mergedHeaders.entries.firstOrNull { it.key.equals("Origin", ignoreCase = true) }?.value
@@ -1241,9 +1244,17 @@ class NativePlayerEngine(
             }
         }
 
-        // 4. Session Cookies (Layer C)
-        val activeCookie = stream.cookie ?: CookieSyncManager.getCookie(stream.url)
+        // 4. Session Cookies (Layer C) — merge without wiping stream-supplied headers (e.g. hd=on, t_hash_t)
+        val explicitHeaderCookie = mergedHeaders.entries
+            .firstOrNull { it.key.equals("Cookie", ignoreCase = true) }
+            ?.value
+        val suppliedCookie = listOfNotNull(
+            explicitHeaderCookie?.takeIf { it.isNotBlank() },
+            stream.cookie?.takeIf { it.isNotBlank() }
+        ).joinToString("; ").takeIf { it.isNotBlank() }
+        val activeCookie = CookieSyncManager.mergeCookieHeaders(stream.url, suppliedCookie)
         if (!activeCookie.isNullOrBlank()) {
+            mergedHeaders.keys.removeAll { it.equals("Cookie", ignoreCase = true) }
             mergedHeaders["Cookie"] = activeCookie
         }
 

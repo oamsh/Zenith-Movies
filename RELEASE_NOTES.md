@@ -1,12 +1,13 @@
 ### What's New
-- **Watch Trailer on Movies & TV Shows**: Added a dedicated Watch Trailer action on Movie and TV Show details screens powered by direct YouTube trailer resolution, automatically matching the currently selected TV season.
-- **Adaptive Poster Ambient Glow & Blur Reflection**: Added poster-sampled ambient color aura and frosted artwork reflection across Home and Details screens, with **Blur Reflection Only (`Reflection`)** and **`Vivid`** pre-selected by default under Appearance & Behavior.
-- **Immersive Sticky Scroll & Scroll Haptics**: Added an optional Immersive Sticky Scroll mode (pins Hero & search bar while feeds scroll smoothly and hides the floating bottom bar during real scroll gestures) plus configurable Scroll Haptics under Haptics & Vibration.
-- **Local Backup & Restore**: Replaced cloud/Google Drive sync with a full offline JSON backup & restore system (`Create Backup` / `Restore Backup`) preserving watch progress, server preferences, reliability stats, and all app settings.
-- **Clean About Footer**: Updated the Settings About section with version/build details and an animated *"Made with ❤️ By Oam"* footer.
+- **Quick OTT / Default Mode Switch on Home**: Added a floating Liquid Glass quick-switch capsule on Home to toggle instantly between **Default Mode** and **OTT Mode**, synced with scroll auto-hide, a visibility setting under Appearance & Behavior, and a stylish transition aura that automatically disables in Performance Mode.
+- **OTT Mode & Unified Live Catalogs**: Stream across dedicated OTT Mirror catalog rows with live **All OTT / Netflix / Prime Video / Disney+** filtering, high-resolution posters, official title logos, clean separation of Movies and TV Shows tabs, and instant cached feed loading.
+- **Watch History in OTT Mode**: Full **Continue Watching** history, episode progress tracking, and Resume / Start Over support inside OTT Mode.
+- **Categorized Settings Hub with Animated Icons**: Reorganized Settings into sleek glass category cards featuring micro-animated icons, live summaries, and dedicated sub-pages.
+- **Custom Seekbars, Material You & Performance Mode**: Added 6 selectable player seekbar styles, dynamic Material You wallpaper accents (supporting Stock Android, HyperOS, OxygenOS, OriginOS & One UI) plus a custom color picker, a Liquid Glass toggle, and a dedicated low-end **Performance Mode**.
+- **Pro Downloader & Cinema Frame-Rate Matching**: Added pre-download size probing, multi-audio & subtitle HLS muxing, Wi-Fi-only download queuing with auto-resume (`Waiting for Wi-Fi`), details-screen stream pre-warming, and automatic display refresh-rate matching during playback.
 
 ### What's Fixed
-- **Accurate Trailer Resolution**: Restricted trailer lookup to YouTube to prevent non-matching short clips and fixed TV series trailer selection to match the active season.
-- **Unlimited Catalog Pagination**: Removed the 10-page cap in the Movies and TV Shows tabs so catalog grids load completely to the end of available pages.
-- **Smart Scroll & Navigation Behavior**: Fixed the floating bottom bar so taps never trigger auto-hide, restoring it immediately when scrolling stops, and cleaned up theme settings for consistent dark mode rendering.
-- **Backup & Permission Cleanup**: Removed Google Drive dependencies, the `GET_ACCOUNTS` permission, and unused cloud key config for a leaner, privacy-first build.
+- **Instant Playback Startup**: Eliminated 30–35 second connecting screen stalls by moving OTT session handshakes to non-blocking background pre-warming.
+- **Fixed 1080p Quality & OTT Subtitles**: Fixed cookie preservation, IPv4 DNS pinning, master playlist audio-only filtering, and subtitle playback errors across adaptive HLS streams.
+- **Fixed OTT Episodes Sheet & Browse Pagination**: Reliable full-season episode listing in the player Episodes drawer, preserved browse pagination when returning from details, smooth top-of-page loads, and accurate movie/series titles.
+- **Consistent Accent & Remote Server Config**: Propagated custom/Material You accent colors across all Player controls and seekbars, and configured remote mirror updates (`remote-config.json`) across Default and OTT modes so server changes roll out without needing a new APK.

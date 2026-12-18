@@ -123,7 +123,8 @@ internal object GofileExtractor {
         val token = getOrFetchAccountToken(httpClient, forceRefreshToken) ?: return ContentAttempt(null, false)
         val websiteToken = getOrFetchWebsiteToken(httpClient, token)
 
-        val url = "$GOFILE_API/contents/$contentId" +
+        val apiBase = ProviderCloudSupport.getDynamicUrl("gofileApi", GOFILE_API).trimEnd('/')
+        val url = "$apiBase/contents/$contentId" +
             "?contentFilter=&page=1&pageSize=1000&sortField=name&sortDirection=1"
         val req = Request.Builder()
             .url(url)
@@ -193,8 +194,9 @@ internal object GofileExtractor {
         if (!forceRefresh) {
             cachedAccountToken?.let { return@withLock it }
         }
+        val apiBase = ProviderCloudSupport.getDynamicUrl("gofileApi", GOFILE_API).trimEnd('/')
         val req = Request.Builder()
-            .url("$GOFILE_API/accounts")
+            .url("$apiBase/accounts")
             .post("{}".toRequestBody("application/json".toMediaType()))
             .header("User-Agent", USER_AGENT)
             .header("Origin", "https://gofile.io")
@@ -241,8 +243,9 @@ internal object GofileExtractor {
         cachedWtScript?.let {
             if ((now - cachedWtScriptFetchedAt) < WT_CACHE_TTL_MS) return it
         }
+        val wtUrl = ProviderCloudSupport.getDynamicUrl("gofileWtJs", GOFILE_WT_URL)
         val req = Request.Builder()
-            .url(GOFILE_WT_URL)
+            .url(wtUrl)
             .header("User-Agent", USER_AGENT)
             .header("Referer", "https://gofile.io/")
             .build()

@@ -81,8 +81,10 @@ import compose.icons.tablericons.ArrowLeft
 import compose.icons.tablericons.Download
 import compose.icons.tablericons.PlayerPlay
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 
 @Composable
 fun ProviderDetailsScreen(
@@ -141,22 +143,75 @@ fun ProviderDetailsScreen(
         isLoading = true
         errorMessage = null
         scope.launch {
-            val loaded = runCatching {
-                VegaProviderRepository.getMetaFast(providerId, postLink)
-            }.getOrElse { err ->
-                errorMessage = err.message ?: "Failed to load details from $providerDisplayName"
-                null
-            }
-            metaInfo = loaded
-            selectedGroupIndex = 0
-            isLoading = false
-            if (loaded != null && (loaded.tmdbId == null || loaded.logoUrl.isBlank())) {
-                val upgraded = runCatching {
-                    VegaProviderRepository.enrichMetaArtwork(providerId, loaded)
+            val liveDeferred = async(Dispatchers.IO) {
+                runCatching {
+                    VegaProviderRepository.getMetaFast(providerId, postLink)
                 }.getOrNull()
-                if (upgraded != null && metaInfo?.link == upgraded.link) {
-                    metaInfo = upgraded
+            }
+
+            // Never freeze Details for 30-35s waiting on upstream session verification;
+            // show rich TMDB/card fallback details immediately if live provider fetch exceeds 1.5s.
+            val fastLive = withTimeoutOrNull(1_500L) { liveDeferred.await() }
+            if (fastLive != null) {
+                metaInfo = fastLive
+                selectedGroupIndex = 0
+                isLoading = false
+                if (fastLive.tmdbId == null || fastLive.logoUrl.isBlank()) {
+                    val upgraded = runCatching {
+                        VegaProviderRepository.enrichMetaArtwork(providerId, fastLive)
+                    }.getOrNull()
+                    if (upgraded != null && metaInfo?.link == upgraded.link) {
+                        metaInfo = upgraded
+                    }
                 }
+                return@launch
+            }
+
+            val fallback = runCatching {
+                VegaProviderRepository.getTmdbFallbackMeta(
+                    providerId = providerId,
+                    link = postLink,
+                    titleHint = initialTitle,
+                    posterHint = initialPosterUrl
+                )
+            }.getOrNull()
+            if (fallback != null) {
+                metaInfo = fallback
+                selectedGroupIndex = 0
+                isLoading = false
+            }
+
+            val eventualLive = liveDeferred.await()
+            if (eventualLive != null) {
+                val mergedLive = eventualLive.let { live ->
+                    val currentFb = fallback
+                    if (currentFb != null) {
+                        live.copy(
+                            posterUrl = currentFb.posterUrl.ifBlank { live.posterUrl },
+                            backdropUrl = currentFb.backdropUrl.ifBlank { live.backdropUrl },
+                            logoUrl = currentFb.logoUrl.ifBlank { live.logoUrl },
+                            tmdbId = live.tmdbId ?: currentFb.tmdbId
+                        )
+                    } else {
+                        live
+                    }
+                }
+                metaInfo = mergedLive
+                selectedGroupIndex = 0
+                isLoading = false
+                if (mergedLive.tmdbId == null || mergedLive.logoUrl.isBlank()) {
+                    val upgraded = runCatching {
+                        VegaProviderRepository.enrichMetaArtwork(providerId, mergedLive)
+                    }.getOrNull()
+                    if (upgraded != null && metaInfo?.link == upgraded.link) {
+                        metaInfo = upgraded
+                    }
+                }
+            } else {
+                if (metaInfo == null) {
+                    errorMessage = "Failed to load details from $providerDisplayName"
+                }
+                isLoading = false
             }
         }
     }
@@ -216,7 +271,8 @@ fun ProviderDetailsScreen(
         displayTitle: String,
         season: Int = 1,
         episode: Int = 1,
-        epTitle: String? = null
+        epTitle: String? = null,
+        totalEps: Int = episodes.size.coerceAtLeast(1)
     ) {
         if (streamLink.isBlank()) {
             ZenithToastManager.show(context, "No stream link available")
@@ -235,7 +291,10 @@ fun ProviderDetailsScreen(
             episode = episode,
             episodeTitle = epTitle,
             posterUrl = info?.posterUrl?.ifBlank { initialPosterUrl } ?: initialPosterUrl,
-            backdropUrl = info?.backdropUrl?.ifBlank { info.posterUrl } ?: initialPosterUrl
+            backdropUrl = info?.backdropUrl?.ifBlank { info.posterUrl } ?: initialPosterUrl,
+            tmdbId = info?.tmdbId ?: -1,
+            postLink = info?.link?.ifBlank { postLink } ?: postLink,
+            totalEpisodes = totalEps.coerceAtLeast(1)
         )
     }
 
@@ -438,13 +497,18 @@ fun ProviderDetailsScreen(
                             onClick = {
                                 ZenithHaptics.click(context)
                                 if (firstEp != null) {
+                                    val seasonNum = com.oam.zenithmovies.streaming.player.ProviderEpisodeMapper
+                                        .extractSeasonNumber(activeGroup?.title.orEmpty(), selectedGroupIndex)
+                                    val epNum = com.oam.zenithmovies.streaming.player.ProviderEpisodeMapper
+                                        .extractEpisodeNumber(firstEp, 1)
                                     launchPlayback(
                                         streamLink = firstEp.link,
                                         streamType = "series",
                                         displayTitle = "$resolvedTitle - ${firstEp.title}",
-                                        season = selectedGroupIndex + 1,
-                                        episode = 1,
-                                        epTitle = firstEp.title
+                                        season = seasonNum,
+                                        episode = epNum,
+                                        epTitle = firstEp.title,
+                                        totalEps = episodes.size
                                     )
                                 } else if (primaryDirect != null) {
                                     launchPlayback(
@@ -589,13 +653,18 @@ fun ProviderDetailsScreen(
                                         .fillMaxWidth()
                                         .clickable {
                                             ZenithHaptics.click(context)
+                                            val seasonNum = com.oam.zenithmovies.streaming.player.ProviderEpisodeMapper
+                                                .extractSeasonNumber(activeGroup?.title.orEmpty(), selectedGroupIndex)
+                                            val epNum = com.oam.zenithmovies.streaming.player.ProviderEpisodeMapper
+                                                .extractEpisodeNumber(ep, epIdx + 1)
                                             launchPlayback(
                                                 streamLink = ep.link,
                                                 streamType = "series",
                                                 displayTitle = "$resolvedTitle - ${ep.title}",
-                                                season = selectedGroupIndex + 1,
-                                                episode = epIdx + 1,
-                                                epTitle = ep.title
+                                                season = seasonNum,
+                                                episode = epNum,
+                                                epTitle = ep.title,
+                                                totalEps = episodes.size
                                             )
                                         }
                                 ) {

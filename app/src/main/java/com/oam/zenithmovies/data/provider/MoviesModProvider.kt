@@ -422,10 +422,12 @@ object MoviesModProvider {
             }
 
             // Step 1: GET initial URL -> _lp_http
+            val modRef = ProviderCloudSupport.getDynamicUrl("moviesmodReferer", "https://moviesmod.ai.in")
+                .trimEnd('/') + "/"
             val req1 = Request.Builder()
                 .url(initialUrl)
                 .header("User-Agent", ProviderCloudSupport.DESKTOP_USER_AGENT)
-                .header("Referer", "https://moviesmod.ai.in/")
+                .header("Referer", modRef)
                 .build()
             var html1 = ""
             activeClient().newCall(req1).execute().use { resp ->
@@ -591,7 +593,9 @@ object MoviesModProvider {
 
         var fileUrl = driveUrl
         if (driveUrl.contains("/r?")) {
-            val rHtml = fetchHtml(driveUrl, referer = "https://en.thenaukriadda.in/").orEmpty()
+            val redirectRef = ProviderCloudSupport.getDynamicUrl("moviesmodDriveReferer", "https://en.thenaukriadda.in")
+                .trimEnd('/') + "/"
+            val rHtml = fetchHtml(driveUrl, referer = redirectRef).orEmpty()
             val next = Regex("""location\.replace\(["']([^"']+)["']\)""").find(rHtml)?.groupValues?.getOrNull(1)
             if (!next.isNullOrBlank()) {
                 ProviderCloudSupport.resolveAbsoluteUrl(next.replace("\\", ""), driveUrl)?.let { fileUrl = it }

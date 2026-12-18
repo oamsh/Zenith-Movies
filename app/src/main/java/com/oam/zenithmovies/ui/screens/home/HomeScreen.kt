@@ -1,13 +1,23 @@
 package com.oam.zenithmovies.ui.screens.home
 
 import android.os.Build
+import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.EnterTransition
+import androidx.compose.animation.ExitTransition
+import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
+import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -55,6 +65,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import compose.icons.TablerIcons
 import compose.icons.tablericons.ChevronRight
+import compose.icons.tablericons.DeviceTv
 import compose.icons.tablericons.InfoCircle
 import compose.icons.tablericons.PlayerPlay
 import compose.icons.tablericons.Refresh
@@ -216,6 +227,62 @@ fun HomeScreen(
     val continueWatchingList by watchProgressRepo.continueWatchingList.collectAsState()
     var resumeTargetItem by remember { mutableStateOf<WatchProgressItem?>(null) }
 
+    val openWatchHistoryInfo: (WatchProgressItem) -> Unit = { item ->
+        val pId = item.providerId?.takeIf { it.isNotBlank() }
+        val pPostLink = item.providerPostLink?.takeIf { it.isNotBlank() }
+        if (pId != null && pPostLink != null) {
+            onVegaPostClick(
+                VegaPost(
+                    title = item.title,
+                    link = pPostLink,
+                    imageUrl = item.posterUrl.orEmpty(),
+                    providerId = pId
+                )
+            )
+        } else if (item.tmdbId > 0) {
+            if (item.isTv) onTvClick(item.tmdbId) else onMovieClick(item.tmdbId)
+        }
+    }
+
+    val launchWatchHistoryPlayback: (WatchProgressItem, Long) -> Unit = { item, startPosMs ->
+        val pId = item.providerId?.takeIf { it.isNotBlank() }
+        val pStreamLink = item.providerStreamLink?.takeIf { it.isNotBlank() }
+        if (pId != null && pStreamLink != null) {
+            PlayerActivity.launchProviderOnly(
+                context = context,
+                providerId = pId,
+                streamLink = pStreamLink,
+                streamType = item.providerStreamType?.takeIf { it.isNotBlank() }
+                    ?: if (item.isTv) "series" else "movie",
+                title = if (item.isTv) "${item.title} - S${item.season}E${item.episode}" else item.title,
+                cleanTitle = item.title,
+                isTv = item.isTv,
+                season = item.season,
+                episode = item.episode,
+                episodeTitle = item.episodeTitle,
+                posterUrl = item.posterUrl,
+                backdropUrl = item.backdropUrl ?: item.posterUrl,
+                tmdbId = item.tmdbId,
+                postLink = item.providerPostLink,
+                totalEpisodes = item.totalEpisodes.coerceAtLeast(1),
+                startPositionMs = startPosMs
+            )
+        } else if (item.tmdbId > 0) {
+            PlayerActivity.launch(
+                context = context,
+                tmdbId = item.tmdbId,
+                title = item.title,
+                isTv = item.isTv,
+                season = item.season,
+                episode = item.episode,
+                startPositionMs = startPosMs,
+                posterUrl = item.posterUrl,
+                backdropUrl = item.backdropUrl,
+                episodeTitle = item.episodeTitle
+            )
+        }
+    }
+
     val nestedScrollConnection = remember {
         object : NestedScrollConnection {
             override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset {
@@ -297,14 +364,28 @@ fun HomeScreen(
         if (item.isTv) onTvClick(item.id) else onMovieClick(item.id)
     }
 
-    val initialSkeletonLoading = if (isSingleProviderMode) {
-        isLoading && providerRows.isEmpty()
-    } else {
-        isLoading && featuredItems.isEmpty()
-    }
-    if (initialSkeletonLoading) {
-        HomeScreenSkeleton()
-        return
+    val modeTransitionEnabled = PerformanceModePolicy.effectiveModeTransitionEnabled(zenithColors.performanceMode)
+    var previousModeProviderId by remember { mutableStateOf(activeProviderId) }
+    val modeAuraProgress = remember { Animatable(0f) }
+    var transitionTargetIsOtt by remember { mutableStateOf(activeProviderId != CatalogProviderManager.ALL_DEFAULT) }
+
+    LaunchedEffect(activeProviderId, modeTransitionEnabled) {
+        if (activeProviderId != previousModeProviderId) {
+            val switchedToOtt = activeProviderId != CatalogProviderManager.ALL_DEFAULT
+            previousModeProviderId = activeProviderId
+            transitionTargetIsOtt = switchedToOtt
+            activeHeroImageUrl = null
+            runCatching { lazyListState.scrollToItem(0) }
+            if (modeTransitionEnabled) {
+                modeAuraProgress.snapTo(1f)
+                modeAuraProgress.animateTo(
+                    targetValue = 0f,
+                    animationSpec = tween(durationMillis = 620, easing = FastOutSlowInEasing)
+                )
+            } else {
+                modeAuraProgress.snapTo(0f)
+            }
+        }
     }
 
     val homeContentBackdrop = rememberLayerBackdrop()
@@ -352,14 +433,49 @@ fun HomeScreen(
             .fillMaxSize()
             .background(zenithColors.background)
     ) {
-        // Pull to refresh container for entire Home screen
-        PullToRefreshBox(
-            isRefreshing = isRefreshing,
-            onRefresh = { viewModel.loadHomeFeed(forceRefresh = true) },
-            modifier = Modifier
-                .fillMaxSize()
-                .layerBackdrop(homeContentBackdrop)
-        ) {
+        AnimatedContent(
+            targetState = activeProviderId,
+            transitionSpec = {
+                if (!modeTransitionEnabled) {
+                    EnterTransition.None togetherWith ExitTransition.None
+                } else {
+                    val enteringOtt = targetState != CatalogProviderManager.ALL_DEFAULT
+                    val enterAnim = slideInVertically(
+                        animationSpec = tween(durationMillis = 380, easing = FastOutSlowInEasing),
+                        initialOffsetY = { fullH -> if (enteringOtt) fullH / 10 else -fullH / 10 }
+                    ) + scaleIn(
+                        initialScale = 0.94f,
+                        animationSpec = tween(durationMillis = 380, easing = FastOutSlowInEasing)
+                    ) + fadeIn(animationSpec = tween(durationMillis = 340))
+
+                    val exitAnim = scaleOut(
+                        targetScale = 1.04f,
+                        animationSpec = tween(durationMillis = 280, easing = FastOutSlowInEasing)
+                    ) + fadeOut(animationSpec = tween(durationMillis = 240))
+
+                    enterAnim.togetherWith(exitAnim)
+                }
+            },
+            label = "HomeCatalogModeTransition",
+            modifier = Modifier.fillMaxSize()
+        ) { modeId ->
+            val modeIsSingleProvider = modeId != CatalogProviderManager.ALL_DEFAULT
+            val modeIsSkeletonLoading = if (modeIsSingleProvider) {
+                isLoading && providerRows.isEmpty()
+            } else {
+                isLoading && featuredItems.isEmpty()
+            }
+            if (modeIsSkeletonLoading) {
+                HomeScreenSkeleton()
+            } else {
+                // Pull to refresh container for entire Home screen
+                PullToRefreshBox(
+                    isRefreshing = isRefreshing,
+                    onRefresh = { viewModel.loadHomeFeed(forceRefresh = true) },
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .layerBackdrop(homeContentBackdrop)
+                ) {
             AmbientPosterBackdropLayer(
                 imageUrl = activeHeroImageUrl,
                 config = ambientConfig,
@@ -482,6 +598,28 @@ fun HomeScreen(
                                         }
                                     }
                                 }
+                            }
+                        }
+                    }
+
+                    val providerContinueWatchingList = WatchProgressRepository.filterForCatalogMode(
+                        items = continueWatchingList,
+                        activeCatalogProviderId = activeProviderId,
+                        selectedOttPlatformId = selectedOttPlatform?.providerId
+                    )
+                    if (providerContinueWatchingList.isNotEmpty()) {
+                        item(key = "ott_continue_watching_${activeProviderId}_${selectedOttPlatform?.providerId ?: "all"}") {
+                            StickySheetRowContainer(
+                                immersiveStickyScroll = immersiveStickyScroll && hasProviderHero,
+                                sheetSurfaceAlpha = sheetSurfaceAlpha,
+                                collapseProgress = stickyCollapseProgress,
+                                showFeatherCap = false
+                            ) {
+                                ContinueWatchingRow(
+                                    items = providerContinueWatchingList,
+                                    onInfoClick = openWatchHistoryInfo,
+                                    onCardClick = { item -> resumeTargetItem = item }
+                                )
                             }
                         }
                     }
@@ -642,7 +780,11 @@ fun HomeScreen(
                         }
 
                         RemoteUiConfig.SECTION_CONTINUE_WATCHING -> {
-                            if (continueWatchingList.isNotEmpty()) {
+                            val defaultContinueWatchingList = WatchProgressRepository.filterForCatalogMode(
+                                items = continueWatchingList,
+                                activeCatalogProviderId = CatalogProviderManager.ALL_DEFAULT
+                            )
+                            if (defaultContinueWatchingList.isNotEmpty()) {
                                 val showFeatherCap = !isFirstSheetCapRendered && heroVisibleInOrder
                                 isFirstSheetCapRendered = true
                                 item(key = "section_continue_watching") {
@@ -653,10 +795,8 @@ fun HomeScreen(
                                         showFeatherCap = showFeatherCap
                                     ) {
                                         ContinueWatchingRow(
-                                            items = continueWatchingList,
-                                            onInfoClick = { item ->
-                                                if (item.isTv) onTvClick(item.tmdbId) else onMovieClick(item.tmdbId)
-                                            },
+                                            items = defaultContinueWatchingList,
+                                            onInfoClick = openWatchHistoryInfo,
                                             onCardClick = { item ->
                                                 resumeTargetItem = item
                                             }
@@ -749,6 +889,17 @@ fun HomeScreen(
                 }
                 }
             }
+                }
+            }
+        }
+
+        if (modeTransitionEnabled && modeAuraProgress.value > 0.01f) {
+            HomeModeTransitionEffectOverlay(
+                progress = modeAuraProgress.value,
+                isOttMode = transitionTargetIsOtt,
+                backdrop = homeContentBackdrop,
+                accentColor = accentColor
+            )
         }
 
         // Subtle feathered header backing beneath fixed search bar as scrolled rows pass underneath
@@ -996,36 +1147,104 @@ fun HomeScreen(
                 onResume = {
                     val item = targetItem
                     resumeTargetItem = null
-                    PlayerActivity.launch(
-                        context = context,
-                        tmdbId = item.tmdbId,
-                        title = item.title,
-                        isTv = item.isTv,
-                        season = item.season,
-                        episode = item.episode,
-                        startPositionMs = item.lastPositionMs,
-                        posterUrl = item.posterUrl,
-                        backdropUrl = item.backdropUrl,
-                        episodeTitle = item.episodeTitle
-                    )
+                    launchWatchHistoryPlayback(item, item.lastPositionMs)
                 },
                 onStartOver = {
                     val item = targetItem
                     resumeTargetItem = null
-                    PlayerActivity.launch(
-                        context = context,
-                        tmdbId = item.tmdbId,
-                        title = item.title,
-                        isTv = item.isTv,
-                        season = item.season,
-                        episode = item.episode,
-                        startPositionMs = 0L,
-                        posterUrl = item.posterUrl,
-                        backdropUrl = item.backdropUrl,
-                        episodeTitle = item.episodeTitle
-                    )
+                    launchWatchHistoryPlayback(item, 0L)
                 }
             )
+        }
+    }
+}
+
+@Composable
+private fun HomeModeTransitionEffectOverlay(
+    progress: Float,
+    isOttMode: Boolean,
+    backdrop: com.kyant.backdrop.Backdrop,
+    accentColor: Color
+) {
+    val zenithColors = ZenithTheme.colors
+    // Bell-shaped envelope for quick rise & smooth silk fade
+    val envelope = kotlin.math.sin((1f - progress) * Math.PI).toFloat().coerceIn(0f, 1f)
+    val badgeScale = lerp(0.88f, 1.02f, 1f - progress)
+    val badgeShape = RoundedCornerShape(28.dp)
+
+    Box(
+        contentAlignment = Alignment.Center,
+        modifier = Modifier
+            .fillMaxSize()
+            .zIndex(8f)
+            .graphicsLayer { alpha = envelope }
+    ) {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(
+                    Brush.verticalGradient(
+                        colors = listOf(
+                            accentColor.copy(alpha = 0.20f),
+                            Color.Black.copy(alpha = 0.34f),
+                            accentColor.copy(alpha = 0.14f)
+                        )
+                    )
+                )
+        )
+
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+            modifier = Modifier
+                .graphicsLayer {
+                    scaleX = badgeScale
+                    scaleY = badgeScale
+                }
+                .liquidGlassSurface(
+                    backdrop = backdrop,
+                    shape = badgeShape,
+                    blurRadius = 18.dp,
+                    refractionHeight = 12.dp,
+                    refractionAmount = 22.dp,
+                    surfaceTint = Color(0xFF141622).copy(alpha = 0.68f),
+                    fallbackTint = Color(0xFF141622).copy(alpha = 0.94f),
+                    highlightAlpha = 0.72f,
+                    shadowRadius = 24.dp,
+                    shadowAlpha = 0.55f,
+                    innerShadowColor = accentColor.copy(alpha = 0.28f)
+                )
+                .border(BorderStroke(1.2.dp, accentColor.copy(alpha = 0.65f)), badgeShape)
+                .padding(horizontal = 20.dp, vertical = 13.dp)
+        ) {
+            Box(
+                contentAlignment = Alignment.Center,
+                modifier = Modifier
+                    .size(34.dp)
+                    .clip(CircleShape)
+                    .background(accentColor.copy(alpha = 0.22f))
+                    .border(1.dp, accentColor.copy(alpha = 0.55f), CircleShape)
+            ) {
+                Icon(
+                    imageVector = TablerIcons.DeviceTv,
+                    contentDescription = null,
+                    tint = accentColor,
+                    modifier = Modifier.size(18.dp)
+                )
+            }
+            Column {
+                Text(
+                    text = if (isOttMode) "OTT Mode" else "Default Mode",
+                    color = zenithColors.textPrimary,
+                    fontSize = 15.sp,
+                    fontWeight = FontWeight.Bold
+                )
+                Text(
+                    text = if (isOttMode) "Netflix · Prime Video · Disney+" else "Unified TMDB Multi-Cloud",
+                    color = zenithColors.textSecondary,
+                    fontSize = 11.5.sp
+                )
+            }
         }
     }
 }
@@ -1566,7 +1785,7 @@ private fun ContinueWatchingRow(
             contentPadding = PaddingValues(horizontal = 16.dp),
             horizontalArrangement = Arrangement.spacedBy(12.dp)
         ) {
-            items(items, key = { "${it.tmdbId}_${it.isTv}_${it.season}_${it.episode}" }) { item ->
+            items(items, key = { WatchProgressRepository.itemStorageKey(it) }) { item ->
                 ContinueWatchingCard(
                     item = item,
                     onInfoClick = { onInfoClick(item) },

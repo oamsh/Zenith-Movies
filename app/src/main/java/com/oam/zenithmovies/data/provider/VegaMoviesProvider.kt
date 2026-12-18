@@ -99,8 +99,14 @@ object VegaMoviesProvider {
     }
 
     private suspend fun refreshDynamicUrlsIfNeeded(): Unit = withContext(Dispatchers.IO) {
+        val remoteVega = ProviderCloudSupport.getRemoteServerConfig().providerUrls["Vega"]
+            ?: ProviderCloudSupport.getRemoteServerConfig().providerUrls["vega"]
+        val remoteDrive = ProviderCloudSupport.getRemoteServerConfig().providerUrls["drive"]
+            ?: ProviderCloudSupport.getRemoteServerConfig().providerUrls["moviesdrive"]
         val now = System.currentTimeMillis()
-        if (cachedDynamicBaseUrl != null && cachedDynamicDriveBaseUrl != null && now < cacheExpiryTime) {
+        if (remoteVega == null && remoteDrive == null &&
+            cachedDynamicBaseUrl != null && cachedDynamicDriveBaseUrl != null && now < cacheExpiryTime
+        ) {
             return@withContext
         }
         try {
@@ -278,7 +284,8 @@ object VegaMoviesProvider {
 
             var searchJsonStr: String? = null
             val dynamicBase = getDynamicBaseUrl()
-            val mirrorsToTry = mirrorsOverride ?: (listOf(dynamicBase) + MIRROR_URLS).distinct()
+            val remoteMirrors = ProviderCloudSupport.getRemoteServerConfig().vegaMirrors
+            val mirrorsToTry = mirrorsOverride ?: (remoteMirrors + listOf(dynamicBase) + MIRROR_URLS).distinct()
             var activeBase = mirrorsToTry.firstOrNull() ?: dynamicBase
 
             for (mirror in mirrorsToTry) {
@@ -652,7 +659,8 @@ object VegaMoviesProvider {
             var searchJsonStr: String? = null
             val driveMirrorsToTry = driveMirrorsOverride ?: run {
                 val dynamicDrive = getDynamicDriveBaseUrl()
-                (listOf(dynamicDrive) + DRIVE_MIRRORS).distinct()
+                val remoteDriveMirrors = ProviderCloudSupport.getRemoteServerConfig().driveMirrors
+                (remoteDriveMirrors + listOf(dynamicDrive) + DRIVE_MIRRORS).distinct()
             }
             var activeBase = driveMirrorsToTry.firstOrNull() ?: DRIVE_MIRRORS.first()
 
