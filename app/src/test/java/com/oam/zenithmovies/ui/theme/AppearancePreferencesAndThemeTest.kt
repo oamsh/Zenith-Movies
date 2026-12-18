@@ -7,6 +7,8 @@ import com.oam.zenithmovies.data.repository.AppearancePreferencesConfig
 import com.oam.zenithmovies.data.repository.AppearancePreferencesManager
 import com.oam.zenithmovies.data.repository.PerformanceModePolicy
 import com.oam.zenithmovies.data.repository.PlayerSeekbarStyle
+import com.oam.zenithmovies.data.repository.ScrollAnimationStyle
+import com.oam.zenithmovies.ui.common.ScrollAnimationMath
 import com.oam.zenithmovies.ui.screens.main.SmartScrollBehaviorTracker
 import com.oam.zenithmovies.ui.screens.player.waveformAmplitudeAt
 import org.junit.Assert.assertEquals
@@ -167,5 +169,108 @@ class AppearancePreferencesAndThemeTest {
             "OTT/Default transition must be disabled when Performance Mode is enabled",
             PerformanceModePolicy.effectiveModeTransitionEnabled(performanceMode = true)
         )
+    }
+
+    @Test
+    fun scrollAnimations_stylesPrefsAndPerformanceModeMathWorkCleanly() {
+        val defaults = AppearancePreferencesConfig()
+        assertTrue(defaults.scrollAnimationsEnabled)
+        assertEquals(ScrollAnimationStyle.SILK_SCALE, defaults.scrollAnimationStyle)
+
+        assertEquals(4, ScrollAnimationStyle.entries.size)
+        ScrollAnimationStyle.entries.forEach { style ->
+            assertEquals(style, ScrollAnimationStyle.fromId(style.id))
+            assertTrue(style.displayName.isNotBlank())
+            assertTrue(style.shortLabel.isNotBlank())
+        }
+        assertEquals(ScrollAnimationStyle.SILK_SCALE, ScrollAnimationStyle.fromId("unknown"))
+
+        val parsed = AppearancePreferencesManager.parseConfig(
+            immersiveStickyScroll = false,
+            scrollAnimationsEnabled = false,
+            scrollAnimationStyleId = ScrollAnimationStyle.DEPTH_PERSPECTIVE.id
+        )
+        assertFalse(parsed.scrollAnimationsEnabled)
+        assertEquals(ScrollAnimationStyle.DEPTH_PERSPECTIVE, parsed.scrollAnimationStyle)
+
+        assertTrue(PerformanceModePolicy.effectiveScrollAnimationsEnabled(true, performanceMode = false))
+        assertFalse(PerformanceModePolicy.effectiveScrollAnimationsEnabled(true, performanceMode = true))
+        assertFalse(PerformanceModePolicy.effectiveScrollAnimationsEnabled(false, performanceMode = false))
+
+        // At rest (motionFactor = 0f), all transforms must stay neutral
+        val resting = ScrollAnimationMath.computeHorizontalTransform(
+            itemCenterPx = 0f,
+            viewportStartPx = 0f,
+            viewportEndPx = 1000f,
+            motionFactor = 0f,
+            style = ScrollAnimationStyle.CAROUSEL_DECK
+        )
+        assertEquals(1f, resting.scale, 0.0001f)
+        assertEquals(1f, resting.alpha, 0.0001f)
+        assertEquals(0f, resting.rotationZ, 0.0001f)
+
+        // During horizontal scroll near edge (motionFactor = 1f), center is crisp and edge transforms cleanly
+        val centerCard = ScrollAnimationMath.computeHorizontalTransform(
+            itemCenterPx = 500f,
+            viewportStartPx = 0f,
+            viewportEndPx = 1000f,
+            motionFactor = 1f,
+            style = ScrollAnimationStyle.DEPTH_PERSPECTIVE
+        )
+        val edgeCard = ScrollAnimationMath.computeHorizontalTransform(
+            itemCenterPx = 950f,
+            viewportStartPx = 0f,
+            viewportEndPx = 1000f,
+            motionFactor = 1f,
+            style = ScrollAnimationStyle.DEPTH_PERSPECTIVE
+        )
+        assertEquals(1f, centerCard.scale, 0.0001f)
+        assertTrue(edgeCard.scale < 0.95f)
+        assertTrue(edgeCard.rotationY < 0f)
+
+        // Vertical scroll leaves center flat and animates items exiting top/bottom edge
+        val verticalMiddle = ScrollAnimationMath.computeVerticalTransform(
+            itemTopPx = 450f,
+            itemBottomPx = 650f,
+            viewportStartPx = 0f,
+            viewportEndPx = 1200f,
+            motionFactor = 1f,
+            style = ScrollAnimationStyle.SILK_SCALE
+        )
+        val verticalTopEdge = ScrollAnimationMath.computeVerticalTransform(
+            itemTopPx = -40f,
+            itemBottomPx = 120f,
+            viewportStartPx = 0f,
+            viewportEndPx = 1200f,
+            motionFactor = 1f,
+            style = ScrollAnimationStyle.SILK_SCALE
+        )
+        assertEquals(1f, verticalMiddle.scale, 0.0001f)
+        assertTrue(verticalTopEdge.scale < verticalMiddle.scale)
+        assertTrue(verticalTopEdge.alpha < 1f)
+
+        // Details hero poster scroll fade-out / fade-in math
+        val posterTop = ScrollAnimationMath.computeDetailsPosterTransform(
+            scrollOffsetPx = 0f,
+            heroHeightPx = 1000f
+        )
+        assertEquals(1f, posterTop.alpha, 0.0001f)
+        assertEquals(1f, posterTop.scale, 0.0001f)
+        assertEquals(0f, posterTop.blurRadiusPx, 0.0001f)
+
+        val posterMidScroll = ScrollAnimationMath.computeDetailsPosterTransform(
+            scrollOffsetPx = 425f,
+            heroHeightPx = 1000f
+        )
+        assertTrue(posterMidScroll.alpha in 0.4f..0.6f)
+        assertTrue(posterMidScroll.scale > 1.03f)
+        assertTrue(posterMidScroll.translationY > 100f)
+        assertTrue(posterMidScroll.blurRadiusPx > 5f)
+
+        val posterScrolledPast = ScrollAnimationMath.computeDetailsPosterTransform(
+            scrollOffsetPx = 950f,
+            heroHeightPx = 1000f
+        )
+        assertEquals(0f, posterScrolledPast.alpha, 0.0001f)
     }
 }

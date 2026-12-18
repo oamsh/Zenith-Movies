@@ -25,6 +25,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -77,6 +78,9 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.oam.zenithmovies.core.haptics.ZenithHaptics
 import com.oam.zenithmovies.data.repository.AppearancePreferencesManager
+import com.oam.zenithmovies.ui.common.animatedVerticalItem
+import com.oam.zenithmovies.ui.common.rememberEffectiveScrollAnimationConfig
+import com.oam.zenithmovies.ui.common.rememberScrollMotionState
 import com.oam.zenithmovies.ui.screens.main.floatingBottomBarClearance
 import com.oam.zenithmovies.streaming.download.DownloadMetadataManager
 import com.oam.zenithmovies.streaming.download.DownloadTracker
@@ -378,7 +382,14 @@ fun DownloadsScreen(
             }
         }
 
+        val downloadsListState = rememberLazyListState()
+        val scrollAnimConfig = rememberEffectiveScrollAnimationConfig()
+        val downloadsScrollMotion = rememberScrollMotionState(
+            isScrollInProgress = downloadsListState.isScrollInProgress,
+            enabled = scrollAnimConfig.enabled
+        )
         LazyColumn(
+            state = downloadsListState,
             modifier = Modifier.fillMaxSize(),
             contentPadding = PaddingValues(start = 16.dp, end = 16.dp, bottom = floatingBottomBarClearance()),
             verticalArrangement = Arrangement.spacedBy(16.dp)
@@ -397,11 +408,22 @@ fun DownloadsScreen(
                 }
 
                 items(activeDownloads, key = { it.downloadId }) { download ->
-                    ActiveDownloadCard(
-                        download = download,
-                        onTogglePause = { DownloadTracker.togglePause(context, download.downloadId) },
-                        onCancel = { DownloadTracker.cancel(context, download.downloadId) }
-                    )
+                    Box(
+                        modifier = Modifier.animatedVerticalItem(
+                            listState = downloadsListState,
+                            itemKey = download.downloadId,
+                            itemIndex = -1,
+                            motionState = downloadsScrollMotion,
+                            enabled = scrollAnimConfig.enabled,
+                            style = scrollAnimConfig.style
+                        )
+                    ) {
+                        ActiveDownloadCard(
+                            download = download,
+                            onTogglePause = { DownloadTracker.togglePause(context, download.downloadId) },
+                            onCancel = { DownloadTracker.cancel(context, download.downloadId) }
+                        )
+                    }
                 }
             }
 
@@ -452,6 +474,14 @@ fun DownloadsScreen(
                         ),
                         modifier = Modifier
                             .fillMaxWidth()
+                            .animatedVerticalItem(
+                                listState = downloadsListState,
+                                itemKey = movie.path,
+                                itemIndex = -1,
+                                motionState = downloadsScrollMotion,
+                                enabled = scrollAnimConfig.enabled,
+                                style = scrollAnimConfig.style
+                            )
                             .clickable(enabled = selectionMode) {
                                 ZenithHaptics.tick(context)
                                 selectedPaths = if (isChecked) selectedPaths - movie.path else selectedPaths + movie.path

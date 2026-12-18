@@ -87,6 +87,11 @@ object PerformanceModePolicy {
 
     fun effectiveModeTransitionEnabled(performanceMode: Boolean): Boolean = !performanceMode
 
+    fun effectiveScrollAnimationsEnabled(
+        userScrollAnimationsEnabled: Boolean,
+        performanceMode: Boolean
+    ): Boolean = !performanceMode && userScrollAnimationsEnabled
+
     fun isLowEndDeviceRecommended(
         totalRamBytes: Long,
         isLowRamDevice: Boolean

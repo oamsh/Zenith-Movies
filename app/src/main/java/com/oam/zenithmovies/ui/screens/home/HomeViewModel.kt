@@ -7,6 +7,9 @@ import com.oam.zenithmovies.ZenithApp
 import com.oam.zenithmovies.data.api.HeroBannerItem
 import com.oam.zenithmovies.data.api.HomeMediaItem
 import com.oam.zenithmovies.data.api.MovieDto
+import com.oam.zenithmovies.data.api.PersonSearchDto
+import com.oam.zenithmovies.data.api.SearchGenreOption
+import com.oam.zenithmovies.data.api.TmdbGenreCatalog
 import com.oam.zenithmovies.data.api.TvDto
 import com.oam.zenithmovies.data.provider.OttMirrorClient
 import com.oam.zenithmovies.data.provider.vega.VegaCatalogSection
@@ -93,6 +96,18 @@ class HomeViewModel(
 
     private val _tvSearchResults = MutableStateFlow<List<TvDto>>(emptyList())
     val tvSearchResults: StateFlow<List<TvDto>> = _tvSearchResults.asStateFlow()
+
+    private val _artistSearchResults = MutableStateFlow<List<PersonSearchDto>>(emptyList())
+    val artistSearchResults: StateFlow<List<PersonSearchDto>> = _artistSearchResults.asStateFlow()
+
+    private val _genreSearchResults = MutableStateFlow<List<SearchGenreOption>>(emptyList())
+    val genreSearchResults: StateFlow<List<SearchGenreOption>> = _genreSearchResults.asStateFlow()
+
+    private val _relatedMediaSearchResults = MutableStateFlow<List<HomeMediaItem>>(emptyList())
+    val relatedMediaSearchResults: StateFlow<List<HomeMediaItem>> = _relatedMediaSearchResults.asStateFlow()
+
+    private val _relatedMediaHeader = MutableStateFlow<String?>(null)
+    val relatedMediaHeader: StateFlow<String?> = _relatedMediaHeader.asStateFlow()
 
     private val _providerSearchResults = MutableStateFlow<List<VegaPost>>(emptyList())
     val providerSearchResults: StateFlow<List<VegaPost>> = _providerSearchResults.asStateFlow()
@@ -565,6 +580,10 @@ class HomeViewModel(
         if (query.isBlank()) {
             _movieSearchResults.value = emptyList()
             _tvSearchResults.value = emptyList()
+            _artistSearchResults.value = emptyList()
+            _genreSearchResults.value = emptyList()
+            _relatedMediaSearchResults.value = emptyList()
+            _relatedMediaHeader.value = null
             _providerSearchResults.value = emptyList()
             _isSearching.value = false
             return
@@ -577,19 +596,54 @@ class HomeViewModel(
             _isSearching.value = true
             if (activeProvider == CatalogProviderManager.ALL_DEFAULT) {
                 _providerSearchResults.value = emptyList()
+                val genreMatches = TmdbGenreCatalog.matchGenres(query)
+                _genreSearchResults.value = genreMatches
+
                 val movieJob = async { repository.searchMovies(query) }
                 val tvJob = async { repository.searchTv(query) }
+                val artistJob = async { repository.searchArtists(query) }
+                val genreDiscoverJob = genreMatches.firstOrNull()?.let { topGenre ->
+                    async { repository.discoverByGenre(topGenre) }
+                }
 
                 val movies = movieJob.await().getOrDefault(emptyList())
                 val tv = tvJob.await().getOrDefault(emptyList())
+                val artists = artistJob.await().getOrDefault(emptyList())
+
+                val existingKeys = (movies.map { "mv_${it.id}" } + tv.map { "tv_${it.id}" }).toSet()
+                val relatedPair: Pair<String?, List<HomeMediaItem>> = when {
+                    genreDiscoverJob != null -> {
+                        val items = genreDiscoverJob.await().getOrDefault(emptyList())
+                            .filterNot { it.uniqueKey in existingKeys }
+                            .take(15)
+                        val label = genreMatches.firstOrNull()?.let { "Popular in ${it.displayName}" }
+                        label to items
+                    }
+                    artists.isNotEmpty() -> {
+                        val topArtist = artists.first()
+                        val items = repository.getArtistFilmography(topArtist.id)
+                            .getOrDefault(emptyList())
+                            .filterNot { it.uniqueKey in existingKeys }
+                            .take(15)
+                        "Movies & TV featuring ${topArtist.name}" to items
+                    }
+                    else -> null to emptyList()
+                }
 
                 if (CatalogProviderManager.getEffectiveCatalogProviderId() == CatalogProviderManager.ALL_DEFAULT) {
                     _movieSearchResults.value = movies
                     _tvSearchResults.value = tv
+                    _artistSearchResults.value = artists
+                    _relatedMediaHeader.value = relatedPair.first
+                    _relatedMediaSearchResults.value = relatedPair.second
                 }
             } else if (activeProvider == CatalogProviderManager.OTT_COMBINED) {
                 _movieSearchResults.value = emptyList()
                 _tvSearchResults.value = emptyList()
+                _artistSearchResults.value = emptyList()
+                _genreSearchResults.value = emptyList()
+                _relatedMediaSearchResults.value = emptyList()
+                _relatedMediaHeader.value = null
                 val posts = runCatching {
                     OttMirrorClient.searchCombinedPosts(query, filterProvider = ottFilter)
                 }.getOrDefault(emptyList())
@@ -601,6 +655,10 @@ class HomeViewModel(
             } else {
                 _movieSearchResults.value = emptyList()
                 _tvSearchResults.value = emptyList()
+                _artistSearchResults.value = emptyList()
+                _genreSearchResults.value = emptyList()
+                _relatedMediaSearchResults.value = emptyList()
+                _relatedMediaHeader.value = null
                 val posts = runCatching {
                     vegaProviderRepo.searchPosts(activeProvider, query, page = 1)
                 }.getOrDefault(emptyList())
@@ -612,10 +670,22 @@ class HomeViewModel(
         }
     }
 
+    suspend fun loadArtistCollection(person: PersonSearchDto): List<HomeMediaItem> {
+        return repository.getArtistFilmography(person.id).getOrDefault(emptyList())
+    }
+
+    suspend fun loadGenreCollection(genre: SearchGenreOption): List<HomeMediaItem> {
+        return repository.discoverByGenre(genre).getOrDefault(emptyList())
+    }
+
     fun clearSearch() {
         _searchQuery.value = ""
         _movieSearchResults.value = emptyList()
         _tvSearchResults.value = emptyList()
+        _artistSearchResults.value = emptyList()
+        _genreSearchResults.value = emptyList()
+        _relatedMediaSearchResults.value = emptyList()
+        _relatedMediaHeader.value = null
         _providerSearchResults.value = emptyList()
         _isSearching.value = false
         searchJob?.cancel()

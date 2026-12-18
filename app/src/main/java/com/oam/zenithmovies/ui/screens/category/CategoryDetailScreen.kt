@@ -52,6 +52,9 @@ import com.oam.zenithmovies.core.haptics.ZenithHaptics
 import com.oam.zenithmovies.data.api.HomeMediaItem
 import com.oam.zenithmovies.ui.common.HomeMediaPosterCard
 import com.oam.zenithmovies.ui.common.LiquidGlassIconButton
+import com.oam.zenithmovies.ui.common.animatedGridCard
+import com.oam.zenithmovies.ui.common.rememberEffectiveScrollAnimationConfig
+import com.oam.zenithmovies.ui.common.rememberScrollMotionState
 import com.oam.zenithmovies.ui.screens.main.floatingBottomBarClearance
 import com.oam.zenithmovies.ui.theme.ZenithTheme
 import compose.icons.TablerIcons
@@ -68,6 +71,9 @@ fun CategoryDetailScreen(
     val context = LocalContext.current
     val gridBackdrop = rememberLayerBackdrop()
     val statusBarTop = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
+    val gridState = rememberLazyGridState()
+    val scrollAnimConfig = rememberEffectiveScrollAnimationConfig()
+    val gridMotion = rememberScrollMotionState(gridState.isScrollInProgress, scrollAnimConfig.enabled)
 
     val zenithColors = ZenithTheme.colors
     Box(
@@ -77,6 +83,7 @@ fun CategoryDetailScreen(
     ) {
         // Full Vertical Scrolling Grid (3 Columns) captured for floating Liquid Glass Back button
         LazyVerticalGrid(
+            state = gridState,
             columns = GridCells.Fixed(3),
             contentPadding = PaddingValues(
                 start = 12.dp,
@@ -95,14 +102,27 @@ fun CategoryDetailScreen(
                 key = { index -> items[index].uniqueKey }
             ) { index ->
                 val item = items[index]
-                HomeMediaPosterCard(
-                    item = item,
-                    isTop10 = title.contains("Trending", ignoreCase = true) && index < 10,
-                    cardWidth = 110.dp,
-                    onClick = {
-                        if (item.isTv) onTvClick(item.id) else onMovieClick(item.id)
-                    }
-                )
+                Box(
+                    modifier = Modifier.animatedGridCard(
+                        gridState = gridState,
+                        itemKey = item.uniqueKey,
+                        itemIndex = index,
+                        columnIndex = index % 3,
+                        totalColumns = 3,
+                        motionState = gridMotion,
+                        enabled = scrollAnimConfig.enabled,
+                        style = scrollAnimConfig.style
+                    )
+                ) {
+                    HomeMediaPosterCard(
+                        item = item,
+                        isTop10 = title.contains("Trending", ignoreCase = true) && index < 10,
+                        cardWidth = 110.dp,
+                        onClick = {
+                            if (item.isTv) onTvClick(item.id) else onMovieClick(item.id)
+                        }
+                    )
+                }
             }
         }
 
@@ -292,6 +312,8 @@ fun VegaCategoryDetailScreen(
                 CircularProgressIndicator(color = zenithColors.accent)
             }
         } else {
+            val scrollAnimConfig = rememberEffectiveScrollAnimationConfig()
+            val gridMotion = rememberScrollMotionState(gridState.isScrollInProgress, scrollAnimConfig.enabled)
             LazyVerticalGrid(
                 state = gridState,
                 columns = GridCells.Fixed(3),
@@ -311,11 +333,25 @@ fun VegaCategoryDetailScreen(
                     count = posts.size,
                     key = { index -> "${posts[index].link}_$index" }
                 ) { index ->
-                    VegaPostCard(
-                        post = posts[index],
-                        cardWidth = 110.dp,
-                        onClick = { onPostClick(posts[index]) }
-                    )
+                    val post = posts[index]
+                    Box(
+                        modifier = Modifier.animatedGridCard(
+                            gridState = gridState,
+                            itemKey = "${post.link}_$index",
+                            itemIndex = index,
+                            columnIndex = index % 3,
+                            totalColumns = 3,
+                            motionState = gridMotion,
+                            enabled = scrollAnimConfig.enabled,
+                            style = scrollAnimConfig.style
+                        )
+                    ) {
+                        VegaPostCard(
+                            post = post,
+                            cardWidth = 110.dp,
+                            onClick = { onPostClick(post) }
+                        )
+                    }
                 }
 
                 if (posts.isNotEmpty() && (!isOttCatalog || (maxKnownPage ?: 1) > 1)) {

@@ -5,10 +5,15 @@ import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.EnterTransition
 import androidx.compose.animation.ExitTransition
+import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.snap
+import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -22,6 +27,7 @@ import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -41,16 +47,16 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
-import androidx.compose.foundation.pager.HorizontalPager
-import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
+import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Info
+import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Schedule
@@ -80,9 +86,12 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
@@ -127,6 +136,7 @@ import com.oam.zenithmovies.data.repository.PerformanceModePolicy
 import com.oam.zenithmovies.data.repository.WatchProgressItem
 import com.oam.zenithmovies.data.repository.WatchProgressRepository
 import com.oam.zenithmovies.ui.common.AmbientPosterBackdropLayer
+import com.oam.zenithmovies.ui.common.EffectiveScrollAnimationConfig
 import com.oam.zenithmovies.ui.common.HeroBottomAmbientScrim
 import com.oam.zenithmovies.ui.common.HomeMediaPosterCard
 import com.oam.zenithmovies.ui.common.heroAmbientEdgeFade
@@ -137,7 +147,11 @@ import com.oam.zenithmovies.ui.common.LiquidGlassDarkCanvas
 import com.oam.zenithmovies.ui.common.LiquidGlassIconButton
 import com.oam.zenithmovies.ui.common.LiquidGlassPillButton
 import com.oam.zenithmovies.ui.common.VegaPostCard
+import com.oam.zenithmovies.ui.common.animatedHorizontalCard
+import com.oam.zenithmovies.ui.common.animatedVerticalItem
 import com.oam.zenithmovies.ui.common.liquidGlassSurface
+import com.oam.zenithmovies.ui.common.rememberEffectiveScrollAnimationConfig
+import com.oam.zenithmovies.ui.common.rememberScrollMotionState
 import com.oam.zenithmovies.ui.screens.player.PlayerActivity
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -176,7 +190,12 @@ fun HomeScreen(
     val searchQuery by viewModel.searchQuery.collectAsState()
     val movieSearchResults by viewModel.movieSearchResults.collectAsState()
     val tvSearchResults by viewModel.tvSearchResults.collectAsState()
+    val artistSearchResults by viewModel.artistSearchResults.collectAsState()
+    val genreSearchResults by viewModel.genreSearchResults.collectAsState()
+    val relatedMediaSearchResults by viewModel.relatedMediaSearchResults.collectAsState()
+    val relatedMediaHeader by viewModel.relatedMediaHeader.collectAsState()
     val isSearching by viewModel.isSearching.collectAsState()
+    val searchActionScope = rememberCoroutineScope()
 
     val lazyListState = rememberLazyListState()
     var isSearchBarVisible by remember { mutableStateOf(true) }
@@ -192,6 +211,8 @@ fun HomeScreen(
         userStickyScrollEnabled = appearanceConfig.immersiveStickyScroll,
         performanceMode = zenithColors.performanceMode
     )
+    val scrollAnimConfig = rememberEffectiveScrollAnimationConfig()
+    val homeVerticalMotion = rememberScrollMotionState(lazyListState.isScrollInProgress, scrollAnimConfig.enabled)
 
     var activeHeroImageUrl by remember { mutableStateOf<String?>(null) }
     val homeHeroHeight = if (isSingleProviderMode) 500.dp else 510.dp
@@ -613,10 +634,19 @@ fun HomeScreen(
                                 immersiveStickyScroll = immersiveStickyScroll && hasProviderHero,
                                 sheetSurfaceAlpha = sheetSurfaceAlpha,
                                 collapseProgress = stickyCollapseProgress,
-                                showFeatherCap = false
+                                showFeatherCap = false,
+                                contentModifier = Modifier.animatedVerticalItem(
+                                    listState = lazyListState,
+                                    itemKey = "ott_continue_watching_${activeProviderId}_${selectedOttPlatform?.providerId ?: "all"}",
+                                    itemIndex = -1,
+                                    motionState = homeVerticalMotion,
+                                    enabled = scrollAnimConfig.enabled,
+                                    style = scrollAnimConfig.style
+                                )
                             ) {
                                 ContinueWatchingRow(
                                     items = providerContinueWatchingList,
+                                    scrollAnimConfig = scrollAnimConfig,
                                     onInfoClick = openWatchHistoryInfo,
                                     onCardClick = { item -> resumeTargetItem = item }
                                 )
@@ -669,7 +699,15 @@ fun HomeScreen(
                                 immersiveStickyScroll = immersiveStickyScroll && hasProviderHero,
                                 sheetSurfaceAlpha = sheetSurfaceAlpha,
                                 collapseProgress = stickyCollapseProgress,
-                                showFeatherCap = false
+                                showFeatherCap = false,
+                                contentModifier = Modifier.animatedVerticalItem(
+                                    listState = lazyListState,
+                                    itemKey = "${activeProviderId}_${row.filter}_${row.title}",
+                                    itemIndex = -1,
+                                    motionState = homeVerticalMotion,
+                                    enabled = scrollAnimConfig.enabled,
+                                    style = scrollAnimConfig.style
+                                )
                             ) {
                                 if (row.isLoading && row.posts.isEmpty()) {
                                     VegaCategoryLoadingRow(title = row.title)
@@ -678,6 +716,7 @@ fun HomeScreen(
                                         title = row.title,
                                         posts = row.posts,
                                         accentColor = accentColor,
+                                        scrollAnimConfig = scrollAnimConfig,
                                         onSeeAllClick = {
                                             onOpenVegaCategory(activeProviderId, row.title, row.filter, row.posts)
                                         },
@@ -764,13 +803,22 @@ fun HomeScreen(
                                         immersiveStickyScroll = immersiveStickyScroll && heroVisibleInOrder,
                                         sheetSurfaceAlpha = sheetSurfaceAlpha,
                                         collapseProgress = stickyCollapseProgress,
-                                        showFeatherCap = showFeatherCap
+                                        showFeatherCap = showFeatherCap,
+                                        contentModifier = Modifier.animatedVerticalItem(
+                                            listState = lazyListState,
+                                            itemKey = "section_trending",
+                                            itemIndex = -1,
+                                            motionState = homeVerticalMotion,
+                                            enabled = scrollAnimConfig.enabled,
+                                            style = scrollAnimConfig.style
+                                        )
                                     ) {
                                         MediaCategoryRow(
                                             title = title,
                                             items = trendingNow,
                                             showTop10Badges = remoteConfig.features.showTop10Badges,
                                             accentColor = accentColor,
+                                            scrollAnimConfig = scrollAnimConfig,
                                             onSeeAllClick = { onOpenCategory(title, trendingNow) },
                                             onItemClick = openMediaItem
                                         )
@@ -792,10 +840,19 @@ fun HomeScreen(
                                         immersiveStickyScroll = immersiveStickyScroll && heroVisibleInOrder,
                                         sheetSurfaceAlpha = sheetSurfaceAlpha,
                                         collapseProgress = stickyCollapseProgress,
-                                        showFeatherCap = showFeatherCap
+                                        showFeatherCap = showFeatherCap,
+                                        contentModifier = Modifier.animatedVerticalItem(
+                                            listState = lazyListState,
+                                            itemKey = "section_continue_watching",
+                                            itemIndex = -1,
+                                            motionState = homeVerticalMotion,
+                                            enabled = scrollAnimConfig.enabled,
+                                            style = scrollAnimConfig.style
+                                        )
                                     ) {
                                         ContinueWatchingRow(
                                             items = defaultContinueWatchingList,
+                                            scrollAnimConfig = scrollAnimConfig,
                                             onInfoClick = openWatchHistoryInfo,
                                             onCardClick = { item ->
                                                 resumeTargetItem = item
@@ -816,12 +873,21 @@ fun HomeScreen(
                                         immersiveStickyScroll = immersiveStickyScroll && heroVisibleInOrder,
                                         sheetSurfaceAlpha = sheetSurfaceAlpha,
                                         collapseProgress = stickyCollapseProgress,
-                                        showFeatherCap = showFeatherCap
+                                        showFeatherCap = showFeatherCap,
+                                        contentModifier = Modifier.animatedVerticalItem(
+                                            listState = lazyListState,
+                                            itemKey = "section_popular",
+                                            itemIndex = -1,
+                                            motionState = homeVerticalMotion,
+                                            enabled = scrollAnimConfig.enabled,
+                                            style = scrollAnimConfig.style
+                                        )
                                     ) {
                                         MediaCategoryRow(
                                             title = title,
                                             items = popularItems,
                                             accentColor = accentColor,
+                                            scrollAnimConfig = scrollAnimConfig,
                                             onSeeAllClick = { onOpenCategory(title, popularItems) },
                                             onItemClick = openMediaItem
                                         )
@@ -845,12 +911,21 @@ fun HomeScreen(
                                             immersiveStickyScroll = immersiveStickyScroll && heroVisibleInOrder,
                                             sheetSurfaceAlpha = sheetSurfaceAlpha,
                                             collapseProgress = stickyCollapseProgress,
-                                            showFeatherCap = showFeatherCap
+                                            showFeatherCap = showFeatherCap,
+                                            contentModifier = Modifier.animatedVerticalItem(
+                                                listState = lazyListState,
+                                                itemKey = "section_$sectionId",
+                                                itemIndex = -1,
+                                                motionState = homeVerticalMotion,
+                                                enabled = scrollAnimConfig.enabled,
+                                                style = scrollAnimConfig.style
+                                            )
                                         ) {
                                             MediaCategoryRow(
                                                 title = title,
                                                 items = items,
                                                 accentColor = accentColor,
+                                                scrollAnimConfig = scrollAnimConfig,
                                                 onSeeAllClick = { onOpenCategory(seeAllTitle, items) },
                                                 onItemClick = openMediaItem
                                             )
@@ -870,12 +945,21 @@ fun HomeScreen(
                                                 immersiveStickyScroll = immersiveStickyScroll && heroVisibleInOrder,
                                                 sheetSurfaceAlpha = sheetSurfaceAlpha,
                                                 collapseProgress = stickyCollapseProgress,
-                                                showFeatherCap = showFeatherCap
+                                                showFeatherCap = showFeatherCap,
+                                                contentModifier = Modifier.animatedVerticalItem(
+                                                    listState = lazyListState,
+                                                    itemKey = "section_custom_${customCat.id}",
+                                                    itemIndex = -1,
+                                                    motionState = homeVerticalMotion,
+                                                    enabled = scrollAnimConfig.enabled,
+                                                    style = scrollAnimConfig.style
+                                                )
                                             ) {
                                                 MediaCategoryRow(
                                                     title = title,
                                                     items = items,
                                                     accentColor = accentColor,
+                                                    scrollAnimConfig = scrollAnimConfig,
                                                     onSeeAllClick = { onOpenCategory(title, items) },
                                                     onItemClick = openMediaItem
                                                 )
@@ -1084,9 +1168,13 @@ fun HomeScreen(
                             }
                         }
                     } else {
-                    val combinedResults = movieSearchResults.map { it to true } + tvSearchResults.map { it to false }
+                    val hasAnyDefaultResults = genreSearchResults.isNotEmpty() ||
+                        artistSearchResults.isNotEmpty() ||
+                        movieSearchResults.isNotEmpty() ||
+                        tvSearchResults.isNotEmpty() ||
+                        relatedMediaSearchResults.isNotEmpty()
 
-                    if (combinedResults.isEmpty() && !isSearching) {
+                    if (!hasAnyDefaultResults && !isSearching) {
                         Box(
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -1094,9 +1182,10 @@ fun HomeScreen(
                             contentAlignment = Alignment.Center
                         ) {
                             Text(
-                                text = "No titles found for \"$searchQuery\"",
+                                text = "No movies, TV series, artists or genres found for \"$searchQuery\"",
                                 color = Color(0xFFA0A0B0),
-                                fontSize = 13.sp
+                                fontSize = 13.sp,
+                                textAlign = TextAlign.Center
                             )
                         }
                     } else {
@@ -1104,7 +1193,51 @@ fun HomeScreen(
                             contentPadding = PaddingValues(vertical = 8.dp),
                             modifier = Modifier.fillMaxWidth()
                         ) {
-                            items(movieSearchResults) { movie ->
+                            if (genreSearchResults.isNotEmpty()) {
+                                items(genreSearchResults, key = { "genre_${it.key}" }) { genre ->
+                                    SearchFacetRow(
+                                        title = genre.displayName,
+                                        subtitle = "Browse ${genre.displayName} movies & TV shows",
+                                        badgeText = "GENRE",
+                                        accentColor = accentColor,
+                                        icon = Icons.Default.AutoAwesome,
+                                        imageUrl = null,
+                                        onClick = {
+                                            viewModel.clearSearch()
+                                            searchActionScope.launch {
+                                                val items = viewModel.loadGenreCollection(genre)
+                                                if (items.isNotEmpty()) {
+                                                    onOpenCategory("${genre.displayName} • Movies & TV", items)
+                                                }
+                                            }
+                                        }
+                                    )
+                                }
+                            }
+
+                            if (artistSearchResults.isNotEmpty()) {
+                                items(artistSearchResults, key = { "artist_${it.id}" }) { artist ->
+                                    SearchFacetRow(
+                                        title = artist.name,
+                                        subtitle = artist.knownForSummary,
+                                        badgeText = "ARTIST",
+                                        accentColor = Color(0xFFAB47BC),
+                                        icon = Icons.Default.Person,
+                                        imageUrl = artist.fullProfileUrl,
+                                        onClick = {
+                                            viewModel.clearSearch()
+                                            searchActionScope.launch {
+                                                val items = viewModel.loadArtistCollection(artist)
+                                                if (items.isNotEmpty()) {
+                                                    onOpenCategory(artist.name, items)
+                                                }
+                                            }
+                                        }
+                                    )
+                                }
+                            }
+
+                            items(movieSearchResults, key = { "sr_mv_${it.id}" }) { movie ->
                                 SearchResultRow(
                                     title = movie.title,
                                     subtitle = "${movie.releaseDate?.take(4) ?: "Movie"} • Movie",
@@ -1118,7 +1251,7 @@ fun HomeScreen(
                                 )
                             }
 
-                            items(tvSearchResults) { tv ->
+                            items(tvSearchResults, key = { "sr_tv_${it.id}" }) { tv ->
                                 SearchResultRow(
                                     title = tv.name,
                                     subtitle = "${tv.firstAirDate?.take(4) ?: "TV"} • TV Series",
@@ -1130,6 +1263,31 @@ fun HomeScreen(
                                         onTvClick(tv.id)
                                     }
                                 )
+                            }
+
+                            if (relatedMediaSearchResults.isNotEmpty()) {
+                                item(key = "sr_related_header") {
+                                    Text(
+                                        text = relatedMediaHeader ?: "Related Titles",
+                                        color = zenithColors.textSecondary,
+                                        fontSize = 11.5.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp)
+                                    )
+                                }
+                                items(relatedMediaSearchResults, key = { "sr_rel_${it.uniqueKey}" }) { item ->
+                                    SearchResultRow(
+                                        title = item.title,
+                                        subtitle = "${item.releaseDate?.take(4) ?: if (item.isTv) "TV" else "Movie"} • ${if (item.isTv) "TV Series" else "Movie"}",
+                                        posterUrl = item.fullPosterUrl,
+                                        rating = item.voteAverage,
+                                        badgeText = if (item.isTv) "TV" else "MOVIE",
+                                        onClick = {
+                                            viewModel.clearSearch()
+                                            if (item.isTv) onTvClick(item.id) else onMovieClick(item.id)
+                                        }
+                                    )
+                                }
                             }
                         }
                     }
@@ -1250,6 +1408,91 @@ private fun HomeModeTransitionEffectOverlay(
 }
 
 @Composable
+private fun SearchFacetRow(
+    title: String,
+    subtitle: String,
+    badgeText: String,
+    accentColor: Color,
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    imageUrl: String?,
+    onClick: () -> Unit
+) {
+    val context = androidx.compose.ui.platform.LocalContext.current
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable {
+                ZenithHaptics.click(context)
+                onClick()
+            }
+            .padding(horizontal = 14.dp, vertical = 7.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        if (!imageUrl.isNullOrBlank()) {
+            AsyncImage(
+                model = imageUrl,
+                contentDescription = title,
+                contentScale = ContentScale.Crop,
+                modifier = Modifier
+                    .size(40.dp)
+                    .clip(CircleShape)
+                    .background(Color(0xFF202028))
+                    .border(1.dp, accentColor.copy(alpha = 0.45f), CircleShape)
+            )
+        } else {
+            Box(
+                contentAlignment = Alignment.Center,
+                modifier = Modifier
+                    .size(40.dp)
+                    .clip(CircleShape)
+                    .background(accentColor.copy(alpha = 0.16f))
+                    .border(1.dp, accentColor.copy(alpha = 0.42f), CircleShape)
+            ) {
+                Icon(
+                    imageVector = icon,
+                    contentDescription = title,
+                    tint = accentColor,
+                    modifier = Modifier.size(20.dp)
+                )
+            }
+        }
+
+        Spacer(modifier = Modifier.width(12.dp))
+
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                text = title,
+                color = ZenithTheme.colors.textPrimary,
+                fontSize = 14.sp,
+                fontWeight = FontWeight.Bold,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+            Text(
+                text = subtitle,
+                color = ZenithTheme.colors.textSecondary,
+                fontSize = 12.sp,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+
+        Surface(
+            shape = RoundedCornerShape(4.dp),
+            color = accentColor.copy(alpha = 0.18f)
+        ) {
+            Text(
+                text = badgeText,
+                color = accentColor,
+                fontSize = 10.sp,
+                fontWeight = FontWeight.ExtraBold,
+                modifier = Modifier.padding(horizontal = 6.dp, vertical = 3.dp)
+            )
+        }
+    }
+}
+
+@Composable
 private fun SearchResultRow(
     title: String,
     subtitle: String,
@@ -1321,10 +1564,18 @@ private fun StickySheetRowContainer(
     sheetSurfaceAlpha: Float,
     collapseProgress: Float,
     showFeatherCap: Boolean,
+    contentModifier: Modifier = Modifier,
     content: @Composable () -> Unit
 ) {
+    val body: @Composable () -> Unit = {
+        if (contentModifier != Modifier) {
+            Box(modifier = contentModifier) { content() }
+        } else {
+            content()
+        }
+    }
     if (!immersiveStickyScroll) {
-        content()
+        body()
         return
     }
     val zenithColors = ZenithTheme.colors
@@ -1359,7 +1610,120 @@ private fun StickySheetRowContainer(
                     )
             )
         }
-        content()
+        body()
+    }
+}
+
+@Composable
+private fun HeroAnimatedIndicatorDots(
+    count: Int,
+    activeIndex: Int,
+    activeProgress: Float,
+    accentColor: Color,
+    performanceMode: Boolean,
+    inactiveColor: Color = Color.White.copy(alpha = 0.32f),
+    onSelectIndex: (Int) -> Unit
+) {
+    Row(
+        horizontalArrangement = Arrangement.spacedBy(5.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        for (i in 0 until count) {
+            val isSelected = i == activeIndex
+            val dotWidth by animateDpAsState(
+                targetValue = if (isSelected) (if (performanceMode) 18.dp else 26.dp) else 6.dp,
+                animationSpec = if (performanceMode) {
+                    snap()
+                } else {
+                    spring(dampingRatio = 0.65f, stiffness = 380f)
+                },
+                label = "HeroDotWidth_$i"
+            )
+            val trackColor by animateColorAsState(
+                targetValue = if (isSelected) accentColor.copy(alpha = 0.32f) else inactiveColor,
+                animationSpec = if (performanceMode) snap() else tween(260),
+                label = "HeroDotColor_$i"
+            )
+            Box(
+                modifier = Modifier
+                    .height(6.dp)
+                    .width(dotWidth)
+                    .clip(CircleShape)
+                    .background(if (isSelected && performanceMode) accentColor else trackColor)
+                    .clickable { onSelectIndex(i) }
+            ) {
+                if (isSelected && !performanceMode) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxHeight()
+                            .fillMaxWidth(activeProgress.coerceIn(0.16f, 1f))
+                            .clip(CircleShape)
+                            .background(accentColor)
+                    )
+                }
+            }
+        }
+    }
+}
+
+private fun heroPosterTransition(performanceMode: Boolean): androidx.compose.animation.ContentTransform {
+    if (performanceMode) {
+        return EnterTransition.None togetherWith ExitTransition.None
+    }
+    val enter = scaleIn(
+        initialScale = 1.08f,
+        animationSpec = tween(durationMillis = 720, easing = FastOutSlowInEasing)
+    ) + fadeIn(animationSpec = tween(durationMillis = 680, easing = FastOutSlowInEasing))
+    val exit = scaleOut(
+        targetScale = 1.02f,
+        animationSpec = tween(durationMillis = 520, easing = FastOutSlowInEasing)
+    ) + fadeOut(animationSpec = tween(durationMillis = 520))
+    return enter.togetherWith(exit)
+}
+
+private fun heroDetailsTransition(performanceMode: Boolean): androidx.compose.animation.ContentTransform {
+    if (performanceMode) {
+        return EnterTransition.None togetherWith ExitTransition.None
+    }
+    val enter = slideInVertically(
+        animationSpec = tween(durationMillis = 460, easing = FastOutSlowInEasing),
+        initialOffsetY = { 22 }
+    ) + fadeIn(animationSpec = tween(durationMillis = 440))
+    val exit = slideOutVertically(
+        animationSpec = tween(durationMillis = 260, easing = FastOutSlowInEasing),
+        targetOffsetY = { -14 }
+    ) + fadeOut(animationSpec = tween(durationMillis = 220))
+    return enter.togetherWith(exit)
+}
+
+@Composable
+private fun Modifier.heroHorizontalSwipe(
+    itemCount: Int,
+    currentIndex: Int,
+    onIndexChanged: (Int) -> Unit
+): Modifier {
+    if (itemCount <= 1) return this
+    val latestIndex by rememberUpdatedState(currentIndex)
+    val latestOnIndexChanged by rememberUpdatedState(onIndexChanged)
+    return pointerInput(itemCount) {
+        var dragAccumX = 0f
+        var consumed = false
+        detectHorizontalDragGestures(
+            onDragStart = {
+                dragAccumX = 0f
+                consumed = false
+            },
+            onHorizontalDrag = { change, dragAmount ->
+                dragAccumX += dragAmount
+                if (!consumed && kotlin.math.abs(dragAccumX) > 72f) {
+                    consumed = true
+                    change.consume()
+                    val step = if (dragAccumX < 0f) 1 else -1
+                    val next = (latestIndex + step + itemCount) % itemCount
+                    latestOnIndexChanged(next)
+                }
+            }
+        )
     }
 }
 
@@ -1377,85 +1741,103 @@ private fun HeroBannerSection(
     if (items.isEmpty()) return
 
     val context = androidx.compose.ui.platform.LocalContext.current
-    val pagerState = rememberPagerState(pageCount = { items.size })
+    val performanceMode = ZenithTheme.colors.performanceMode
+    var activeIndex by remember(items.size) { mutableIntStateOf(0) }
+    val safeIndex = activeIndex.coerceIn(0, items.lastIndex)
+    val activeItem = items[safeIndex]
+    val heroSlideProgress = remember { Animatable(0f) }
 
-    LaunchedEffect(pagerState.currentPage, items) {
-        val current = items.getOrNull(pagerState.currentPage)
-        onActiveImageChanged(current?.fullBackdropUrl ?: current?.fullPosterUrl)
+    LaunchedEffect(safeIndex, items) {
+        onActiveImageChanged(activeItem.fullBackdropUrl ?: activeItem.fullPosterUrl)
     }
 
-    // Auto-advance every 5 seconds (disabled in Performance Mode to save CPU/GPU)
-    val performanceMode = ZenithTheme.colors.performanceMode
-    LaunchedEffect(pagerState.pageCount, performanceMode) {
-        if (pagerState.pageCount > 1 && !performanceMode) {
-            while (true) {
-                delay(5000)
-                val nextPage = (pagerState.currentPage + 1) % pagerState.pageCount
-                pagerState.animateScrollToPage(nextPage)
-            }
+    // Smooth 5-second auto-advance synced directly with the active indicator dot sweep
+    LaunchedEffect(safeIndex, items.size, performanceMode) {
+        if (items.size > 1 && !performanceMode) {
+            heroSlideProgress.snapTo(0f)
+            heroSlideProgress.animateTo(
+                targetValue = 1f,
+                animationSpec = tween(durationMillis = 5000, easing = LinearEasing)
+            )
+            activeIndex = (safeIndex + 1) % items.size
+        } else {
+            heroSlideProgress.snapTo(1f)
         }
     }
 
+    val heroPageBackdrop = rememberLayerBackdrop()
     Box(
         modifier = Modifier
             .fillMaxWidth()
             .height(510.dp)
+            .heroHorizontalSwipe(
+                itemCount = items.size,
+                currentIndex = safeIndex,
+                onIndexChanged = { next ->
+                    ZenithHaptics.tick(context)
+                    activeIndex = next
+                }
+            )
+            .clickable { onPlayClick(activeItem) }
     ) {
-        HorizontalPager(
-            state = pagerState,
-            key = { page -> items.getOrNull(page)?.uniqueKey ?: page },
-            modifier = Modifier.fillMaxSize()
-        ) { page ->
-            val item = items[page]
-            val heroPageBackdrop = rememberLayerBackdrop()
-            Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .clickable { onPlayClick(item) }
-            ) {
-                // Capture Hero Artwork + Scrims into heroPageBackdrop for Liquid Glass Play Pill
-                Box(
+        // Fixed LayerBackdrop container: only the poster artwork inside cross-dissolves; scrims stay stationary
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .layerBackdrop(heroPageBackdrop)
+        ) {
+            AnimatedContent(
+                targetState = safeIndex,
+                transitionSpec = { heroPosterTransition(performanceMode) },
+                label = "DefaultHeroPosterTransition",
+                modifier = Modifier.fillMaxSize()
+            ) { page ->
+                val slideItem = items[page]
+                AsyncImage(
+                    model = slideItem.fullBackdropUrl ?: slideItem.fullPosterUrl,
+                    contentDescription = slideItem.title,
+                    contentScale = ContentScale.Crop,
                     modifier = Modifier
                         .fillMaxSize()
-                        .layerBackdrop(heroPageBackdrop)
-                ) {
-                    // Cinematic Backdrop Image
-                    AsyncImage(
-                        model = item.fullBackdropUrl ?: item.fullPosterUrl,
-                        contentDescription = item.title,
-                        contentScale = ContentScale.Crop,
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .heroAmbientEdgeFade(ambientEnabled)
-                    )
+                        .heroAmbientEdgeFade(ambientEnabled)
+                )
+            }
 
-                    // Top Status Bar Gradient Scrim
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(130.dp)
-                            .background(
-                                Brush.verticalGradient(
-                                    colors = listOf(
-                                        Color.Black.copy(alpha = 0.9f),
-                                        Color.Black.copy(alpha = 0.5f),
-                                        Color.Transparent
-                                    )
-                                )
+            // Fixed Top Status Bar Gradient Scrim
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(130.dp)
+                    .background(
+                        Brush.verticalGradient(
+                            colors = listOf(
+                                Color.Black.copy(alpha = 0.9f),
+                                Color.Black.copy(alpha = 0.5f),
+                                Color.Transparent
                             )
+                        )
                     )
+            )
 
-                    // Bottom Cinematic Fade-to-Black / Ambient Melt Scrim
-                    HeroBottomAmbientScrim(ambientEnabled = ambientEnabled)
-                }
+            // Fixed Bottom Cinematic Fade-to-Black / Ambient Melt Scrim
+            HeroBottomAmbientScrim(ambientEnabled = ambientEnabled)
+        }
 
-                // Title Information Overlay
-                Column(
-                    modifier = Modifier
-                        .align(Alignment.BottomStart)
-                        .fillMaxWidth()
-                        .padding(horizontal = 20.dp, vertical = 20.dp)
-                ) {
+        // Fixed Hero Overlay Frame: only text details transition smoothly; Play pill & dots remain stationary
+        Column(
+            modifier = Modifier
+                .align(Alignment.BottomStart)
+                .fillMaxWidth()
+                .padding(horizontal = 20.dp, vertical = 20.dp)
+        ) {
+            AnimatedContent(
+                targetState = safeIndex,
+                transitionSpec = { heroDetailsTransition(performanceMode) },
+                label = "DefaultHeroDetailsTransition",
+                modifier = Modifier.fillMaxWidth()
+            ) { page ->
+                val item = items[page]
+                Column(modifier = Modifier.fillMaxWidth()) {
                     // Branding Tagline
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Surface(
@@ -1505,7 +1887,6 @@ private fun HeroBannerSection(
                             fontWeight = FontWeight.Medium
                         )
 
-                        // 4K Badge
                         Surface(
                             color = Color(0x33FFFFFF),
                             shape = RoundedCornerShape(3.dp),
@@ -1524,7 +1905,6 @@ private fun HeroBannerSection(
 
                     Spacer(modifier = Modifier.height(8.dp))
 
-                    // Overview
                     if (!item.overview.isNullOrBlank()) {
                         Text(
                             text = item.overview,
@@ -1535,62 +1915,56 @@ private fun HeroBannerSection(
                             overflow = TextOverflow.Ellipsis
                         )
                     }
+                }
+            }
 
-                    Spacer(modifier = Modifier.height(14.dp))
+            Spacer(modifier = Modifier.height(14.dp))
 
-                    // Play / Coming Soon Button Only
-                    val isHeroUnreleased = item.isUnreleased()
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = if (showPlayButton) Arrangement.SpaceBetween else Arrangement.End
+            // Fixed Bottom Row: stationary Liquid Glass Play button + animated elastic dots
+            val isHeroUnreleased = activeItem.isUnreleased()
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = if (showPlayButton) Arrangement.SpaceBetween else Arrangement.End
+            ) {
+                if (showPlayButton) {
+                    LiquidGlassPillButton(
+                        backdrop = heroPageBackdrop,
+                        onClick = {
+                            ZenithHaptics.click(context)
+                            onPlayClick(activeItem)
+                        },
+                        isPrimaryGlass = !isHeroUnreleased,
+                        shape = RoundedCornerShape(24.dp),
+                        contentPadding = PaddingValues(horizontal = 24.dp, vertical = 11.dp)
                     ) {
-                        if (showPlayButton) {
-                            LiquidGlassPillButton(
-                                backdrop = heroPageBackdrop,
-                                onClick = {
-                                    ZenithHaptics.click(context)
-                                    onPlayClick(item)
-                                },
-                                isPrimaryGlass = !isHeroUnreleased,
-                                shape = RoundedCornerShape(24.dp),
-                                contentPadding = PaddingValues(horizontal = 24.dp, vertical = 11.dp)
-                            ) {
-                                Icon(
-                                    imageVector = if (isHeroUnreleased) Icons.Default.Schedule else TablerIcons.PlayerPlay,
-                                    contentDescription = null,
-                                    tint = if (isHeroUnreleased) accentColor else Color.White,
-                                    modifier = Modifier.size(19.dp)
-                                )
-                                Spacer(modifier = Modifier.width(7.dp))
-                                Text(
-                                    text = if (isHeroUnreleased) "Coming Soon" else playLabel,
-                                    color = Color.White,
-                                    fontSize = 15.sp,
-                                    fontWeight = FontWeight.Bold
-                                )
-                            }
-                        }
-
-                        // Indicator Dots
-                        Row(
-                            horizontalArrangement = Arrangement.spacedBy(5.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            for (i in 0 until items.size) {
-                                val isSelected = i == pagerState.currentPage
-                                Box(
-                                    modifier = Modifier
-                                        .size(if (isSelected) 6.dp else 5.dp)
-                                        .clip(CircleShape)
-                                        .background(
-                                            if (isSelected) Color.White else Color(0x66FFFFFF)
-                                        )
-                                )
-                            }
-                        }
+                        Icon(
+                            imageVector = if (isHeroUnreleased) Icons.Default.Schedule else TablerIcons.PlayerPlay,
+                            contentDescription = null,
+                            tint = if (isHeroUnreleased) accentColor else Color.White,
+                            modifier = Modifier.size(19.dp)
+                        )
+                        Spacer(modifier = Modifier.width(7.dp))
+                        Text(
+                            text = if (isHeroUnreleased) "Coming Soon" else playLabel,
+                            color = Color.White,
+                            fontSize = 15.sp,
+                            fontWeight = FontWeight.Bold
+                        )
                     }
                 }
+
+                HeroAnimatedIndicatorDots(
+                    count = items.size,
+                    activeIndex = safeIndex,
+                    activeProgress = heroSlideProgress.value,
+                    accentColor = accentColor,
+                    performanceMode = performanceMode,
+                    onSelectIndex = { idx ->
+                        ZenithHaptics.tick(context)
+                        activeIndex = idx
+                    }
+                )
             }
         }
     }
@@ -1685,11 +2059,14 @@ private fun MediaCategoryRow(
     items: List<HomeMediaItem>,
     showTop10Badges: Boolean = false,
     accentColor: Color = ZenithTheme.colors.accent,
+    scrollAnimConfig: EffectiveScrollAnimationConfig = rememberEffectiveScrollAnimationConfig(),
     onSeeAllClick: () -> Unit,
     onItemClick: (HomeMediaItem) -> Unit
 ) {
     if (items.isEmpty()) return
     val context = androidx.compose.ui.platform.LocalContext.current
+    val rowListState = rememberLazyListState()
+    val rowMotion = rememberScrollMotionState(rowListState.isScrollInProgress, scrollAnimConfig.enabled)
 
     Column(
         modifier = Modifier
@@ -1727,6 +2104,7 @@ private fun MediaCategoryRow(
 
         // Horizontal Row of Poster Cards
         LazyRow(
+            state = rowListState,
             contentPadding = PaddingValues(horizontal = 16.dp),
             horizontalArrangement = Arrangement.spacedBy(10.dp)
         ) {
@@ -1735,12 +2113,23 @@ private fun MediaCategoryRow(
                 key = { index -> items[index].uniqueKey }
             ) { index ->
                 val item = items[index]
-                HomeMediaPosterCard(
-                    item = item,
-                    isTop10 = showTop10Badges && index < 10,
-                    cardWidth = 120.dp,
-                    onClick = { onItemClick(item) }
-                )
+                Box(
+                    modifier = Modifier.animatedHorizontalCard(
+                        listState = rowListState,
+                        itemKey = item.uniqueKey,
+                        itemIndex = index,
+                        motionState = rowMotion,
+                        enabled = scrollAnimConfig.enabled,
+                        style = scrollAnimConfig.style
+                    )
+                ) {
+                    HomeMediaPosterCard(
+                        item = item,
+                        isTop10 = showTop10Badges && index < 10,
+                        cardWidth = 120.dp,
+                        onClick = { onItemClick(item) }
+                    )
+                }
             }
         }
     }
@@ -1756,9 +2145,12 @@ private fun formatRuntime(minutes: Int?): String {
 @Composable
 private fun ContinueWatchingRow(
     items: List<WatchProgressItem>,
+    scrollAnimConfig: EffectiveScrollAnimationConfig = rememberEffectiveScrollAnimationConfig(),
     onInfoClick: (WatchProgressItem) -> Unit,
     onCardClick: (WatchProgressItem) -> Unit
 ) {
+    val rowListState = rememberLazyListState()
+    val rowMotion = rememberScrollMotionState(rowListState.isScrollInProgress, scrollAnimConfig.enabled)
     Column(
         modifier = Modifier
             .fillMaxWidth()
@@ -1782,15 +2174,31 @@ private fun ContinueWatchingRow(
         Spacer(modifier = Modifier.height(8.dp))
 
         LazyRow(
+            state = rowListState,
             contentPadding = PaddingValues(horizontal = 16.dp),
             horizontalArrangement = Arrangement.spacedBy(12.dp)
         ) {
-            items(items, key = { WatchProgressRepository.itemStorageKey(it) }) { item ->
-                ContinueWatchingCard(
-                    item = item,
-                    onInfoClick = { onInfoClick(item) },
-                    onCardClick = { onCardClick(item) }
-                )
+            items(
+                count = items.size,
+                key = { idx -> WatchProgressRepository.itemStorageKey(items[idx]) }
+            ) { idx ->
+                val item = items[idx]
+                Box(
+                    modifier = Modifier.animatedHorizontalCard(
+                        listState = rowListState,
+                        itemKey = WatchProgressRepository.itemStorageKey(item),
+                        itemIndex = idx,
+                        motionState = rowMotion,
+                        enabled = scrollAnimConfig.enabled,
+                        style = scrollAnimConfig.style
+                    )
+                ) {
+                    ContinueWatchingCard(
+                        item = item,
+                        onInfoClick = { onInfoClick(item) },
+                        onCardClick = { onCardClick(item) }
+                    )
+                }
             }
         }
     }
@@ -2131,80 +2539,101 @@ private fun VegaProviderHeroSection(
 ) {
     if (posts.isEmpty()) return
     val context = LocalContext.current
-    val pagerState = rememberPagerState(pageCount = { posts.size })
+    val providerPerformanceMode = ZenithTheme.colors.performanceMode
+    var activeIndex by remember(posts.size) { mutableIntStateOf(0) }
+    val safeIndex = activeIndex.coerceIn(0, posts.lastIndex)
+    val activePost = posts[safeIndex]
+    val heroSlideProgress = remember { Animatable(0f) }
 
-    LaunchedEffect(pagerState.currentPage, posts) {
-        val current = posts.getOrNull(pagerState.currentPage)
-        onActiveImageChanged(current?.let { resolveHeroArtworkUrl(it) })
+    LaunchedEffect(safeIndex, posts) {
+        onActiveImageChanged(resolveHeroArtworkUrl(activePost))
     }
 
-    val providerPerformanceMode = ZenithTheme.colors.performanceMode
-    LaunchedEffect(pagerState.pageCount, providerPerformanceMode) {
-        if (pagerState.pageCount > 1 && !providerPerformanceMode) {
-            while (true) {
-                delay(5000)
-                val nextPage = (pagerState.currentPage + 1) % pagerState.pageCount
-                pagerState.animateScrollToPage(nextPage)
-            }
+    LaunchedEffect(safeIndex, posts.size, providerPerformanceMode) {
+        if (posts.size > 1 && !providerPerformanceMode) {
+            heroSlideProgress.snapTo(0f)
+            heroSlideProgress.animateTo(
+                targetValue = 1f,
+                animationSpec = tween(durationMillis = 5000, easing = LinearEasing)
+            )
+            activeIndex = (safeIndex + 1) % posts.size
+        } else {
+            heroSlideProgress.snapTo(1f)
         }
     }
 
+    val heroPageBackdrop = rememberLayerBackdrop()
     Box(
         modifier = Modifier
             .fillMaxWidth()
             .height(500.dp)
+            .heroHorizontalSwipe(
+                itemCount = posts.size,
+                currentIndex = safeIndex,
+                onIndexChanged = { next ->
+                    ZenithHaptics.tick(context)
+                    activeIndex = next
+                }
+            )
+            .clickable { onPlayClick(activePost) }
     ) {
-        HorizontalPager(
-            state = pagerState,
-            key = { page -> posts.getOrNull(page)?.link ?: page },
-            modifier = Modifier.fillMaxSize()
-        ) { page ->
-            val post = posts[page]
-            val heroPageBackdrop = rememberLayerBackdrop()
-            Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .clickable { onPlayClick(post) }
-            ) {
-                Box(
+        // Fixed LayerBackdrop container: only the poster artwork inside cross-dissolves
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .layerBackdrop(heroPageBackdrop)
+        ) {
+            AnimatedContent(
+                targetState = safeIndex,
+                transitionSpec = { heroPosterTransition(providerPerformanceMode) },
+                label = "OttHeroPosterTransition",
+                modifier = Modifier.fillMaxSize()
+            ) { page ->
+                val post = posts[page]
+                val heroArtUrl = remember(post.link, post.imageUrl, post.backdropUrl) {
+                    resolveHeroArtworkUrl(post)
+                }
+                AsyncImage(
+                    model = heroArtUrl,
+                    contentDescription = post.title,
+                    contentScale = ContentScale.Crop,
                     modifier = Modifier
                         .fillMaxSize()
-                        .layerBackdrop(heroPageBackdrop)
-                ) {
-                    val heroArtUrl = remember(post.link, post.imageUrl, post.backdropUrl) {
-                        resolveHeroArtworkUrl(post)
-                    }
-                    AsyncImage(
-                        model = heroArtUrl,
-                        contentDescription = post.title,
-                        contentScale = ContentScale.Crop,
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .heroAmbientEdgeFade(ambientEnabled)
-                    )
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(130.dp)
-                            .background(
-                                Brush.verticalGradient(
-                                    colors = listOf(
-                                        Color.Black.copy(alpha = 0.9f),
-                                        Color.Black.copy(alpha = 0.5f),
-                                        Color.Transparent
-                                    )
-                                )
-                            )
-                    )
-                    HeroBottomAmbientScrim(ambientEnabled = ambientEnabled)
-                }
+                        .heroAmbientEdgeFade(ambientEnabled)
+                )
+            }
 
-                Column(
-                    modifier = Modifier
-                        .align(Alignment.BottomStart)
-                        .fillMaxWidth()
-                        .padding(horizontal = 20.dp, vertical = 20.dp)
-                ) {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(130.dp)
+                    .background(
+                        Brush.verticalGradient(
+                            colors = listOf(
+                                Color.Black.copy(alpha = 0.9f),
+                                Color.Black.copy(alpha = 0.5f),
+                                Color.Transparent
+                            )
+                        )
+                    )
+            )
+            HeroBottomAmbientScrim(ambientEnabled = ambientEnabled)
+        }
+
+        Column(
+            modifier = Modifier
+                .align(Alignment.BottomStart)
+                .fillMaxWidth()
+                .padding(horizontal = 20.dp, vertical = 20.dp)
+        ) {
+            AnimatedContent(
+                targetState = safeIndex,
+                transitionSpec = { heroDetailsTransition(providerPerformanceMode) },
+                label = "OttHeroDetailsTransition",
+                modifier = Modifier.fillMaxWidth()
+            ) { page ->
+                val post = posts[page]
+                Column(modifier = Modifier.fillMaxWidth()) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         val cardBrand = post.durationText?.takeIf { it.isNotBlank() } ?: providerName
                         Surface(
@@ -2245,57 +2674,54 @@ private fun VegaProviderHeroSection(
                             fontWeight = FontWeight.Medium
                         )
                     }
+                }
+            }
 
-                    Spacer(modifier = Modifier.height(14.dp))
+            Spacer(modifier = Modifier.height(14.dp))
 
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = if (showPlayButton) Arrangement.SpaceBetween else Arrangement.End
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = if (showPlayButton) Arrangement.SpaceBetween else Arrangement.End
+            ) {
+                if (showPlayButton) {
+                    LiquidGlassPillButton(
+                        backdrop = heroPageBackdrop,
+                        onClick = {
+                            ZenithHaptics.click(context)
+                            onPlayClick(activePost)
+                        },
+                        isPrimaryGlass = true,
+                        shape = RoundedCornerShape(24.dp),
+                        contentPadding = PaddingValues(horizontal = 24.dp, vertical = 11.dp)
                     ) {
-                        if (showPlayButton) {
-                            LiquidGlassPillButton(
-                                backdrop = heroPageBackdrop,
-                                onClick = {
-                                    ZenithHaptics.click(context)
-                                    onPlayClick(post)
-                                },
-                                isPrimaryGlass = true,
-                                shape = RoundedCornerShape(24.dp),
-                                contentPadding = PaddingValues(horizontal = 24.dp, vertical = 11.dp)
-                            ) {
-                                Icon(
-                                    imageVector = TablerIcons.PlayerPlay,
-                                    contentDescription = null,
-                                    tint = Color.White,
-                                    modifier = Modifier.size(19.dp)
-                                )
-                                Spacer(modifier = Modifier.width(7.dp))
-                                Text(
-                                    text = playLabel,
-                                    color = Color.White,
-                                    fontSize = 15.sp,
-                                    fontWeight = FontWeight.Bold
-                                )
-                            }
-                        }
-
-                        Row(
-                            horizontalArrangement = Arrangement.spacedBy(5.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            for (i in posts.indices) {
-                                val isSelected = i == pagerState.currentPage
-                                Box(
-                                    modifier = Modifier
-                                        .size(if (isSelected) 6.dp else 5.dp)
-                                        .clip(CircleShape)
-                                        .background(if (isSelected) accentColor else Color.White.copy(alpha = 0.3f))
-                                )
-                            }
-                        }
+                        Icon(
+                            imageVector = TablerIcons.PlayerPlay,
+                            contentDescription = null,
+                            tint = Color.White,
+                            modifier = Modifier.size(19.dp)
+                        )
+                        Spacer(modifier = Modifier.width(7.dp))
+                        Text(
+                            text = playLabel,
+                            color = Color.White,
+                            fontSize = 15.sp,
+                            fontWeight = FontWeight.Bold
+                        )
                     }
                 }
+
+                HeroAnimatedIndicatorDots(
+                    count = posts.size,
+                    activeIndex = safeIndex,
+                    activeProgress = heroSlideProgress.value,
+                    accentColor = accentColor,
+                    performanceMode = providerPerformanceMode,
+                    onSelectIndex = { idx ->
+                        ZenithHaptics.tick(context)
+                        activeIndex = idx
+                    }
+                )
             }
         }
     }
@@ -2306,10 +2732,13 @@ private fun VegaCategoryRow(
     title: String,
     posts: List<VegaPost>,
     accentColor: Color = ZenithTheme.colors.accent,
+    scrollAnimConfig: EffectiveScrollAnimationConfig = rememberEffectiveScrollAnimationConfig(),
     onSeeAllClick: () -> Unit,
     onPostClick: (VegaPost) -> Unit
 ) {
     val context = LocalContext.current
+    val rowListState = rememberLazyListState()
+    val rowMotion = rememberScrollMotionState(rowListState.isScrollInProgress, scrollAnimConfig.enabled)
     Column(
         modifier = Modifier
             .fillMaxWidth()
@@ -2344,18 +2773,31 @@ private fun VegaCategoryRow(
         Spacer(modifier = Modifier.height(6.dp))
 
         LazyRow(
+            state = rowListState,
             contentPadding = PaddingValues(horizontal = 16.dp),
             horizontalArrangement = Arrangement.spacedBy(10.dp)
         ) {
             items(
-                items = posts,
-                key = { it.link }
-            ) { post ->
-                VegaPostCard(
-                    post = post,
-                    cardWidth = 114.dp,
-                    onClick = { onPostClick(post) }
-                )
+                count = posts.size,
+                key = { idx -> "${posts[idx].link}_$idx" }
+            ) { idx ->
+                val post = posts[idx]
+                Box(
+                    modifier = Modifier.animatedHorizontalCard(
+                        listState = rowListState,
+                        itemKey = "${post.link}_$idx",
+                        itemIndex = idx,
+                        motionState = rowMotion,
+                        enabled = scrollAnimConfig.enabled,
+                        style = scrollAnimConfig.style
+                    )
+                ) {
+                    VegaPostCard(
+                        post = post,
+                        cardWidth = 114.dp,
+                        onClick = { onPostClick(post) }
+                    )
+                }
             }
         }
     }

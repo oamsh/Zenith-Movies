@@ -72,6 +72,7 @@ import com.oam.zenithmovies.ui.common.HeroBottomAmbientScrim
 import com.oam.zenithmovies.ui.common.LiquidGlassIconButton
 import com.oam.zenithmovies.ui.common.LiquidGlassPillButton
 import com.oam.zenithmovies.ui.common.OfficialMovieLogoTitle
+import com.oam.zenithmovies.ui.common.detailsPosterScrollEffect
 import com.oam.zenithmovies.ui.common.heroAmbientEdgeFade
 import com.oam.zenithmovies.ui.screens.player.DownloadDialog
 import com.oam.zenithmovies.ui.screens.player.PlayerActivity
@@ -402,6 +403,11 @@ fun ProviderDetailsScreen(
                         contentScale = ContentScale.Crop,
                         modifier = Modifier
                             .fillMaxSize()
+                            .detailsPosterScrollEffect(
+                                scrollState = scrollState,
+                                heroHeight = 430.dp,
+                                performanceMode = zenithColors.performanceMode
+                            )
                             .heroAmbientEdgeFade(ambientConfig.enabled)
                     )
                     Box(

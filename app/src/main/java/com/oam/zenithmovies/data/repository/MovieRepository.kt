@@ -5,6 +5,8 @@ import com.oam.zenithmovies.data.api.HeroBannerItem
 import com.oam.zenithmovies.data.api.HomeMediaItem
 import com.oam.zenithmovies.data.api.MovieDto
 import com.oam.zenithmovies.data.api.MovieDetailsDto
+import com.oam.zenithmovies.data.api.PersonSearchDto
+import com.oam.zenithmovies.data.api.SearchGenreOption
 import com.oam.zenithmovies.data.api.TmdbApiService
 import com.oam.zenithmovies.data.api.TvDetailsDto
 import com.oam.zenithmovies.data.api.TvDto
@@ -707,6 +709,64 @@ class MovieRepository(
     suspend fun searchTv(query: String): Result<List<TvDto>> = withContext(Dispatchers.IO) {
         runCatching {
             api.searchTv(query = query).results
+        }
+    }
+
+    suspend fun searchArtists(query: String): Result<List<PersonSearchDto>> = withContext(Dispatchers.IO) {
+        runCatching {
+            api.searchPeople(query = query).results
+                .filter { !it.name.isBlank() && (!it.profilePath.isNullOrBlank() || !it.knownFor.isNullOrEmpty()) }
+                .sortedByDescending { it.popularity }
+                .take(8)
+        }
+    }
+
+    suspend fun getArtistFilmography(personId: Int): Result<List<HomeMediaItem>> = withContext(Dispatchers.IO) {
+        runCatching {
+            val credits = api.getPersonCombinedCredits(personId = personId)
+            val combined = (credits.cast.orEmpty() + credits.crew.orEmpty().filter {
+                it.job.equals("Director", ignoreCase = true) ||
+                    it.job.equals("Writer", ignoreCase = true) ||
+                    it.job.equals("Creator", ignoreCase = true)
+            })
+            val dedup = LinkedHashMap<String, Pair<Double, HomeMediaItem>>()
+            combined
+                .sortedByDescending { it.popularity + (it.voteCount * 0.05) }
+                .forEach { credit ->
+                    val item = credit.toHomeMediaItem() ?: return@forEach
+                    if (!dedup.containsKey(item.uniqueKey)) {
+                        dedup[item.uniqueKey] = credit.popularity to item
+                    }
+                }
+            dedup.values.map { it.second }.take(60)
+        }
+    }
+
+    suspend fun discoverByGenre(genre: SearchGenreOption): Result<List<HomeMediaItem>> = withContext(Dispatchers.IO) {
+        runCatching {
+            coroutineScope {
+                val moviesDef = async {
+                    genre.movieGenreId?.let { id ->
+                        runCatching { api.discoverMoviesByGenre(genreId = id, page = 1).results }.getOrDefault(emptyList())
+                            .map { it.toHomeMediaItem() }
+                    }.orEmpty()
+                }
+                val tvDef = async {
+                    genre.tvGenreId?.let { id ->
+                        runCatching { api.discoverTvByGenre(genreId = id, page = 1).results }.getOrDefault(emptyList())
+                            .map { it.toHomeMediaItem() }
+                    }.orEmpty()
+                }
+                val movies = moviesDef.await()
+                val tv = tvDef.await()
+                val blended = mutableListOf<HomeMediaItem>()
+                val maxLen = maxOf(movies.size, tv.size)
+                for (i in 0 until maxLen) {
+                    movies.getOrNull(i)?.let { blended.add(it) }
+                    tv.getOrNull(i)?.let { blended.add(it) }
+                }
+                blended.distinctBy { it.uniqueKey }
+            }
         }
     }
 

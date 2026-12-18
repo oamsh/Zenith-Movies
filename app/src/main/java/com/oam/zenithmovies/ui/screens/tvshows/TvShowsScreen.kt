@@ -20,6 +20,9 @@ import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import com.oam.zenithmovies.ui.common.GridPageSkeleton
 import com.oam.zenithmovies.ui.common.LiquidGlassFilterChipBar
 import com.oam.zenithmovies.ui.common.LiquidGlassSearchField
+import com.oam.zenithmovies.ui.common.animatedGridCard
+import com.oam.zenithmovies.ui.common.rememberEffectiveScrollAnimationConfig
+import com.oam.zenithmovies.ui.common.rememberScrollMotionState
 import com.oam.zenithmovies.ui.screens.main.floatingBottomBarClearance
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -203,6 +206,8 @@ fun TvShowsScreen(
                 GridPageSkeleton(showSearchBar = false)
             }
         } else {
+            val scrollAnimConfig = rememberEffectiveScrollAnimationConfig()
+            val gridMotion = rememberScrollMotionState(gridState.isScrollInProgress, scrollAnimConfig.enabled)
             // Vertical Scrolling Grid (3 Columns, up to 30 items) flowing behind Liquid Glass chrome
             LazyVerticalGrid(
                 state = gridState,
@@ -221,14 +226,27 @@ fun TvShowsScreen(
             ) {
                 items(displayList.size) { index ->
                     val tvShow = displayList[index]
-                    TvPosterCard(
-                        tvShow = tvShow,
-                        isTop10 = (TvShowsScreenStateHolder.selectedGenreIndex == 1) && index < 10 && TvShowsScreenStateHolder.searchQuery.isBlank(),
-                        cardWidth = 110.dp,
-                        onClick = {
-                            onTvClick(tvShow.id)
-                        }
-                    )
+                    Box(
+                        modifier = Modifier.animatedGridCard(
+                            gridState = gridState,
+                            itemKey = index,
+                            itemIndex = index,
+                            columnIndex = index % 3,
+                            totalColumns = 3,
+                            motionState = gridMotion,
+                            enabled = scrollAnimConfig.enabled,
+                            style = scrollAnimConfig.style
+                        )
+                    ) {
+                        TvPosterCard(
+                            tvShow = tvShow,
+                            isTop10 = (TvShowsScreenStateHolder.selectedGenreIndex == 1) && index < 10 && TvShowsScreenStateHolder.searchQuery.isBlank(),
+                            cardWidth = 110.dp,
+                            onClick = {
+                                onTvClick(tvShow.id)
+                            }
+                        )
+                    }
                 }
 
                 // Bottom Liquid Glass Pagination Controls (Prev, 1, 2, 3, 4 ... Next)

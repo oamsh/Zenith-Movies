@@ -76,6 +76,43 @@ enum class PlayerSeekbarStyle(
     }
 }
 
+enum class ScrollAnimationStyle(
+    val id: String,
+    val displayName: String,
+    val shortLabel: String,
+    val description: String
+) {
+    SILK_SCALE(
+        id = "silk_scale",
+        displayName = "Silk Scale",
+        shortLabel = "Silk",
+        description = "Centered cards stay sharp while scrolling edges shrink & lift gently"
+    ),
+    DEPTH_PERSPECTIVE(
+        id = "depth_perspective",
+        displayName = "3D Cinema Tilt",
+        shortLabel = "3D Tilt",
+        description = "Perspective 3D depth tilt along horizontal carousels & page edges"
+    ),
+    CAROUSEL_DECK(
+        id = "carousel_deck",
+        displayName = "Card Stack Fan",
+        shortLabel = "Deck",
+        description = "Dynamic fanned deck rotation & arched lift while swiping cards"
+    ),
+    FLUID_GLIDE(
+        id = "fluid_glide",
+        displayName = "Fluid Glide",
+        shortLabel = "Glide",
+        description = "Parallax edge slide & silky opacity reveal with zero rotation"
+    );
+
+    companion object {
+        fun fromId(id: String?): ScrollAnimationStyle =
+            entries.firstOrNull { it.id.equals(id, ignoreCase = true) } ?: SILK_SCALE
+    }
+}
+
 data class AppearancePreferencesConfig(
     val immersiveStickyScroll: Boolean = false,
     val seekbarStyle: PlayerSeekbarStyle = PlayerSeekbarStyle.ZENITH_GLOW,
@@ -85,7 +122,9 @@ data class AppearancePreferencesConfig(
     val performanceModeEnabled: Boolean = false,
     val cinemaFrameRateMatching: Boolean = true,
     val wifiOnlyDownloads: Boolean = false,
-    val showHomeModeSwitch: Boolean = true
+    val showHomeModeSwitch: Boolean = true,
+    val scrollAnimationsEnabled: Boolean = true,
+    val scrollAnimationStyle: ScrollAnimationStyle = ScrollAnimationStyle.SILK_SCALE
 )
 
 /**
@@ -114,7 +153,9 @@ class AppearancePreferencesManager private constructor(context: Context) {
             performanceModeEnabled = prefs.getBoolean(KEY_PERFORMANCE_MODE, false),
             cinemaFrameRateMatching = prefs.getBoolean(KEY_CINEMA_FRAMERATE_MATCHING, true),
             wifiOnlyDownloads = prefs.getBoolean(KEY_WIFI_ONLY_DOWNLOADS, false),
-            showHomeModeSwitch = prefs.getBoolean(KEY_SHOW_HOME_MODE_SWITCH, true)
+            showHomeModeSwitch = prefs.getBoolean(KEY_SHOW_HOME_MODE_SWITCH, true),
+            scrollAnimationsEnabled = prefs.getBoolean(KEY_SCROLL_ANIMATIONS_ENABLED, true),
+            scrollAnimationStyleId = prefs.getString(KEY_SCROLL_ANIMATION_STYLE, ScrollAnimationStyle.SILK_SCALE.id)
         )
     }
 
@@ -170,6 +211,16 @@ class AppearancePreferencesManager private constructor(context: Context) {
         _configFlow.value = _configFlow.value.copy(showHomeModeSwitch = enabled)
     }
 
+    fun setScrollAnimationsEnabled(enabled: Boolean) {
+        prefs.edit().putBoolean(KEY_SCROLL_ANIMATIONS_ENABLED, enabled).apply()
+        _configFlow.value = _configFlow.value.copy(scrollAnimationsEnabled = enabled)
+    }
+
+    fun setScrollAnimationStyle(style: ScrollAnimationStyle) {
+        prefs.edit().putString(KEY_SCROLL_ANIMATION_STYLE, style.id).apply()
+        _configFlow.value = _configFlow.value.copy(scrollAnimationStyle = style)
+    }
+
     companion object {
         private const val PREFS_NAME = "zenith_appearance_prefs"
         private const val KEY_IMMERSIVE_SCROLL = "immersive_sticky_scroll"
@@ -181,6 +232,8 @@ class AppearancePreferencesManager private constructor(context: Context) {
         private const val KEY_CINEMA_FRAMERATE_MATCHING = "cinema_framerate_matching"
         private const val KEY_WIFI_ONLY_DOWNLOADS = "wifi_only_downloads"
         private const val KEY_SHOW_HOME_MODE_SWITCH = "show_home_mode_switch"
+        private const val KEY_SCROLL_ANIMATIONS_ENABLED = "scroll_animations_enabled"
+        private const val KEY_SCROLL_ANIMATION_STYLE = "scroll_animation_style"
 
         @Volatile
         private var instance: AppearancePreferencesManager? = null
@@ -200,7 +253,9 @@ class AppearancePreferencesManager private constructor(context: Context) {
             performanceModeEnabled: Boolean = false,
             cinemaFrameRateMatching: Boolean = true,
             wifiOnlyDownloads: Boolean = false,
-            showHomeModeSwitch: Boolean = true
+            showHomeModeSwitch: Boolean = true,
+            scrollAnimationsEnabled: Boolean = true,
+            scrollAnimationStyleId: String? = null
         ): AppearancePreferencesConfig {
             return AppearancePreferencesConfig(
                 immersiveStickyScroll = immersiveStickyScroll,
@@ -211,7 +266,9 @@ class AppearancePreferencesManager private constructor(context: Context) {
                 performanceModeEnabled = performanceModeEnabled,
                 cinemaFrameRateMatching = cinemaFrameRateMatching,
                 wifiOnlyDownloads = wifiOnlyDownloads,
-                showHomeModeSwitch = showHomeModeSwitch
+                showHomeModeSwitch = showHomeModeSwitch,
+                scrollAnimationsEnabled = scrollAnimationsEnabled,
+                scrollAnimationStyle = ScrollAnimationStyle.fromId(scrollAnimationStyleId)
             )
         }
     }

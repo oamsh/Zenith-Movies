@@ -444,6 +444,8 @@ fun VegaProviderBrowseContent(
             }
 
             else -> {
+                val scrollAnimConfig = rememberEffectiveScrollAnimationConfig()
+                val gridMotion = rememberScrollMotionState(gridState.isScrollInProgress, scrollAnimConfig.enabled)
                 LazyVerticalGrid(
                     state = gridState,
                     columns = GridCells.Fixed(3),
@@ -461,11 +463,24 @@ fun VegaProviderBrowseContent(
                 ) {
                     items(displayPosts.size, key = { idx -> "${displayPosts[idx].link}_$idx" }) { idx ->
                         val post = displayPosts[idx]
-                        VegaPostCard(
-                            post = post,
-                            cardWidth = 110.dp,
-                            onClick = { onPostClick(post) }
-                        )
+                        Box(
+                            modifier = Modifier.animatedGridCard(
+                                gridState = gridState,
+                                itemKey = "${post.link}_$idx",
+                                itemIndex = idx,
+                                columnIndex = idx % 3,
+                                totalColumns = 3,
+                                motionState = gridMotion,
+                                enabled = scrollAnimConfig.enabled,
+                                style = scrollAnimConfig.style
+                            )
+                        ) {
+                            VegaPostCard(
+                                post = post,
+                                cardWidth = 110.dp,
+                                onClick = { onPostClick(post) }
+                            )
+                        }
                     }
 
                     if (!isInSearch && displayPosts.isNotEmpty() && (!isOttCatalog || (maxKnownPage ?: 1) > 1)) {

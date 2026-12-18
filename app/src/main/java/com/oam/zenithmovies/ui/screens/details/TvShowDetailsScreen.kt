@@ -99,6 +99,7 @@ import com.oam.zenithmovies.data.api.TvDto
 import com.oam.zenithmovies.data.api.TvEpisodeDto
 import com.oam.zenithmovies.data.api.TvSeasonSummaryDto
 import com.oam.zenithmovies.data.repository.MovieRepository
+import com.oam.zenithmovies.ui.common.detailsPosterScrollEffect
 import com.oam.zenithmovies.ui.screens.player.PlayerActivity
 import com.oam.zenithmovies.ui.theme.ZenithTheme
 
@@ -465,6 +466,11 @@ fun TvShowDetailsScreen(
                     alignment = Alignment.TopCenter,
                     modifier = Modifier
                         .fillMaxSize()
+                        .detailsPosterScrollEffect(
+                            scrollState = scrollState,
+                            heroHeight = 450.dp,
+                            performanceMode = ZenithTheme.colors.performanceMode
+                        )
                         .heroAmbientEdgeFade(ambientConfig.enabled)
                 )
 

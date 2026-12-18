@@ -55,6 +55,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material.icons.filled.Apps
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.ui.draw.alpha
@@ -114,7 +115,11 @@ import com.oam.zenithmovies.data.repository.AppAccentMode
 import com.oam.zenithmovies.data.repository.AppearancePreferencesManager
 import com.oam.zenithmovies.data.repository.ContentRegion
 import com.oam.zenithmovies.data.repository.PlayerSeekbarStyle
+import com.oam.zenithmovies.data.repository.ScrollAnimationStyle
 import com.oam.zenithmovies.data.repository.StreamingSourceMode
+import com.oam.zenithmovies.ui.common.animatedVerticalItem
+import com.oam.zenithmovies.ui.common.rememberEffectiveScrollAnimationConfig
+import com.oam.zenithmovies.ui.common.rememberScrollMotionState
 import com.oam.zenithmovies.ui.screens.player.PlayerSeekbarCanvas
 import com.oam.zenithmovies.ui.theme.MaterialYouAccentResolver
 import com.oam.zenithmovies.ui.theme.ZenithTheme
@@ -315,6 +320,9 @@ fun SettingsScreen() {
                             AppAccentMode.CUSTOM -> "Custom Accent"
                         }
                     )
+                    if (!appearanceConfig.performanceModeEnabled && appearanceConfig.scrollAnimationsEnabled) {
+                        add(appearanceConfig.scrollAnimationStyle.displayName)
+                    }
                     if (appearanceConfig.showHomeModeSwitch) add("Home Switch On")
                 }.joinToString(" • ")
                 val streamingSummary = "$selectedCatalogName • $selectedQuality"
@@ -347,7 +355,12 @@ fun SettingsScreen() {
                     SettingsCategory.ABOUT to aboutSummary
                 )
 
+                val hubListState = rememberLazyListState()
+                val scrollAnimConfig = rememberEffectiveScrollAnimationConfig()
+                val hubMotion = rememberScrollMotionState(hubListState.isScrollInProgress, scrollAnimConfig.enabled)
+
                 LazyColumn(
+                    state = hubListState,
                     modifier = Modifier
                         .fillMaxSize()
                         .statusBarsPadding(),
@@ -372,15 +385,26 @@ fun SettingsScreen() {
                     }
 
                     items(categoryEntries, key = { it.first.name }) { (category, summary) ->
-                        SettingsCategoryHubRow(
-                            category = category,
-                            subtitle = summary,
-                            performanceMode = zenithColors.performanceMode,
-                            onClick = {
-                                ZenithHaptics.click(context)
-                                selectedCategory = category
-                            }
-                        )
+                        Box(
+                            modifier = Modifier.animatedVerticalItem(
+                                listState = hubListState,
+                                itemKey = category.name,
+                                itemIndex = -1,
+                                motionState = hubMotion,
+                                enabled = scrollAnimConfig.enabled,
+                                style = scrollAnimConfig.style
+                            )
+                        ) {
+                            SettingsCategoryHubRow(
+                                category = category,
+                                subtitle = summary,
+                                performanceMode = zenithColors.performanceMode,
+                                onClick = {
+                                    ZenithHaptics.click(context)
+                                    selectedCategory = category
+                                }
+                            )
+                        }
                     }
 
                     item {
@@ -388,7 +412,12 @@ fun SettingsScreen() {
                     }
                 }
             } else {
+                val subListState = rememberLazyListState()
+                val scrollAnimConfig = rememberEffectiveScrollAnimationConfig()
+                val subMotion = rememberScrollMotionState(subListState.isScrollInProgress, scrollAnimConfig.enabled)
+
                 LazyColumn(
+                    state = subListState,
                     modifier = Modifier
                         .fillMaxSize()
                         .statusBarsPadding(),
@@ -562,6 +591,99 @@ fun SettingsScreen() {
                                             appearanceManager.setImmersiveStickyScroll(enabled)
                                         }
                                     )
+
+                                    HorizontalDivider(color = zenithColors.divider, thickness = 0.8.dp)
+
+                                    SettingsSwitchRow(
+                                        icon = Icons.Default.SwapVert,
+                                        title = "Scroll Animations",
+                                        subtitle = when {
+                                            appearanceConfig.performanceModeEnabled ->
+                                                "Disabled automatically while Performance Mode is active"
+                                            appearanceConfig.scrollAnimationsEnabled ->
+                                                "${appearanceConfig.scrollAnimationStyle.displayName} • ${appearanceConfig.scrollAnimationStyle.description}"
+                                            else ->
+                                                "Off • Standard flat scrolling across all tabs"
+                                        },
+                                        checked = appearanceConfig.scrollAnimationsEnabled,
+                                        onCheckedChange = { enabled ->
+                                            ZenithHaptics.tick(context)
+                                            appearanceManager.setScrollAnimationsEnabled(enabled)
+                                        }
+                                    )
+
+                                    if (appearanceConfig.scrollAnimationsEnabled && !appearanceConfig.performanceModeEnabled) {
+                                        HorizontalDivider(color = zenithColors.divider, thickness = 0.8.dp)
+
+                                        Column(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .padding(horizontal = 16.dp, vertical = 12.dp)
+                                        ) {
+                                            Row(
+                                                modifier = Modifier.fillMaxWidth(),
+                                                horizontalArrangement = Arrangement.SpaceBetween,
+                                                verticalAlignment = Alignment.CenterVertically
+                                            ) {
+                                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                                    Icon(
+                                                        imageVector = Icons.Default.AutoAwesome,
+                                                        contentDescription = null,
+                                                        tint = zenithColors.accent,
+                                                        modifier = Modifier.size(18.dp)
+                                                    )
+                                                    Spacer(modifier = Modifier.width(8.dp))
+                                                    Text(
+                                                        text = "Scroll Animation Style",
+                                                        color = zenithColors.textPrimary,
+                                                        fontSize = 14.sp,
+                                                        fontWeight = FontWeight.Medium
+                                                    )
+                                                }
+                                                Text(
+                                                    text = appearanceConfig.scrollAnimationStyle.displayName,
+                                                    color = zenithColors.accent,
+                                                    fontSize = 12.sp,
+                                                    fontWeight = FontWeight.Bold
+                                                )
+                                            }
+
+                                            Spacer(modifier = Modifier.height(10.dp))
+
+                                            Row(
+                                                modifier = Modifier.fillMaxWidth(),
+                                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                            ) {
+                                                ScrollAnimationStyle.entries.forEach { styleOption ->
+                                                    val isSelected = appearanceConfig.scrollAnimationStyle == styleOption
+                                                    Surface(
+                                                        onClick = {
+                                                            ZenithHaptics.tick(context)
+                                                            appearanceManager.setScrollAnimationStyle(styleOption)
+                                                        },
+                                                        shape = RoundedCornerShape(8.dp),
+                                                        color = if (isSelected) zenithColors.accent else zenithColors.chipUnselected,
+                                                        border = if (isSelected) null else BorderStroke(1.dp, zenithColors.chipBorder),
+                                                        modifier = Modifier.weight(1f)
+                                                    ) {
+                                                        Box(
+                                                            modifier = Modifier.padding(vertical = 9.dp),
+                                                            contentAlignment = Alignment.Center
+                                                        ) {
+                                                            Text(
+                                                                text = styleOption.shortLabel,
+                                                                color = if (isSelected) zenithColors.onAccent else zenithColors.textSecondary,
+                                                                fontSize = 12.sp,
+                                                                fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Normal,
+                                                                maxLines = 1,
+                                                                overflow = TextOverflow.Ellipsis
+                                                            )
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
 
                                     HorizontalDivider(color = zenithColors.divider, thickness = 0.8.dp)
 

@@ -57,7 +57,9 @@ data class BackupAppearanceSettings(
     val liquidGlassEnabled: Boolean? = null,
     val performanceModeEnabled: Boolean? = null,
     val cinemaFrameRateMatching: Boolean? = null,
-    val showHomeModeSwitch: Boolean? = null
+    val showHomeModeSwitch: Boolean? = null,
+    val scrollAnimationsEnabled: Boolean? = null,
+    val scrollAnimationStyleId: String? = null
 )
 
 data class BackupAppSettings(
@@ -265,7 +267,9 @@ class UserDataSyncManager private constructor(context: Context) {
                 liquidGlassEnabled = appearanceConfig.liquidGlassEnabled,
                 performanceModeEnabled = appearanceConfig.performanceModeEnabled,
                 cinemaFrameRateMatching = appearanceConfig.cinemaFrameRateMatching,
-                showHomeModeSwitch = appearanceConfig.showHomeModeSwitch
+                showHomeModeSwitch = appearanceConfig.showHomeModeSwitch,
+                scrollAnimationsEnabled = appearanceConfig.scrollAnimationsEnabled,
+                scrollAnimationStyleId = appearanceConfig.scrollAnimationStyle.id
             ),
             downloadMetadata = downloadMetaMap
         )
@@ -379,6 +383,12 @@ class UserDataSyncManager private constructor(context: Context) {
                     }
                     ap.showHomeModeSwitch?.let { enabled ->
                         appearanceMgr.setShowHomeModeSwitch(enabled)
+                    }
+                    ap.scrollAnimationsEnabled?.let { enabled ->
+                        appearanceMgr.setScrollAnimationsEnabled(enabled)
+                    }
+                    ap.scrollAnimationStyleId?.let { styleId ->
+                        appearanceMgr.setScrollAnimationStyle(ScrollAnimationStyle.fromId(styleId))
                     }
                 }
                 settings.wifiOnlyDownloads?.let { wifiOnly ->

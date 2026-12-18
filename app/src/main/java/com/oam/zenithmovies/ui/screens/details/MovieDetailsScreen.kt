@@ -80,6 +80,7 @@ import com.oam.zenithmovies.ui.common.HeroBottomAmbientScrim
 import com.oam.zenithmovies.ui.common.LiquidGlassIconButton
 import com.oam.zenithmovies.ui.common.LiquidGlassPillButton
 import com.oam.zenithmovies.ui.common.WatchTrailerPillButton
+import com.oam.zenithmovies.ui.common.detailsPosterScrollEffect
 import com.oam.zenithmovies.ui.common.heroAmbientEdgeFade
 import com.oam.zenithmovies.ui.theme.ZenithTheme
 import androidx.compose.ui.geometry.Offset
@@ -419,6 +420,11 @@ fun MovieDetailsScreen(
                     alignment = Alignment.TopCenter,
                     modifier = Modifier
                         .fillMaxSize()
+                        .detailsPosterScrollEffect(
+                            scrollState = scrollState,
+                            heroHeight = 450.dp,
+                            performanceMode = ZenithTheme.colors.performanceMode
+                        )
                         .heroAmbientEdgeFade(ambientConfig.enabled)
                 )
 

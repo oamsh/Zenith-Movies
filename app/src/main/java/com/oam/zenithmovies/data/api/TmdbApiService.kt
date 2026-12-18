@@ -109,6 +109,19 @@ interface TmdbApiService {
         @Query("page") page: Int = 1
     ): TmdbPageResponse<MovieDto>
 
+    @GET("search/person")
+    suspend fun searchPeople(
+        @Query("api_key") apiKey: String = TMDB_API_KEY,
+        @Query("query") query: String,
+        @Query("page") page: Int = 1
+    ): TmdbPageResponse<PersonSearchDto>
+
+    @GET("person/{person_id}/combined_credits")
+    suspend fun getPersonCombinedCredits(
+        @Path("person_id") personId: Int,
+        @Query("api_key") apiKey: String = TMDB_API_KEY
+    ): PersonCombinedCreditsDto
+
     @GET("movie/{movie_id}")
     suspend fun getMovieDetails(
         @Path("movie_id") movieId: Int,

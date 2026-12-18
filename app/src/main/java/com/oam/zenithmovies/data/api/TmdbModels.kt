@@ -520,3 +520,136 @@ fun TvDetailsDto.toHeroBannerItem(): HeroBannerItem = HeroBannerItem(
     genres = genres,
     isTv = true
 )
+
+data class PersonKnownForDto(
+    val id: Int,
+    val title: String? = null,
+    val name: String? = null,
+    val overview: String? = null,
+    @SerializedName("media_type") val mediaType: String? = null,
+    @SerializedName("poster_path") val posterPath: String? = null,
+    @SerializedName("backdrop_path") val backdropPath: String? = null,
+    @SerializedName("release_date") val releaseDate: String? = null,
+    @SerializedName("first_air_date") val firstAirDate: String? = null,
+    @SerializedName("vote_average") val voteAverage: Double = 0.0,
+    @SerializedName("vote_count") val voteCount: Int = 0
+) {
+    val displayTitle: String
+        get() = title?.takeIf { it.isNotBlank() } ?: name?.takeIf { it.isNotBlank() } ?: ""
+}
+
+data class PersonSearchDto(
+    val id: Int,
+    val name: String,
+    @SerializedName("profile_path") val profilePath: String? = null,
+    @SerializedName("known_for_department") val knownForDepartment: String? = null,
+    val popularity: Double = 0.0,
+    @SerializedName("known_for") val knownFor: List<PersonKnownForDto>? = null
+) {
+    val fullProfileUrl: String?
+        get() = profilePath?.let { "https://image.tmdb.org/t/p/w342$it" }
+
+    val knownForSummary: String
+        get() {
+            val dept = knownForDepartment?.takeIf { it.isNotBlank() } ?: "Artist"
+            val titles = knownFor.orEmpty().mapNotNull { it.displayTitle.takeIf { t -> t.isNotBlank() } }.take(3)
+            return if (titles.isNotEmpty()) "$dept • ${titles.joinToString(", ")}" else dept
+        }
+}
+
+data class PersonCreditItemDto(
+    val id: Int,
+    val title: String? = null,
+    val name: String? = null,
+    val overview: String? = null,
+    @SerializedName("media_type") val mediaType: String? = null,
+    @SerializedName("poster_path") val posterPath: String? = null,
+    @SerializedName("backdrop_path") val backdropPath: String? = null,
+    @SerializedName("release_date") val releaseDate: String? = null,
+    @SerializedName("first_air_date") val firstAirDate: String? = null,
+    @SerializedName("vote_average") val voteAverage: Double = 0.0,
+    @SerializedName("vote_count") val voteCount: Int = 0,
+    val popularity: Double = 0.0,
+    val character: String? = null,
+    val job: String? = null
+) {
+    fun toHomeMediaItem(): HomeMediaItem? {
+        val isTv = mediaType.equals("tv", ignoreCase = true)
+        val isMovie = mediaType.equals("movie", ignoreCase = true)
+        if (!isTv && !isMovie) return null
+        val displayTitle = (if (isTv) name else title)?.takeIf { it.isNotBlank() }
+            ?: title?.takeIf { it.isNotBlank() }
+            ?: name?.takeIf { it.isNotBlank() }
+            ?: return null
+        if (posterPath.isNullOrBlank()) return null
+        return HomeMediaItem(
+            id = id,
+            title = displayTitle,
+            overview = overview,
+            posterPath = posterPath,
+            backdropPath = backdropPath,
+            releaseDate = if (isTv) firstAirDate else releaseDate,
+            voteAverage = voteAverage,
+            voteCount = voteCount,
+            isTv = isTv
+        )
+    }
+}
+
+data class PersonCombinedCreditsDto(
+    val id: Int = 0,
+    val cast: List<PersonCreditItemDto>? = null,
+    val crew: List<PersonCreditItemDto>? = null
+)
+
+data class SearchGenreOption(
+    val key: String,
+    val displayName: String,
+    val movieGenreId: Int?,
+    val tvGenreId: Int?,
+    val keywords: List<String>
+)
+
+object TmdbGenreCatalog {
+    val ALL_GENRES: List<SearchGenreOption> = listOf(
+        SearchGenreOption("action", "Action", 28, 10759, listOf("action", "martial arts", "stunt", "superhero")),
+        SearchGenreOption("adventure", "Adventure", 12, 10759, listOf("adventure", "quest", "expedition")),
+        SearchGenreOption("animation", "Animation", 16, 16, listOf("animation", "animated", "anime", "cartoon")),
+        SearchGenreOption("comedy", "Comedy", 35, 35, listOf("comedy", "comedies", "funny", "sitcom", "romcom")),
+        SearchGenreOption("crime", "Crime", 80, 80, listOf("crime", "detective", "gangster", "mafia", "heist")),
+        SearchGenreOption("documentary", "Documentary", 99, 99, listOf("documentary", "documentaries", "docuseries")),
+        SearchGenreOption("drama", "Drama", 18, 18, listOf("drama", "biopic", "melodrama")),
+        SearchGenreOption("family", "Family", 10751, 10751, listOf("family", "kids", "children")),
+        SearchGenreOption("fantasy", "Fantasy", 14, 10765, listOf("fantasy", "magic", "mythology")),
+        SearchGenreOption("history", "History", 36, null, listOf("history", "historical", "period")),
+        SearchGenreOption("horror", "Horror", 27, null, listOf("horror", "scary", "slasher", "ghost", "zombie", "supernatural")),
+        SearchGenreOption("music", "Music", 10402, null, listOf("music", "musical", "concert")),
+        SearchGenreOption("mystery", "Mystery", 9648, 9648, listOf("mystery", "mysteries", "whodunit")),
+        SearchGenreOption("romance", "Romance", 10749, null, listOf("romance", "romantic", "love", "romcom")),
+        SearchGenreOption("sci_fi", "Science Fiction", 878, 10765, listOf("sci-fi", "scifi", "science fiction", "space", "cyberpunk")),
+        SearchGenreOption("thriller", "Thriller", 53, null, listOf("thriller", "thrillers", "suspense", "psychological")),
+        SearchGenreOption("war", "War & Politics", 10752, 10768, listOf("war", "military", "politics")),
+        SearchGenreOption("western", "Western", 37, 37, listOf("western", "cowboy")),
+        SearchGenreOption("reality", "Reality TV", null, 10764, listOf("reality", "reality tv"))
+    )
+
+    fun matchGenres(query: String, limit: Int = 4): List<SearchGenreOption> {
+        val clean = query.trim().lowercase(Locale.US)
+        if (clean.length < 2) return emptyList()
+        return ALL_GENRES
+            .mapNotNull { option ->
+                val nameLow = option.displayName.lowercase(Locale.US)
+                val rank = when {
+                    nameLow == clean || option.keywords.any { it == clean } -> 0
+                    nameLow.startsWith(clean) || option.keywords.any { it.startsWith(clean) } -> 1
+                    clean.length >= 3 && (nameLow.contains(clean) || option.keywords.any { it.contains(clean) }) -> 2
+                    clean.length >= 4 && option.keywords.any { kw -> kw.length >= 4 && clean.contains(kw) } -> 3
+                    else -> null
+                }
+                rank?.let { it to option }
+            }
+            .sortedBy { it.first }
+            .map { it.second }
+            .take(limit)
+    }
+}
