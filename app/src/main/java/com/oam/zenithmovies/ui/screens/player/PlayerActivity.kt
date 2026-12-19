@@ -69,6 +69,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -556,6 +557,7 @@ class PlayerActivity : ComponentActivity() {
                 var showSearchSubtitlesDialog by remember { mutableStateOf(false) }
                 var showEpisodesDialog by remember { mutableStateOf(false) }
                 var showSpeedDialog by remember { mutableStateOf(false) }
+                var showVideoEnhanceDialog by remember { mutableStateOf(false) }
                 var currentAspectRatioMode by remember { mutableIntStateOf(AspectRatioFrameLayout.RESIZE_MODE_FIT) }
                 var cachedSubtitles by remember { mutableStateOf<List<com.oam.zenithmovies.streaming.model.SubtitleItem>>(emptyList()) }
 
@@ -864,6 +866,10 @@ class PlayerActivity : ComponentActivity() {
                 }
 
                 val serverPrefMgr = remember { PlaybackServerPreferenceManager.getInstance(this@PlayerActivity) }
+                val appearanceManager = remember {
+                    com.oam.zenithmovies.data.repository.AppearancePreferencesManager.getInstance(this@PlayerActivity)
+                }
+                val appearanceConfig by appearanceManager.configFlow.collectAsState()
 
                 // Update active properties so periodic saver has latest episode
                 LaunchedEffect(currentSeason, currentEpisode, currentTitle) {
@@ -879,17 +885,27 @@ class PlayerActivity : ComponentActivity() {
                 }
 
                 // When stream playback starts, register as preferred server and record success
-                LaunchedEffect(currentSeason, currentEpisode, isTrailer) {
+                LaunchedEffect(currentSeason, currentEpisode, isTrailer, resolvedTmdbId) {
                     playerEngine.onPlaybackStarted = { stream ->
                         isTransitioningToNextEpisode = false
-                        if (!isTrailer && tmdbId > 0) {
-                            serverPrefMgr.savePreferredServer(
-                                tmdbId = tmdbId,
-                                isTv = isTv,
-                                season = currentSeason,
-                                episode = currentEpisode,
-                                stream = stream
-                            )
+                        if (!isTrailer) {
+                            if (tmdbId > 0) {
+                                serverPrefMgr.savePreferredServer(
+                                    tmdbId = tmdbId,
+                                    isTv = isTv,
+                                    season = currentSeason,
+                                    episode = currentEpisode,
+                                    stream = stream
+                                )
+                            }
+                            com.oam.zenithmovies.ai.OnDeviceRecommendationEngine.getInstance(this@PlayerActivity)
+                                .recordInteraction(
+                                    tmdbId = resolvedTmdbId,
+                                    title = seriesCleanName,
+                                    isTv = isTv,
+                                    isWatchAnchored = true,
+                                    weightIncrement = 1.35
+                                )
                         }
                     }
                 }
@@ -1764,6 +1780,7 @@ class PlayerActivity : ComponentActivity() {
                                 onOpenSubtitleTracks = { showSubtitleDialog = true },
                                 onOpenEpisodes = { showEpisodesDialog = true },
                                 onOpenSpeedDialog = { showSpeedDialog = true },
+                                onOpenVideoEnhanceDialog = { showVideoEnhanceDialog = true },
                                 onNextEpisode = { triggerNextEpisode() },
                                 onToggleAspectRatio = {
                                     val nextMode = when (currentAspectRatioMode) {
@@ -2146,6 +2163,38 @@ class PlayerActivity : ComponentActivity() {
                             )
                         }
 
+                        if (showVideoEnhanceDialog && !isInPip) {
+                            com.oam.zenithmovies.ai.VideoAiEnhancementsDialog(
+                                sharpenEnabled = appearanceConfig.videoSharpeningEnabled,
+                                sharpenLevel = com.oam.zenithmovies.ai.VideoSharpenLevel.fromId(appearanceConfig.videoSharpeningLevel),
+                                ambilightEnabled = appearanceConfig.cinemaAmbilightEnabled,
+                                ambilightLevel = com.oam.zenithmovies.ai.CinemaAmbilightLevel.fromId(appearanceConfig.cinemaAmbilightLevel),
+                                performanceModeEnabled = appearanceConfig.performanceModeEnabled,
+                                backdrop = playerModalBackdrop,
+                                onToggleSharpen = { enabled ->
+                                    appearanceManager.setVideoSharpeningEnabled(enabled)
+                                    ZenithToastManager.show(
+                                        this@PlayerActivity,
+                                        if (enabled) "GPU Video Sharpening Activated" else "GPU Video Sharpening Off"
+                                    )
+                                },
+                                onSelectSharpenLevel = { lvl ->
+                                    appearanceManager.setVideoSharpeningLevel(lvl.id)
+                                },
+                                onToggleAmbilight = { enabled ->
+                                    appearanceManager.setCinemaAmbilightEnabled(enabled)
+                                    ZenithToastManager.show(
+                                        this@PlayerActivity,
+                                        if (enabled) "Cinema Ambilight Glow Activated" else "Cinema Ambilight Glow Off"
+                                    )
+                                },
+                                onSelectAmbilightLevel = { lvl ->
+                                    appearanceManager.setCinemaAmbilightLevel(lvl.id)
+                                },
+                                onDismiss = { showVideoEnhanceDialog = false }
+                            )
+                        }
+
                         if (showEpisodesDialog && isTv && !isInPip) {
                             EpisodesSelectionDialog(
                                 seriesTitle = seriesCleanName,
@@ -2361,25 +2410,26 @@ class PlayerActivity : ComponentActivity() {
         val saveTitle = if (lockedProviderId != null && cleanTitle != null) cleanTitle else activeTitle
 
         if (currentPosition > 5_000L) {
-            WatchProgressRepository.getInstance(this).saveProgress(
-                WatchProgressItem(
-                    tmdbId = tmdbId,
-                    title = saveTitle,
-                    posterUrl = posterUrl,
-                    backdropUrl = backdropUrl,
-                    isTv = isTv,
-                    season = activeSeason,
-                    episode = activeEpisode,
-                    episodeTitle = activeEpisodeTitle,
-                    lastPositionMs = currentPosition,
-                    durationMs = duration,
-                    providerId = lockedProviderId,
-                    providerStreamLink = activeStreamLink,
-                    providerPostLink = providerPostLink,
-                    providerStreamType = streamType,
-                    totalEpisodes = totalEpisodes
-                )
+            val savedItem = WatchProgressItem(
+                tmdbId = tmdbId,
+                title = saveTitle,
+                posterUrl = posterUrl,
+                backdropUrl = backdropUrl,
+                isTv = isTv,
+                season = activeSeason,
+                episode = activeEpisode,
+                episodeTitle = activeEpisodeTitle,
+                lastPositionMs = currentPosition,
+                durationMs = duration,
+                providerId = lockedProviderId,
+                providerStreamLink = activeStreamLink,
+                providerPostLink = providerPostLink,
+                providerStreamType = streamType,
+                totalEpisodes = totalEpisodes
             )
+            WatchProgressRepository.getInstance(this).saveProgress(savedItem)
+            com.oam.zenithmovies.ai.OnDeviceRecommendationEngine.getInstance(this)
+                .recordWatchProgressSignal(savedItem)
         }
     }
 
@@ -2889,32 +2939,139 @@ private fun NativePlayerScreen(
     onOpenSubtitleTracks: () -> Unit,
     onOpenEpisodes: () -> Unit = {},
     onOpenSpeedDialog: () -> Unit = {},
+    onOpenVideoEnhanceDialog: () -> Unit = {},
     onNextEpisode: () -> Unit = {},
     onToggleAspectRatio: () -> Unit = {},
     onOpenExternalPlayer: (() -> Unit)? = null,
     onRetry: () -> Unit = {}
 ) {
+    val context = androidx.compose.ui.platform.LocalContext.current
+    val appearanceManager = remember(context) {
+        com.oam.zenithmovies.data.repository.AppearancePreferencesManager.getInstance(context)
+    }
+    val appearanceConfig by appearanceManager.configFlow.collectAsState()
+    val sharpenEnabled = appearanceConfig.videoSharpeningEnabled
+    val sharpenLevel = com.oam.zenithmovies.ai.VideoSharpenLevel.fromId(appearanceConfig.videoSharpeningLevel)
+    val ambilightEnabled = appearanceConfig.cinemaAmbilightEnabled && !isInPipMode
+    val ambilightLevel = com.oam.zenithmovies.ai.CinemaAmbilightLevel.fromId(appearanceConfig.cinemaAmbilightLevel)
+    var localPlayerView by remember { mutableStateOf<PlayerView?>(null) }
+    val ambilightEdgesState = remember { mutableStateOf(com.oam.zenithmovies.ai.AmbilightEdgeColors()) }
+
     val dualState by dualSubtitleManager.state.collectAsState()
     var controlsVisible by remember { mutableStateOf(true) }
     val videoBackdrop = rememberLayerBackdrop()
 
+    val activePlayer by playerEngine.activePlayerState.collectAsState()
+
+    val applyPlayerResizeMode: (PlayerView, Int) -> Unit = remember {
+        { pv, targetMode ->
+            if (pv.resizeMode != targetMode) {
+                pv.resizeMode = targetMode
+            }
+            val contentFrame = pv.findViewById<AspectRatioFrameLayout>(
+                androidx.media3.ui.R.id.exo_content_frame
+            )
+            if (contentFrame != null && contentFrame.resizeMode != targetMode) {
+                contentFrame.resizeMode = targetMode
+            }
+            pv.post {
+                if (pv.resizeMode != targetMode) {
+                    pv.resizeMode = targetMode
+                }
+                contentFrame?.let { frame ->
+                    frame.resizeMode = targetMode
+                    frame.requestLayout()
+                }
+                pv.videoSurfaceView?.requestLayout()
+                pv.requestLayout()
+            }
+        }
+    }
+
+    LaunchedEffect(resizeMode, localPlayerView, uiState.activeVideoWidth, uiState.activeVideoHeight) {
+        val pv = localPlayerView ?: return@LaunchedEffect
+        applyPlayerResizeMode(pv, resizeMode)
+    }
+
+    // Apply GPU Video Sharpening shader (AGSL on TextureView for API 33+, Media3 GlEffect on API 24-32)
+    LaunchedEffect(sharpenEnabled, sharpenLevel, localPlayerView, activePlayer) {
+        playerEngine.setVideoShaderConfig(sharpenEnabled, sharpenLevel)
+        com.oam.zenithmovies.ai.VideoShaderEnhancer.applySurfaceSharpenEffect(
+            videoSurfaceView = localPlayerView?.videoSurfaceView,
+            enabled = sharpenEnabled,
+            level = sharpenLevel
+        )
+    }
+
+    // Real-Time Cinema Ambilight frame-border color sampling (throttled ~13fps on active TextureView)
+    LaunchedEffect(ambilightEnabled, ambilightLevel, uiState.isPlaying, localPlayerView) {
+        if (!ambilightEnabled) {
+            ambilightEdgesState.value = com.oam.zenithmovies.ai.AmbilightEdgeColors()
+            return@LaunchedEffect
+        }
+        val reusableBitmap = android.graphics.Bitmap.createBitmap(
+            com.oam.zenithmovies.ai.VideoShaderEnhancer.SAMPLE_GRID_WIDTH,
+            com.oam.zenithmovies.ai.VideoShaderEnhancer.SAMPLE_GRID_HEIGHT,
+            android.graphics.Bitmap.Config.ARGB_8888
+        )
+        val pixelBuf = IntArray(
+            com.oam.zenithmovies.ai.VideoShaderEnhancer.SAMPLE_GRID_WIDTH *
+                com.oam.zenithmovies.ai.VideoShaderEnhancer.SAMPLE_GRID_HEIGHT
+        )
+        try {
+            while (isActive) {
+                if (uiState.isPlaying) {
+                    val tv = localPlayerView?.videoSurfaceView as? android.view.TextureView
+                    val sampled = com.oam.zenithmovies.ai.VideoShaderEnhancer.sampleTextureViewEdges(
+                        textureView = tv,
+                        reusableBitmap = reusableBitmap,
+                        pixelBuffer = pixelBuf,
+                        previousEdges = ambilightEdgesState.value,
+                        level = ambilightLevel
+                    )
+                    if (sampled != null) {
+                        ambilightEdgesState.value = sampled
+                    }
+                }
+                delay(75L)
+            }
+        } finally {
+            reusableBitmap.recycle()
+        }
+    }
+
     Box(modifier = Modifier.fillMaxSize()) {
-        // ExoPlayer Surface View (TextureView backed) + Subtitles captured opaquely for Live Liquid Glass controls
-        val activePlayer by playerEngine.activePlayerState.collectAsState()
+        // ExoPlayer Surface View (TextureView backed) + Cinema Ambilight Glow + Liquid Glass capture
         Box(
             modifier = Modifier
                 .fillMaxSize()
+                .clipToBounds()
                 .background(Color.Black)
                 .layerBackdrop(videoBackdrop)
         ) {
+            com.oam.zenithmovies.ai.CinemaAmbilightGlowBackdrop(
+                enabled = ambilightEnabled,
+                edgeColorsState = ambilightEdgesState,
+                level = ambilightLevel,
+                modifier = Modifier.fillMaxSize()
+            )
+
             AndroidView(
                 factory = { ctx ->
                     val playerView = LayoutInflater.from(ctx).inflate(R.layout.custom_texture_player_view, null) as PlayerView
+                    localPlayerView = playerView
                     onPlayerViewReady(playerView)
                     playerView.apply {
+                        setBackgroundColor(android.graphics.Color.TRANSPARENT)
+                        setShutterBackgroundColor(android.graphics.Color.TRANSPARENT)
                         setKeepContentOnPlayerReset(true)
                         player = activePlayer ?: playerEngine.player
-                        this.resizeMode = resizeMode
+                        applyPlayerResizeMode(this, resizeMode)
+                        com.oam.zenithmovies.ai.VideoShaderEnhancer.applySurfaceSharpenEffect(
+                            videoSurfaceView = videoSurfaceView,
+                            enabled = sharpenEnabled,
+                            level = sharpenLevel
+                        )
                         subtitleView?.apply {
                             setApplyEmbeddedStyles(false)
                             setApplyEmbeddedFontSizes(false)
@@ -2933,12 +3090,17 @@ private fun NativePlayerScreen(
                     }
                 },
                 update = { playerView ->
-                    onPlayerViewReady(playerView)
+                    if (localPlayerView !== playerView) {
+                        localPlayerView = playerView
+                        onPlayerViewReady(playerView)
+                    }
                     val targetPlayer = activePlayer ?: playerEngine.player
                     if (playerView.player !== targetPlayer) {
                         playerView.player = targetPlayer
                     }
-                    playerView.resizeMode = resizeMode
+                    if (playerView.resizeMode != resizeMode) {
+                        applyPlayerResizeMode(playerView, resizeMode)
+                    }
                     // If dual subtitle/auto-translate is off, let ExoPlayer render native subtitles;
                     // when auto-translate is active, DualSubtitleOverlay exclusively renders translated text
                     if (dualState.mode == SubtitleMode.OFF) {
@@ -2947,6 +3109,13 @@ private fun NativePlayerScreen(
                         playerView.subtitleView?.visibility = android.view.View.GONE
                     }
                 },
+                modifier = Modifier.fillMaxSize()
+            )
+
+            com.oam.zenithmovies.ai.CinemaAmbilightEdgeBloomOverlay(
+                enabled = ambilightEnabled,
+                edgeColorsState = ambilightEdgesState,
+                level = ambilightLevel,
                 modifier = Modifier.fillMaxSize()
             )
 
@@ -3003,6 +3172,7 @@ private fun NativePlayerScreen(
                 isCasting = isCasting,
                 castDeviceName = castDeviceName,
                 aspectRatioLabel = aspectRatioLabel,
+                isVideoAiActive = sharpenEnabled || ambilightEnabled,
                 onControlsVisibilityChanged = { controlsVisible = it },
                 onBackClick = onBackClick,
                 onTogglePlayPause = { playerEngine.togglePlayPause() },
@@ -3014,6 +3184,7 @@ private fun NativePlayerScreen(
                 onOpenSubtitleTracks = onOpenSubtitleTracks,
                 onOpenEpisodes = onOpenEpisodes,
                 onOpenSpeedDialog = onOpenSpeedDialog,
+                onOpenVideoEnhanceDialog = onOpenVideoEnhanceDialog,
                 onNextEpisode = onNextEpisode,
                 onToggleAspectRatio = onToggleAspectRatio,
                 onEnterPip = onEnterPip,

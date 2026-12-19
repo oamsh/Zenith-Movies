@@ -101,7 +101,9 @@ data class MovieDto(
     @SerializedName("release_date") val releaseDate: String?,
     @SerializedName("vote_average") val voteAverage: Double,
     @SerializedName("vote_count") val voteCount: Int,
-    @SerializedName("genre_ids") val genreIds: List<Int>? = null
+    @SerializedName("genre_ids") val genreIds: List<Int>? = null,
+    @SerializedName("original_language") val originalLanguage: String? = null,
+    @SerializedName("origin_country") val originCountry: List<String>? = null
 ) {
     val fullPosterUrl: String?
         get() = posterPath?.let { "https://image.tmdb.org/t/p/w500$it" }
@@ -119,7 +121,9 @@ data class TvDto(
     @SerializedName("first_air_date") val firstAirDate: String?,
     @SerializedName("vote_average") val voteAverage: Double,
     @SerializedName("vote_count") val voteCount: Int,
-    @SerializedName("genre_ids") val genreIds: List<Int>? = null
+    @SerializedName("genre_ids") val genreIds: List<Int>? = null,
+    @SerializedName("original_language") val originalLanguage: String? = null,
+    @SerializedName("origin_country") val originCountry: List<String>? = null
 ) {
     val fullPosterUrl: String?
         get() = posterPath?.let { "https://image.tmdb.org/t/p/w500$it" }
@@ -313,6 +317,7 @@ data class TvDetailsDto(
     @SerializedName("vote_average") val voteAverage: Double,
     val tagline: String? = null,
     @SerializedName("original_language") val originalLanguage: String? = null,
+    @SerializedName("origin_country") val originCountry: List<String>? = null,
     val status: String? = null,
     val genres: List<GenreDto>? = null,
     @SerializedName("imdb_id") val imdbId: String? = null,
@@ -412,8 +417,15 @@ data class HomeMediaItem(
     val releaseDate: String?,
     val voteAverage: Double,
     val voteCount: Int = 0,
-    val isTv: Boolean = false
+    val isTv: Boolean = false,
+    val genreIds: List<Int>? = emptyList(),
+    val originalLanguage: String? = null,
+    val originCountry: List<String>? = emptyList()
 ) {
+    val safeGenreIds: List<Int>
+        get() = genreIds.orEmpty()
+    val safeOriginCountry: List<String>
+        get() = originCountry.orEmpty()
     val fullPosterUrl: String?
         get() = posterPath?.let { "https://image.tmdb.org/t/p/w500$it" }
 
@@ -474,7 +486,9 @@ fun MovieDto.toHomeMediaItem(): HomeMediaItem = HomeMediaItem(
     releaseDate = releaseDate,
     voteAverage = voteAverage,
     voteCount = voteCount,
-    isTv = false
+    isTv = false,
+    genreIds = genreIds.orEmpty(),
+    originalLanguage = originalLanguage
 )
 
 fun TvDto.toHomeMediaItem(): HomeMediaItem = HomeMediaItem(
@@ -486,7 +500,10 @@ fun TvDto.toHomeMediaItem(): HomeMediaItem = HomeMediaItem(
     releaseDate = firstAirDate,
     voteAverage = voteAverage,
     voteCount = voteCount,
-    isTv = true
+    isTv = true,
+    genreIds = genreIds.orEmpty(),
+    originalLanguage = originalLanguage,
+    originCountry = originCountry.orEmpty()
 )
 
 fun MovieDetailsDto.toHeroBannerItem(): HeroBannerItem = HeroBannerItem(

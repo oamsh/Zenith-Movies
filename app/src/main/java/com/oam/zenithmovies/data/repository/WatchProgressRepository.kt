@@ -159,6 +159,13 @@ class WatchProgressRepository(context: Context) {
     }
 
     /**
+     * Returns all stored progress entries sorted by most recently updated for local personalization.
+     */
+    fun getAllHistorySnapshot(): List<WatchProgressItem> {
+        return getStoredMap().values.sortedByDescending { it.updatedAt }
+    }
+
+    /**
      * Clears watch progress for a movie or entire TV show.
      */
     fun clearProgress(tmdbId: Int, isTv: Boolean) {

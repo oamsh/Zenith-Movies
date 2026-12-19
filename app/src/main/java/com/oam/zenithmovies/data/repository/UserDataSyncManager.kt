@@ -59,7 +59,12 @@ data class BackupAppearanceSettings(
     val cinemaFrameRateMatching: Boolean? = null,
     val showHomeModeSwitch: Boolean? = null,
     val scrollAnimationsEnabled: Boolean? = null,
-    val scrollAnimationStyleId: String? = null
+    val scrollAnimationStyleId: String? = null,
+    val onDeviceRecommendationsEnabled: Boolean? = null,
+    val videoSharpeningEnabled: Boolean? = null,
+    val videoSharpeningLevel: String? = null,
+    val cinemaAmbilightEnabled: Boolean? = null,
+    val cinemaAmbilightLevel: String? = null
 )
 
 data class BackupAppSettings(
@@ -269,7 +274,12 @@ class UserDataSyncManager private constructor(context: Context) {
                 cinemaFrameRateMatching = appearanceConfig.cinemaFrameRateMatching,
                 showHomeModeSwitch = appearanceConfig.showHomeModeSwitch,
                 scrollAnimationsEnabled = appearanceConfig.scrollAnimationsEnabled,
-                scrollAnimationStyleId = appearanceConfig.scrollAnimationStyle.id
+                scrollAnimationStyleId = appearanceConfig.scrollAnimationStyle.id,
+                onDeviceRecommendationsEnabled = appearanceConfig.onDeviceRecommendationsEnabled,
+                videoSharpeningEnabled = appearanceConfig.videoSharpeningEnabled,
+                videoSharpeningLevel = appearanceConfig.videoSharpeningLevel,
+                cinemaAmbilightEnabled = appearanceConfig.cinemaAmbilightEnabled,
+                cinemaAmbilightLevel = appearanceConfig.cinemaAmbilightLevel
             ),
             downloadMetadata = downloadMetaMap
         )
@@ -389,6 +399,21 @@ class UserDataSyncManager private constructor(context: Context) {
                     }
                     ap.scrollAnimationStyleId?.let { styleId ->
                         appearanceMgr.setScrollAnimationStyle(ScrollAnimationStyle.fromId(styleId))
+                    }
+                    ap.onDeviceRecommendationsEnabled?.let { enabled ->
+                        appearanceMgr.setOnDeviceRecommendationsEnabled(enabled)
+                    }
+                    ap.videoSharpeningEnabled?.let { enabled ->
+                        appearanceMgr.setVideoSharpeningEnabled(enabled)
+                    }
+                    ap.videoSharpeningLevel?.let { lvl ->
+                        appearanceMgr.setVideoSharpeningLevel(lvl)
+                    }
+                    ap.cinemaAmbilightEnabled?.let { enabled ->
+                        appearanceMgr.setCinemaAmbilightEnabled(enabled)
+                    }
+                    ap.cinemaAmbilightLevel?.let { lvl ->
+                        appearanceMgr.setCinemaAmbilightLevel(lvl)
                     }
                 }
                 settings.wifiOnlyDownloads?.let { wifiOnly ->

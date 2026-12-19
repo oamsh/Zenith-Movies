@@ -280,6 +280,14 @@ fun ProviderDetailsScreen(
             return
         }
         val info = metaInfo
+        com.oam.zenithmovies.ai.OnDeviceRecommendationEngine.getInstance(context).recordInteraction(
+            tmdbId = info?.tmdbId ?: -1,
+            title = info?.title?.takeIf { it.isNotBlank() } ?: initialTitle,
+            isTv = info?.isTv == true || streamType.equals("series", ignoreCase = true),
+            overview = info?.synopsis,
+            isWatchAnchored = true,
+            weightIncrement = 1.25
+        )
         PlayerActivity.launchProviderOnly(
             context = context,
             providerId = providerId,

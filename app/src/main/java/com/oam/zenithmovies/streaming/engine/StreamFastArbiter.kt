@@ -305,7 +305,10 @@ object StreamFastArbiter {
         Log.i(TAG, "Probe results: ${healthy.size}/${probeBatch.size} streams healthy")
 
         if (healthy.isNotEmpty()) {
-            // Rank healthy streams: Google CDN / FastDL top bonus, 1080p mobile standard, lowest latency
+            val banditPicker = runCatching {
+                com.oam.zenithmovies.ai.StreamBanditPicker.getInstance(com.oam.zenithmovies.ZenithApp.instance)
+            }.getOrNull()
+            // Rank healthy streams: Google CDN / FastDL top bonus, 1080p mobile standard, lowest latency + learned RL reward
             val best = healthy.sortedWith(
                 compareByDescending<ProbeResult> { r ->
                     var score = 0
@@ -322,6 +325,10 @@ object StreamFastArbiter {
                     if (r.stream.serverName.contains("FastDL", ignoreCase = true) || r.stream.serverName.equals("Instant Download", ignoreCase = true)) score += 300
                     if (r.stream.serverName.equals("CF Worker", ignoreCase = true) || r.stream.serverName.contains("CF Worker", ignoreCase = true)) score += 200
                     if (r.stream.serverName.contains("GDrive", ignoreCase = true) || r.stream.url.contains("googleusercontent.com", ignoreCase = true)) score -= 200
+
+                    if (banditPicker != null) {
+                        score += banditPicker.getArbiterBonusPoints(r.stream)
+                    }
 
                     if (r.supportsByteRange) {
                         score += 250

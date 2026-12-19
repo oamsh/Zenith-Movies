@@ -4,6 +4,10 @@ import android.util.Log
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.oam.zenithmovies.ZenithApp
+import com.oam.zenithmovies.ai.BecauseYouWatchedSection
+import com.oam.zenithmovies.ai.MoodVibe
+import com.oam.zenithmovies.ai.OnDeviceRecommendationEngine
+import com.oam.zenithmovies.ai.RecommendedTitle
 import com.oam.zenithmovies.data.api.HeroBannerItem
 import com.oam.zenithmovies.data.api.HomeMediaItem
 import com.oam.zenithmovies.data.api.MovieDto
@@ -70,6 +74,22 @@ class HomeViewModel(
 
     private val _genreItems = MutableStateFlow<Map<Int, List<HomeMediaItem>>>(emptyMap())
     val genreItems: StateFlow<Map<Int, List<HomeMediaItem>>> = _genreItems.asStateFlow()
+
+    // On-device "For You" AI Recommendation & Mood Engine state
+    private val recEngine: OnDeviceRecommendationEngine? by lazy {
+        runCatching { OnDeviceRecommendationEngine.getInstance(ZenithApp.instance) }.getOrNull()
+    }
+    private val _selectedMoodVibe = MutableStateFlow(MoodVibe.AUTO)
+    val selectedMoodVibe: StateFlow<MoodVibe> = _selectedMoodVibe.asStateFlow()
+
+    private val _recommendedForYou = MutableStateFlow<List<RecommendedTitle>>(emptyList())
+    val recommendedForYou: StateFlow<List<RecommendedTitle>> = _recommendedForYou.asStateFlow()
+
+    private val _timeMoodBadge = MutableStateFlow("Evening Prime")
+    val timeMoodBadge: StateFlow<String> = _timeMoodBadge.asStateFlow()
+
+    private val _becauseYouWatched = MutableStateFlow<BecauseYouWatchedSection?>(null)
+    val becauseYouWatched: StateFlow<BecauseYouWatchedSection?> = _becauseYouWatched.asStateFlow()
 
     // Single-provider (Vega) catalog state
     private val _providerRows = MutableStateFlow<List<VegaHomeRow>>(emptyList())
@@ -138,6 +158,31 @@ class HomeViewModel(
             }
         }
         loadHomeFeed(forceRefresh = false)
+        recEngine?.let { engine ->
+            _timeMoodBadge.value = engine.currentTimeMoodWindow().badgeText
+            viewModelScope.launch {
+                engine.signalRevisionFlow.collect {
+                    recomputeRecommendations()
+                }
+            }
+            viewModelScope.launch(Dispatchers.IO) {
+                runCatching { engine.enrichMissingSignalsInBackground(repository) }
+            }
+        }
+        runCatching {
+            com.oam.zenithmovies.data.repository.WatchProgressRepository.getInstance(ZenithApp.instance)
+        }.getOrNull()?.let { watchRepo ->
+            viewModelScope.launch {
+                watchRepo.continueWatchingList.collect {
+                    recomputeRecommendations()
+                    recEngine?.let { engine ->
+                        viewModelScope.launch(Dispatchers.IO) {
+                            runCatching { engine.enrichMissingSignalsInBackground(repository) }
+                        }
+                    }
+                }
+            }
+        }
         if (remoteConfigFlow != null) {
             viewModelScope.launch {
                 remoteConfigFlow.collect { config ->
@@ -299,6 +344,7 @@ class HomeViewModel(
             if (cached.trendingNow.isNotEmpty()) _trendingNow.value = cached.trendingNow
             if (cached.popularItems.isNotEmpty()) _popularItems.value = cached.popularItems
             if (cached.genreItems.isNotEmpty()) _genreItems.value = cached.genreItems
+            recomputeRecommendations()
         } catch (e: Exception) {
             Log.w("HomeViewModel", "Failed loading from cache: ${e.message}")
         }
@@ -368,6 +414,7 @@ class HomeViewModel(
                 if (genreMap.isNotEmpty()) {
                     _genreItems.value = genreMap
                 }
+                recomputeRecommendations()
 
                 val currentFeatured = _baseFeaturedItems.value
                 val currentTrending = _trendingNow.value
@@ -390,6 +437,51 @@ class HomeViewModel(
             } finally {
                 _isLoading.value = false
                 _isRefreshing.value = false
+            }
+        }
+    }
+
+    fun selectMoodVibe(vibe: MoodVibe) {
+        if (_selectedMoodVibe.value == vibe) return
+        _selectedMoodVibe.value = vibe
+        recomputeRecommendations()
+    }
+
+    fun recordMediaInteraction(item: HomeMediaItem) {
+        recEngine?.recordInteraction(
+            tmdbId = item.id,
+            title = item.title,
+            isTv = item.isTv,
+            genreIds = item.safeGenreIds,
+            overview = item.overview,
+            releaseDate = item.releaseDate,
+            originalLanguage = item.originalLanguage,
+            isWatchAnchored = false,
+            weightIncrement = 0.30
+        )
+    }
+
+    fun recomputeRecommendations() {
+        val engine = recEngine ?: return
+        val trending = _trendingNow.value
+        val popular = _popularItems.value
+        val genres = _genreItems.value
+        viewModelScope.launch(Dispatchers.Default) {
+            runCatching {
+                _becauseYouWatched.value = engine.buildBecauseYouWatchedSection()
+                if (trending.isEmpty() && popular.isEmpty() && genres.isEmpty()) return@runCatching
+                val window = engine.currentTimeMoodWindow()
+                val recs = engine.buildRecommendations(
+                    trendingNow = trending,
+                    popularItems = popular,
+                    genreItems = genres,
+                    selectedMood = _selectedMoodVibe.value,
+                    limit = 25
+                )
+                _timeMoodBadge.value = window.badgeText
+                _recommendedForYou.value = recs
+            }.onFailure { err ->
+                Log.w("HomeViewModel", "Recommendation refresh skipped safely: ${err.message}")
             }
         }
     }

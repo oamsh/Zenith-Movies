@@ -185,6 +185,17 @@ class NativePlayerEngine(
     private var pendingQualitySwitchStartedMs: Long = 0L
     @Volatile
     private var lastBandwidthSampleElapsedMs: Long = 0L
+    @Volatile
+    private var streamAttemptStartedElapsedMs: Long = 0L
+    @Volatile
+    private var glSharpenEnabled: Boolean = false
+    @Volatile
+    private var glSharpenLevel: com.oam.zenithmovies.ai.VideoSharpenLevel = com.oam.zenithmovies.ai.VideoSharpenLevel.BALANCED
+    @Volatile
+    private var hasAppliedGlEffects: Boolean = false
+    private val banditPicker: com.oam.zenithmovies.ai.StreamBanditPicker? by lazy {
+        runCatching { com.oam.zenithmovies.ai.StreamBanditPicker.getInstance(context) }.getOrNull()
+    }
 
     private var availableExternalSubtitles: List<SubtitleItem> = emptyList()
     private var activeExternalSubtitle: SubtitleItem? = null
@@ -253,6 +264,13 @@ class NativePlayerEngine(
                         detail = "Ready in ${switchElapsed}ms"
                     )
                 }
+                if (!hasPlaybackStartedForCurrentStream) {
+                    val activeS = currentStream
+                    if (activeS != null && streamAttemptStartedElapsedMs > 0L) {
+                        val startupMs = (SystemClock.elapsedRealtime() - streamAttemptStartedElapsedMs).coerceAtLeast(100L)
+                        banditPicker?.recordStartupSuccess(activeS, startupMs)
+                    }
+                }
                 hasPlaybackStartedForCurrentStream = true
                 currentStreamErrored = false
                 isExternalRefreshActive = false
@@ -288,6 +306,13 @@ class NativePlayerEngine(
         override fun onIsPlayingChanged(isPlaying: Boolean) {
             _uiState.value = _uiState.value.copy(isPlaying = isPlaying)
             if (isPlaying) {
+                if (!hasPlaybackStartedForCurrentStream) {
+                    val activeS = currentStream
+                    if (activeS != null && streamAttemptStartedElapsedMs > 0L) {
+                        val startupMs = (SystemClock.elapsedRealtime() - streamAttemptStartedElapsedMs).coerceAtLeast(100L)
+                        banditPicker?.recordStartupSuccess(activeS, startupMs)
+                    }
+                }
                 hasPlaybackStartedForCurrentStream = true
                 currentStreamErrored = false
                 isExternalRefreshActive = false
@@ -385,6 +410,12 @@ class NativePlayerEngine(
                     }
                 }
                 return
+            }
+
+            if (stream != null && !isRecoverableIo && deniedError == null && !isAccessDenied) {
+                banditPicker?.recordFailure(stream)
+            } else if (stream != null && hasAttemptedFailover) {
+                banditPicker?.recordFailure(stream)
             }
 
             if (stream != null &&
@@ -682,6 +713,9 @@ class NativePlayerEngine(
         bufferingStartedElapsedMs = -1L
         val durationMs = (SystemClock.elapsedRealtime() - started).coerceAtLeast(0L)
         val stream = currentStream
+        if (hasPlaybackStartedForCurrentStream && stream != null && durationMs >= 350L) {
+            banditPicker?.recordRebuffer(stream, durationMs)
+        }
         StreamingDiagnostics.recordPlayerEvent(
             sessionId = activeDiagnosticSessionId,
             provider = stream?.let { "${it.providerId}/${it.serverName}" } ?: "unknown",
@@ -704,6 +738,34 @@ class NativePlayerEngine(
     }
 
     var initialResumePositionMs: Long = 0L
+
+    /**
+     * Updates Media3 OpenGL ES sharpening effect configuration for devices on API 24-32.
+     * On API 33+, AGSL RuntimeShader applies directly to TextureView without re-preparing ExoPlayer.
+     */
+    fun setVideoShaderConfig(
+        enabled: Boolean,
+        level: com.oam.zenithmovies.ai.VideoSharpenLevel
+    ) {
+        val changed = glSharpenEnabled != enabled || glSharpenLevel != level
+        glSharpenEnabled = enabled
+        glSharpenLevel = level
+        if (!changed || com.oam.zenithmovies.ai.VideoShaderEnhancer.supportsInstantSurfaceShader()) return
+
+        val stream = currentStream ?: return
+        val player = exoPlayer ?: return
+        val state = player.playbackState
+        if (state == Player.STATE_READY || state == Player.STATE_BUFFERING) {
+            val posMs = currentPlaybackPositionMs()
+            val shouldPlay = player.playWhenReady
+            playStreamInternal(
+                stream = stream,
+                preservePositionMs = posMs,
+                autoPlay = shouldPlay,
+                enableStartupWatchdog = false
+            )
+        }
+    }
 
     fun showPlaybackError(message: String) {
         startupWatchdogJob?.cancel()
@@ -876,6 +938,16 @@ class NativePlayerEngine(
         _uiState.value = _uiState.value.copy(errorMessage = null, errorInfo = null, isBuffering = true)
         Log.i(TAG, "Preparing stream for instant playback [${stream.serverName}]: ${stream.url}")
         val mediaSource = buildMediaSource(stream)
+        streamAttemptStartedElapsedMs = SystemClock.elapsedRealtime()
+
+        val glEffects = com.oam.zenithmovies.ai.VideoShaderEnhancer.buildMedia3Effects(
+            sharpenEnabled = glSharpenEnabled,
+            sharpenLevel = glSharpenLevel
+        )
+        if (glEffects.isNotEmpty() || hasAppliedGlEffects) {
+            hasAppliedGlEffects = glEffects.isNotEmpty()
+            runCatching { playerInstance.setVideoEffects(glEffects) }
+        }
 
         if (preservePositionMs > 0L) {
             playerInstance.setMediaSource(mediaSource, preservePositionMs)
@@ -919,6 +991,7 @@ class NativePlayerEngine(
                         }
                     }
                     Log.w(TAG, "Startup watchdog: [${stream.serverName}] stalled in buffering for ${timeoutMs / 1000}s. Failing over...")
+                    banditPicker?.recordFailure(stream)
                     val handled = onStreamPlaybackFailed?.invoke(stream) ?: false
                     if (!handled) {
                         Log.w(TAG, "Watchdog: no alternate server available yet, continuing to wait...")

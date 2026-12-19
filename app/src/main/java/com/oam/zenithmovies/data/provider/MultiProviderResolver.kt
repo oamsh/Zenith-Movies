@@ -701,6 +701,9 @@ object MultiProviderResolver {
         )
         val enabledOrder = activeEnabledProviderOrder()
         val hasCustomProviderOrder = StreamPreferencePolicy.isCustomProviderOrder(enabledOrder)
+        val banditPicker = runCatching {
+            com.oam.zenithmovies.ai.StreamBanditPicker.getInstance(ZenithApp.instance)
+        }.getOrNull()
 
         return filteredStreams.sortedWith(
             compareBy<StreamItem> { item ->
@@ -712,7 +715,8 @@ object MultiProviderResolver {
             }.thenBy { item ->
                 if (hasCustomProviderOrder) StreamPreferencePolicy.providerPriorityRank(item.providerId, enabledOrder) else 0
             }.thenBy { item ->
-                serverPriorityScore(item)
+                val banditOffset = banditPicker?.getArbiterBonusPoints(item)?.let { -it / 140.0 } ?: 0.0
+                serverPriorityScore(item).toDouble() + banditOffset
             }.thenByDescending { item ->
                 qualityTierScore(item)
             }.thenByDescending { item ->

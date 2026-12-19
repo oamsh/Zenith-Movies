@@ -32,6 +32,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.OpenInNew
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.Dns
 import androidx.compose.material.icons.filled.Refresh
@@ -120,6 +121,7 @@ fun NativePlayerControls(
     isCasting: Boolean = false,
     castDeviceName: String? = null,
     aspectRatioLabel: String = "Fit",
+    isVideoAiActive: Boolean = false,
     onBackClick: () -> Unit,
     onTogglePlayPause: () -> Unit,
     onSeekTo: (Long) -> Unit,
@@ -130,6 +132,7 @@ fun NativePlayerControls(
     onOpenSubtitleTracks: () -> Unit,
     onOpenEpisodes: () -> Unit = {},
     onOpenSpeedDialog: () -> Unit = {},
+    onOpenVideoEnhanceDialog: () -> Unit = {},
     onNextEpisode: () -> Unit = {},
     onToggleAspectRatio: () -> Unit = {},
     onEnterPip: () -> Unit = {},
@@ -589,6 +592,18 @@ fun NativePlayerControls(
                                     ZenithHaptics.click(context, isPlayer = true)
                                     lastInteractionTime = System.currentTimeMillis()
                                     onOpenSpeedDialog()
+                                }
+                            )
+
+                            GlassControlPill(
+                                icon = Icons.Rounded.AutoAwesome,
+                                text = "AI Enhance",
+                                isAccent = isVideoAiActive,
+                                backdrop = backdrop,
+                                onClick = {
+                                    ZenithHaptics.click(context, isPlayer = true)
+                                    lastInteractionTime = System.currentTimeMillis()
+                                    onOpenVideoEnhanceDialog()
                                 }
                             )
                         }

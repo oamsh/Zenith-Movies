@@ -178,6 +178,10 @@ fun HomeScreen(
     val trendingNow by viewModel.trendingNow.collectAsState()
     val popularItems by viewModel.popularItems.collectAsState()
     val genreItems by viewModel.genreItems.collectAsState()
+    val recommendedForYou by viewModel.recommendedForYou.collectAsState()
+    val selectedMoodVibe by viewModel.selectedMoodVibe.collectAsState()
+    val timeMoodBadge by viewModel.timeMoodBadge.collectAsState()
+    val becauseYouWatched by viewModel.becauseYouWatched.collectAsState()
 
     val providerRows by viewModel.providerRows.collectAsState()
     val providerHeroPosts by viewModel.providerHeroPosts.collectAsState()
@@ -382,6 +386,7 @@ fun HomeScreen(
     }
 
     val openMediaItem: (HomeMediaItem) -> Unit = { item ->
+        viewModel.recordMediaInteraction(item)
         if (item.isTv) onTvClick(item.id) else onMovieClick(item.id)
     }
 
@@ -864,6 +869,80 @@ fun HomeScreen(
                         }
 
                         RemoteUiConfig.SECTION_POPULAR -> {
+                            if (appearanceConfig.onDeviceRecommendationsEnabled && recommendedForYou.isNotEmpty()) {
+                                val showRecFeatherCap = !isFirstSheetCapRendered && heroVisibleInOrder
+                                isFirstSheetCapRendered = true
+                                item(key = "section_for_you_ai") {
+                                    StickySheetRowContainer(
+                                        immersiveStickyScroll = immersiveStickyScroll && heroVisibleInOrder,
+                                        sheetSurfaceAlpha = sheetSurfaceAlpha,
+                                        collapseProgress = stickyCollapseProgress,
+                                        showFeatherCap = showRecFeatherCap,
+                                        contentModifier = Modifier.animatedVerticalItem(
+                                            listState = lazyListState,
+                                            itemKey = "section_for_you_ai",
+                                            itemIndex = -1,
+                                            motionState = homeVerticalMotion,
+                                            enabled = scrollAnimConfig.enabled,
+                                            style = scrollAnimConfig.style
+                                        )
+                                    ) {
+                                        OnDeviceRecommendationRow(
+                                            recommendations = recommendedForYou,
+                                            selectedMood = selectedMoodVibe,
+                                            timeMoodBadge = timeMoodBadge,
+                                            accentColor = accentColor,
+                                            scrollAnimConfig = scrollAnimConfig,
+                                            onSelectMood = { viewModel.selectMoodVibe(it) },
+                                            onSeeAllClick = {
+                                                val recTitle = if (selectedMoodVibe == com.oam.zenithmovies.ai.MoodVibe.AUTO) {
+                                                    "For You • $timeMoodBadge"
+                                                } else {
+                                                    "For You • ${selectedMoodVibe.label}"
+                                                }
+                                                onOpenCategory(recTitle, recommendedForYou.map { it.item })
+                                            },
+                                            onItemClick = openMediaItem
+                                        )
+                                    }
+                                }
+                            }
+
+                            val activeBecauseYouWatched = becauseYouWatched
+                            if (appearanceConfig.onDeviceRecommendationsEnabled && activeBecauseYouWatched != null && activeBecauseYouWatched.items.isNotEmpty()) {
+                                val showBecauseFeatherCap = !isFirstSheetCapRendered && heroVisibleInOrder
+                                isFirstSheetCapRendered = true
+                                item(key = "section_because_you_watched_ai") {
+                                    StickySheetRowContainer(
+                                        immersiveStickyScroll = immersiveStickyScroll && heroVisibleInOrder,
+                                        sheetSurfaceAlpha = sheetSurfaceAlpha,
+                                        collapseProgress = stickyCollapseProgress,
+                                        showFeatherCap = showBecauseFeatherCap,
+                                        contentModifier = Modifier.animatedVerticalItem(
+                                            listState = lazyListState,
+                                            itemKey = "section_because_you_watched_ai",
+                                            itemIndex = -1,
+                                            motionState = homeVerticalMotion,
+                                            enabled = scrollAnimConfig.enabled,
+                                            style = scrollAnimConfig.style
+                                        )
+                                    ) {
+                                        BecauseYouWatchedRow(
+                                            section = activeBecauseYouWatched,
+                                            accentColor = accentColor,
+                                            scrollAnimConfig = scrollAnimConfig,
+                                            onSeeAllClick = {
+                                                onOpenCategory(
+                                                    "Because You Watched ${activeBecauseYouWatched.anchorTitle}",
+                                                    activeBecauseYouWatched.items.map { it.item }
+                                                )
+                                            },
+                                            onItemClick = openMediaItem
+                                        )
+                                    }
+                                }
+                            }
+
                             if (popularItems.isNotEmpty()) {
                                 val showFeatherCap = !isFirstSheetCapRendered && heroVisibleInOrder
                                 isFirstSheetCapRendered = true
@@ -2044,6 +2123,267 @@ private fun RemotePromoBannerCard(
                         fontWeight = FontWeight.SemiBold,
                         modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp)
                     )
+                }
+            }
+        }
+    }
+}
+
+/**
+ * On-Device "For You" AI Recommendation & Mood Engine carousel.
+ */
+@Composable
+private fun OnDeviceRecommendationRow(
+    recommendations: List<com.oam.zenithmovies.ai.RecommendedTitle>,
+    selectedMood: com.oam.zenithmovies.ai.MoodVibe,
+    timeMoodBadge: String,
+    accentColor: Color = ZenithTheme.colors.accent,
+    scrollAnimConfig: EffectiveScrollAnimationConfig = rememberEffectiveScrollAnimationConfig(),
+    onSelectMood: (com.oam.zenithmovies.ai.MoodVibe) -> Unit,
+    onSeeAllClick: () -> Unit,
+    onItemClick: (HomeMediaItem) -> Unit
+) {
+    if (recommendations.isEmpty()) return
+    val context = LocalContext.current
+    val zenithColors = ZenithTheme.colors
+    val rowListState = rememberLazyListState()
+    val rowMotion = rememberScrollMotionState(rowListState.isScrollInProgress, scrollAnimConfig.enabled)
+    val badgeLabel = if (selectedMood == com.oam.zenithmovies.ai.MoodVibe.AUTO) {
+        timeMoodBadge
+    } else {
+        selectedMood.badgeTitle
+    }
+
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(vertical = 10.dp)
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clickable {
+                    ZenithHaptics.tick(context, isNav = true)
+                    onSeeAllClick()
+                }
+                .padding(horizontal = 16.dp, vertical = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                Icon(
+                    imageVector = Icons.Default.AutoAwesome,
+                    contentDescription = null,
+                    tint = accentColor,
+                    modifier = Modifier.size(18.dp)
+                )
+                Text(
+                    text = "For You",
+                    color = zenithColors.textPrimary,
+                    fontSize = 18.sp,
+                    fontWeight = FontWeight.Bold,
+                    letterSpacing = 0.2.sp
+                )
+                Icon(
+                    imageVector = TablerIcons.ChevronRight,
+                    contentDescription = "See All",
+                    tint = accentColor,
+                    modifier = Modifier.size(20.dp)
+                )
+            }
+
+            Surface(
+                shape = RoundedCornerShape(999.dp),
+                color = accentColor.copy(alpha = 0.16f),
+                border = BorderStroke(1.dp, accentColor.copy(alpha = 0.40f))
+            ) {
+                Text(
+                    text = badgeLabel,
+                    color = zenithColors.textPrimary,
+                    fontSize = 10.5.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+                )
+            }
+        }
+
+        Spacer(modifier = Modifier.height(6.dp))
+
+        // Interactive Mood Selector Chips
+        LazyRow(
+            contentPadding = PaddingValues(horizontal = 16.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            items(com.oam.zenithmovies.ai.MoodVibe.entries, key = { it.id }) { vibe ->
+                val isSelected = vibe == selectedMood
+                Surface(
+                    shape = RoundedCornerShape(999.dp),
+                    color = if (isSelected) accentColor.copy(alpha = 0.24f) else zenithColors.chipUnselected,
+                    border = BorderStroke(
+                        width = 1.dp,
+                        color = if (isSelected) accentColor.copy(alpha = 0.85f) else zenithColors.chipBorder
+                    ),
+                    modifier = Modifier.clickable {
+                        ZenithHaptics.tick(context)
+                        onSelectMood(vibe)
+                    }
+                ) {
+                    Text(
+                        text = vibe.label,
+                        color = if (isSelected) zenithColors.textPrimary else zenithColors.textSecondary,
+                        fontSize = 11.5.sp,
+                        fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 5.dp)
+                    )
+                }
+            }
+        }
+
+        Spacer(modifier = Modifier.height(10.dp))
+
+        LazyRow(
+            state = rowListState,
+            contentPadding = PaddingValues(horizontal = 16.dp),
+            horizontalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            items(
+                count = recommendations.size,
+                key = { index -> "ai_${recommendations[index].item.uniqueKey}" }
+            ) { index ->
+                val rec = recommendations[index]
+                Box(
+                    modifier = Modifier.animatedHorizontalCard(
+                        listState = rowListState,
+                        itemKey = "ai_${rec.item.uniqueKey}",
+                        itemIndex = index,
+                        motionState = rowMotion,
+                        enabled = scrollAnimConfig.enabled,
+                        style = scrollAnimConfig.style
+                    )
+                ) {
+                    Column(modifier = Modifier.width(120.dp)) {
+                        HomeMediaPosterCard(
+                            item = rec.item,
+                            isTop10 = false,
+                            cardWidth = 120.dp,
+                            onClick = { onItemClick(rec.item) }
+                        )
+                        Spacer(modifier = Modifier.height(4.dp))
+                        Text(
+                            text = rec.reason,
+                            color = zenithColors.textSecondary.copy(alpha = 0.85f),
+                            fontSize = 10.sp,
+                            fontWeight = FontWeight.Medium,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+/**
+ * Dynamic "Because You Watched <Title>" collaborative AI row anchored to the user's
+ * most engaging recent Movie or TV Series across Default or OTT Mode.
+ */
+@Composable
+private fun BecauseYouWatchedRow(
+    section: com.oam.zenithmovies.ai.BecauseYouWatchedSection,
+    accentColor: Color = ZenithTheme.colors.accent,
+    scrollAnimConfig: EffectiveScrollAnimationConfig = rememberEffectiveScrollAnimationConfig(),
+    onSeeAllClick: () -> Unit,
+    onItemClick: (HomeMediaItem) -> Unit
+) {
+    if (section.items.isEmpty()) return
+    val context = LocalContext.current
+    val zenithColors = ZenithTheme.colors
+    val rowListState = rememberLazyListState()
+    val rowMotion = rememberScrollMotionState(rowListState.isScrollInProgress, scrollAnimConfig.enabled)
+
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(vertical = 10.dp)
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clickable {
+                    ZenithHaptics.tick(context, isNav = true)
+                    onSeeAllClick()
+                }
+                .padding(horizontal = 16.dp, vertical = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            Row(
+                modifier = Modifier.weight(1f),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = "Because you watched ${section.anchorTitle}",
+                    color = zenithColors.textPrimary,
+                    fontSize = 17.sp,
+                    fontWeight = FontWeight.Bold,
+                    letterSpacing = 0.2.sp,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f, fill = false)
+                )
+                Spacer(modifier = Modifier.width(4.dp))
+                Icon(
+                    imageVector = TablerIcons.ChevronRight,
+                    contentDescription = "See All",
+                    tint = accentColor,
+                    modifier = Modifier.size(20.dp)
+                )
+            }
+        }
+
+        Spacer(modifier = Modifier.height(8.dp))
+
+        LazyRow(
+            state = rowListState,
+            contentPadding = PaddingValues(horizontal = 16.dp),
+            horizontalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            items(
+                count = section.items.size,
+                key = { index -> "byw_${section.items[index].item.uniqueKey}" }
+            ) { index ->
+                val rec = section.items[index]
+                Box(
+                    modifier = Modifier.animatedHorizontalCard(
+                        listState = rowListState,
+                        itemKey = "byw_${rec.item.uniqueKey}",
+                        itemIndex = index,
+                        motionState = rowMotion,
+                        enabled = scrollAnimConfig.enabled,
+                        style = scrollAnimConfig.style
+                    )
+                ) {
+                    Column(modifier = Modifier.width(120.dp)) {
+                        HomeMediaPosterCard(
+                            item = rec.item,
+                            isTop10 = false,
+                            cardWidth = 120.dp,
+                            onClick = { onItemClick(rec.item) }
+                        )
+                        Spacer(modifier = Modifier.height(4.dp))
+                        Text(
+                            text = rec.reason,
+                            color = zenithColors.textSecondary.copy(alpha = 0.85f),
+                            fontSize = 10.sp,
+                            fontWeight = FontWeight.Medium,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
                 }
             }
         }

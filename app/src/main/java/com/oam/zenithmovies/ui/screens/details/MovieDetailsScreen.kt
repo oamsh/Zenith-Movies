@@ -103,6 +103,7 @@ import coil.compose.AsyncImage
 import com.oam.zenithmovies.data.api.CastMemberDto
 import com.oam.zenithmovies.data.api.MovieDetailsDto
 import com.oam.zenithmovies.data.api.MovieDto
+import com.oam.zenithmovies.data.api.toHomeMediaItem
 import com.oam.zenithmovies.data.provider.MultiProviderResolver
 import com.oam.zenithmovies.data.provider.VegaMoviesProvider
 import com.oam.zenithmovies.data.repository.MovieRepository
@@ -149,6 +150,32 @@ fun MovieDetailsScreen(
         repository.getMovieDetails(movieId)
             .onSuccess { details ->
                 movieDetails = details
+                val recEngine = com.oam.zenithmovies.ai.OnDeviceRecommendationEngine.getInstance(context)
+                recEngine.recordMovieDetailsInteraction(
+                    details = details,
+                    isWatchAnchored = false,
+                    weightIncrement = 0.40
+                )
+                launch(Dispatchers.IO) {
+                    val smartSeeds = repository.findSmartSimilarSeeds(
+                        anchorId = details.id,
+                        isTv = false,
+                        genreIds = details.genres.orEmpty().map { it.id },
+                        originalLanguage = details.originalLanguage,
+                        originCountries = emptyList(),
+                        releaseDate = details.releaseDate,
+                        tmdbRecommendations = details.recommendations?.results.orEmpty().map { it.toHomeMediaItem() },
+                        tmdbSimilar = details.similar?.results.orEmpty().map { it.toHomeMediaItem() }
+                    )
+                    if (smartSeeds.isNotEmpty()) {
+                        recEngine.recordMovieDetailsInteraction(
+                            details = details,
+                            smartSeedsOverride = smartSeeds,
+                            isWatchAnchored = false,
+                            weightIncrement = 0.05
+                        )
+                    }
+                }
                 val combinedSimilar = (
                     details.recommendations?.results.orEmpty() +
                         details.similar?.results.orEmpty()

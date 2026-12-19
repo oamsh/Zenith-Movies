@@ -864,4 +864,162 @@ class MovieRepository(
             }
         }
     }
+
+    /**
+     * Retrieves culturally/linguistically relevant similar Titles (e.g. Hindi Indian web series for
+     * Panchayat -> Gullak, Kota Factory, Aspirants) rather than relying solely on TMDB's coarse global
+     * genre-tag `similar` endpoint that surfaces unrelated 1970s US/UK sitcoms.
+     */
+    suspend fun findSmartSimilarSeeds(
+        anchorId: Int,
+        isTv: Boolean,
+        genreIds: List<Int>,
+        originalLanguage: String?,
+        originCountries: List<String>,
+        releaseDate: String?,
+        tmdbRecommendations: List<HomeMediaItem>,
+        tmdbSimilar: List<HomeMediaItem>
+    ): List<HomeMediaItem> = withContext(Dispatchers.IO) {
+        val anchorLang = originalLanguage?.trim()?.lowercase()?.takeIf { it.isNotBlank() }
+        val inferredCountry = originCountries.firstOrNull()?.trim()?.uppercase()?.takeIf { it.isNotBlank() }
+            ?: when (anchorLang) {
+                "hi", "ta", "te", "ml", "kn", "mr", "bn", "pa" -> "IN"
+                "ko" -> "KR"
+                "ja" -> "JP"
+                "es" -> "ES"
+                "fr" -> "FR"
+                else -> null
+            }
+        val anchorYear = releaseDate?.take(4)?.toIntOrNull()
+        val dateCutoff = when {
+            anchorYear == null -> "2008-01-01"
+            anchorYear >= 2012 -> "2010-01-01"
+            anchorYear >= 2000 -> "1998-01-01"
+            else -> null
+        }
+
+        val excludedNonScriptedGenres = setOf(10763, 10764, 10767) // News, Reality, Talk
+        val anchorHasNonScripted = genreIds.any { it in excludedNonScriptedGenres }
+
+        fun matchesScriptedType(item: HomeMediaItem): Boolean {
+            if (anchorHasNonScripted) return true
+            return item.safeGenreIds.none { it in excludedNonScriptedGenres }
+        }
+
+        fun matchesEra(item: HomeMediaItem): Boolean {
+            if (anchorYear == null || anchorYear < 2005) return true
+            val y = item.releaseDate?.take(4)?.toIntOrNull() ?: return true
+            return y >= 2000
+        }
+
+        fun matchesLanguageOrCountry(item: HomeMediaItem): Boolean {
+            if (anchorLang != null && item.originalLanguage.equals(anchorLang, ignoreCase = true)) return true
+            if (inferredCountry != null && item.safeOriginCountry.any { it.equals(inferredCountry, ignoreCase = true) }) return true
+            return false
+        }
+
+        // Fetch regional + genre discovery from TMDB directly for the anchor language/country
+        val discovered = if (anchorLang != null || inferredCountry != null) {
+            runCatching {
+                coroutineScope {
+                    val primaryGenre = genreIds.firstOrNull { it !in excludedNonScriptedGenres } ?: genreIds.firstOrNull()
+                    val secondaryGenre = genreIds.drop(1).firstOrNull { it !in excludedNonScriptedGenres && it != primaryGenre }
+
+                    if (isTv) {
+                        val p1 = async {
+                            runCatching {
+                                api.discoverTv(
+                                    page = 1,
+                                    genreId = primaryGenre,
+                                    withOriginCountry = inferredCountry,
+                                    withOriginalLanguage = anchorLang,
+                                    firstAirDateGte = dateCutoff,
+                                    voteCountGte = 3
+                                ).results
+                            }.getOrDefault(emptyList())
+                        }
+                        val p2 = async {
+                            if (secondaryGenre == null) emptyList()
+                            else runCatching {
+                                api.discoverTv(
+                                    page = 1,
+                                    genreId = secondaryGenre,
+                                    withOriginCountry = inferredCountry,
+                                    withOriginalLanguage = anchorLang,
+                                    firstAirDateGte = dateCutoff,
+                                    voteCountGte = 3
+                                ).results
+                            }.getOrDefault(emptyList())
+                        }
+                        (p1.await() + p2.await()).distinctBy { it.id }.map { it.toHomeMediaItem() }
+                    } else {
+                        val p1 = async {
+                            runCatching {
+                                api.discoverMovies(
+                                    page = 1,
+                                    genreId = primaryGenre,
+                                    withOriginCountry = inferredCountry,
+                                    withOriginalLanguage = anchorLang,
+                                    primaryReleaseDateGte = dateCutoff,
+                                    voteCountGte = 5
+                                ).results
+                            }.getOrDefault(emptyList())
+                        }
+                        val p2 = async {
+                            if (secondaryGenre == null) emptyList()
+                            else runCatching {
+                                api.discoverMovies(
+                                    page = 1,
+                                    genreId = secondaryGenre,
+                                    withOriginCountry = inferredCountry,
+                                    withOriginalLanguage = anchorLang,
+                                    primaryReleaseDateGte = dateCutoff,
+                                    voteCountGte = 5
+                                ).results
+                            }.getOrDefault(emptyList())
+                        }
+                        (p1.await() + p2.await()).distinctBy { it.id }.map { it.toHomeMediaItem() }
+                    }
+                }
+            }.getOrDefault(emptyList())
+        } else {
+            emptyList()
+        }
+
+        val anchorGenreSet = genreIds.toSet()
+        val isNonEnglish = anchorLang != null && anchorLang != "en"
+
+        // Priority 1: Collaborative TMDB recommendations matching language/country
+        val sameLangRecs = tmdbRecommendations.filter {
+            it.id != anchorId && !it.posterPath.isNullOrBlank() &&
+                matchesScriptedType(it) && matchesEra(it) && matchesLanguageOrCountry(it)
+        }
+        // Priority 2: Discovered same-language/same-country shows ranked by genre overlap + rating
+        val rankedDiscovered = discovered
+            .filter {
+                it.id != anchorId && !it.posterPath.isNullOrBlank() && matchesScriptedType(it)
+            }
+            .sortedByDescending { cand ->
+                val gOverlap = cand.safeGenreIds.count { it in anchorGenreSet }
+                (gOverlap * 10.0) + cand.voteAverage
+            }
+        // Priority 3: Similar items matching language/country (strictly excluding random foreign sitcoms)
+        val sameLangSimilar = tmdbSimilar.filter {
+            it.id != anchorId && !it.posterPath.isNullOrBlank() &&
+                matchesScriptedType(it) && matchesEra(it) &&
+                (!isNonEnglish || matchesLanguageOrCountry(it))
+        }
+        // Priority 4 (only if pool still sparse): clean modern collaborative recommendations
+        val fallbackRecs = if ((sameLangRecs.size + rankedDiscovered.size + sameLangSimilar.size) < 6) {
+            tmdbRecommendations.filter {
+                it.id != anchorId && !it.posterPath.isNullOrBlank() && matchesScriptedType(it) && matchesEra(it)
+            }
+        } else {
+            emptyList()
+        }
+
+        (sameLangRecs + rankedDiscovered + sameLangSimilar + fallbackRecs)
+            .distinctBy { it.uniqueKey }
+            .take(18)
+    }
 }

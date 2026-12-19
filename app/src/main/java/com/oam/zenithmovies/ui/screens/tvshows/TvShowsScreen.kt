@@ -48,6 +48,7 @@ import com.kyant.backdrop.backdrops.layerBackdrop
 import com.kyant.backdrop.backdrops.rememberLayerBackdrop
 import com.oam.zenithmovies.core.haptics.ZenithHaptics
 import com.oam.zenithmovies.data.api.TvDto
+import com.oam.zenithmovies.data.api.toHomeMediaItem
 import com.oam.zenithmovies.data.provider.vega.VegaPost
 import com.oam.zenithmovies.data.repository.CatalogProviderManager
 import com.oam.zenithmovies.data.repository.ContentRegionManager
@@ -64,6 +65,7 @@ private data class TvGenre(val name: String, val id: Int)
 
 private val TV_GENRES = listOf(
     TvGenre("All", 0),
+    TvGenre("For You", -3),
     TvGenre("Trending", -1),
     TvGenre("Popular", -2),
     TvGenre("Drama", 18),
@@ -133,6 +135,51 @@ fun TvShowsScreen(
     fun loadTvShows(genre: TvGenre, page: Int) {
         isLoading = true
         coroutineScope.launch {
+            if (genre.id == -3) {
+                val recEngine = com.oam.zenithmovies.ai.OnDeviceRecommendationEngine.getInstance(context)
+                runCatching { recEngine.enrichMissingSignalsInBackground(repository) }
+                val trendingPool = repository.getTvPaged(genreId = -1, page = page, pageSize = 30).getOrDefault(emptyList())
+                val popularPool = repository.getTvPaged(genreId = -2, page = page, pageSize = 30).getOrDefault(emptyList())
+                val tvCandidates = (trendingPool + popularPool)
+                    .distinctBy { it.id }
+                    .map { it.toHomeMediaItem() }
+                val ranked = recEngine.buildRecommendations(
+                    trendingNow = tvCandidates,
+                    popularItems = emptyList(),
+                    genreItems = emptyMap(),
+                    limit = 30
+                )
+                    .filter { it.item.isTv }
+                    .map { rec ->
+                        TvDto(
+                            id = rec.item.id,
+                            name = rec.item.title,
+                            overview = rec.item.overview,
+                            posterPath = rec.item.posterPath,
+                            backdropPath = rec.item.backdropPath,
+                            firstAirDate = rec.item.releaseDate,
+                            voteAverage = rec.item.voteAverage,
+                            voteCount = rec.item.voteCount,
+                            genreIds = rec.item.safeGenreIds,
+                            originalLanguage = rec.item.originalLanguage
+                        )
+                    }
+                if (ranked.isNotEmpty()) {
+                    TvShowsScreenStateHolder.tvList = ranked
+                    TvShowsScreenStateHolder.isLoaded = true
+                } else if (page > 1 && TvShowsScreenStateHolder.tvList.isNotEmpty()) {
+                    val lastValid = (page - 1).coerceAtLeast(1)
+                    TvShowsScreenStateHolder.maxKnownPage = lastValid
+                    TvShowsScreenStateHolder.currentPage = lastValid
+                    TvShowsScreenStateHolder.isLoaded = true
+                    ZenithToastManager.show(context, "Reached the last page (Page $lastValid)")
+                }
+                isLoading = false
+                if (TvShowsScreenStateHolder.scrollIndex == 0 && TvShowsScreenStateHolder.scrollOffset == 0) {
+                    gridState.scrollToItem(0)
+                }
+                return@launch
+            }
             repository.getTvPaged(genreId = genre.id, page = page, pageSize = 30)
                 .onSuccess { fetched ->
                     if (fetched.isNotEmpty()) {

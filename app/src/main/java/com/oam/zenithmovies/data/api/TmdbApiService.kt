@@ -50,6 +50,7 @@ interface TmdbApiService {
         @Query("region") region: String? = null,
         @Query("watch_region") watchRegion: String? = null,
         @Query("with_origin_country") withOriginCountry: String? = null,
+        @Query("with_original_language") withOriginalLanguage: String? = null,
         @Query("primary_release_date.gte") primaryReleaseDateGte: String? = null,
         @Query("vote_count.gte") voteCountGte: Int? = null
     ): TmdbPageResponse<MovieDto>
@@ -85,6 +86,7 @@ interface TmdbApiService {
         @Query("with_genres") genreId: Int? = null,
         @Query("watch_region") watchRegion: String? = null,
         @Query("with_origin_country") withOriginCountry: String? = null,
+        @Query("with_original_language") withOriginalLanguage: String? = null,
         @Query("first_air_date.gte") firstAirDateGte: String? = null,
         @Query("vote_count.gte") voteCountGte: Int? = null
     ): TmdbPageResponse<TvDto>

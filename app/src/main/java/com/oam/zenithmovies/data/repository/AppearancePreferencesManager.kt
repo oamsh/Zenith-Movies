@@ -124,7 +124,12 @@ data class AppearancePreferencesConfig(
     val wifiOnlyDownloads: Boolean = false,
     val showHomeModeSwitch: Boolean = true,
     val scrollAnimationsEnabled: Boolean = true,
-    val scrollAnimationStyle: ScrollAnimationStyle = ScrollAnimationStyle.SILK_SCALE
+    val scrollAnimationStyle: ScrollAnimationStyle = ScrollAnimationStyle.SILK_SCALE,
+    val onDeviceRecommendationsEnabled: Boolean = true,
+    val videoSharpeningEnabled: Boolean = false,
+    val videoSharpeningLevel: String = "balanced",
+    val cinemaAmbilightEnabled: Boolean = false,
+    val cinemaAmbilightLevel: String = "cinema"
 )
 
 /**
@@ -155,7 +160,12 @@ class AppearancePreferencesManager private constructor(context: Context) {
             wifiOnlyDownloads = prefs.getBoolean(KEY_WIFI_ONLY_DOWNLOADS, false),
             showHomeModeSwitch = prefs.getBoolean(KEY_SHOW_HOME_MODE_SWITCH, true),
             scrollAnimationsEnabled = prefs.getBoolean(KEY_SCROLL_ANIMATIONS_ENABLED, true),
-            scrollAnimationStyleId = prefs.getString(KEY_SCROLL_ANIMATION_STYLE, ScrollAnimationStyle.SILK_SCALE.id)
+            scrollAnimationStyleId = prefs.getString(KEY_SCROLL_ANIMATION_STYLE, ScrollAnimationStyle.SILK_SCALE.id),
+            onDeviceRecommendationsEnabled = prefs.getBoolean(KEY_ON_DEVICE_RECOMMENDATIONS_ENABLED, true),
+            videoSharpeningEnabled = prefs.getBoolean(KEY_VIDEO_SHARPENING_ENABLED, false),
+            videoSharpeningLevel = prefs.getString(KEY_VIDEO_SHARPENING_LEVEL, "balanced"),
+            cinemaAmbilightEnabled = prefs.getBoolean(KEY_CINEMA_AMBILIGHT_ENABLED, false),
+            cinemaAmbilightLevel = prefs.getString(KEY_CINEMA_AMBILIGHT_LEVEL, "cinema")
         )
     }
 
@@ -221,6 +231,33 @@ class AppearancePreferencesManager private constructor(context: Context) {
         _configFlow.value = _configFlow.value.copy(scrollAnimationStyle = style)
     }
 
+    fun setOnDeviceRecommendationsEnabled(enabled: Boolean) {
+        prefs.edit().putBoolean(KEY_ON_DEVICE_RECOMMENDATIONS_ENABLED, enabled).apply()
+        _configFlow.value = _configFlow.value.copy(onDeviceRecommendationsEnabled = enabled)
+    }
+
+    fun setVideoSharpeningEnabled(enabled: Boolean) {
+        prefs.edit().putBoolean(KEY_VIDEO_SHARPENING_ENABLED, enabled).apply()
+        _configFlow.value = _configFlow.value.copy(videoSharpeningEnabled = enabled)
+    }
+
+    fun setVideoSharpeningLevel(levelId: String) {
+        val clean = levelId.trim().lowercase().ifBlank { "balanced" }
+        prefs.edit().putString(KEY_VIDEO_SHARPENING_LEVEL, clean).apply()
+        _configFlow.value = _configFlow.value.copy(videoSharpeningLevel = clean)
+    }
+
+    fun setCinemaAmbilightEnabled(enabled: Boolean) {
+        prefs.edit().putBoolean(KEY_CINEMA_AMBILIGHT_ENABLED, enabled).apply()
+        _configFlow.value = _configFlow.value.copy(cinemaAmbilightEnabled = enabled)
+    }
+
+    fun setCinemaAmbilightLevel(levelId: String) {
+        val clean = levelId.trim().lowercase().ifBlank { "cinema" }
+        prefs.edit().putString(KEY_CINEMA_AMBILIGHT_LEVEL, clean).apply()
+        _configFlow.value = _configFlow.value.copy(cinemaAmbilightLevel = clean)
+    }
+
     companion object {
         private const val PREFS_NAME = "zenith_appearance_prefs"
         private const val KEY_IMMERSIVE_SCROLL = "immersive_sticky_scroll"
@@ -234,6 +271,11 @@ class AppearancePreferencesManager private constructor(context: Context) {
         private const val KEY_SHOW_HOME_MODE_SWITCH = "show_home_mode_switch"
         private const val KEY_SCROLL_ANIMATIONS_ENABLED = "scroll_animations_enabled"
         private const val KEY_SCROLL_ANIMATION_STYLE = "scroll_animation_style"
+        private const val KEY_ON_DEVICE_RECOMMENDATIONS_ENABLED = "on_device_recommendations_enabled"
+        private const val KEY_VIDEO_SHARPENING_ENABLED = "video_sharpening_enabled"
+        private const val KEY_VIDEO_SHARPENING_LEVEL = "video_sharpening_level"
+        private const val KEY_CINEMA_AMBILIGHT_ENABLED = "cinema_ambilight_enabled"
+        private const val KEY_CINEMA_AMBILIGHT_LEVEL = "cinema_ambilight_level"
 
         @Volatile
         private var instance: AppearancePreferencesManager? = null
@@ -255,7 +297,12 @@ class AppearancePreferencesManager private constructor(context: Context) {
             wifiOnlyDownloads: Boolean = false,
             showHomeModeSwitch: Boolean = true,
             scrollAnimationsEnabled: Boolean = true,
-            scrollAnimationStyleId: String? = null
+            scrollAnimationStyleId: String? = null,
+            onDeviceRecommendationsEnabled: Boolean = true,
+            videoSharpeningEnabled: Boolean = false,
+            videoSharpeningLevel: String? = null,
+            cinemaAmbilightEnabled: Boolean = false,
+            cinemaAmbilightLevel: String? = null
         ): AppearancePreferencesConfig {
             return AppearancePreferencesConfig(
                 immersiveStickyScroll = immersiveStickyScroll,
@@ -268,7 +315,12 @@ class AppearancePreferencesManager private constructor(context: Context) {
                 wifiOnlyDownloads = wifiOnlyDownloads,
                 showHomeModeSwitch = showHomeModeSwitch,
                 scrollAnimationsEnabled = scrollAnimationsEnabled,
-                scrollAnimationStyle = ScrollAnimationStyle.fromId(scrollAnimationStyleId)
+                scrollAnimationStyle = ScrollAnimationStyle.fromId(scrollAnimationStyleId),
+                onDeviceRecommendationsEnabled = onDeviceRecommendationsEnabled,
+                videoSharpeningEnabled = videoSharpeningEnabled,
+                videoSharpeningLevel = videoSharpeningLevel?.trim()?.lowercase()?.ifBlank { "balanced" } ?: "balanced",
+                cinemaAmbilightEnabled = cinemaAmbilightEnabled,
+                cinemaAmbilightLevel = cinemaAmbilightLevel?.trim()?.lowercase()?.ifBlank { "cinema" } ?: "cinema"
             )
         }
     }

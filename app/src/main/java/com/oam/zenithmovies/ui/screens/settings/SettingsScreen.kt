@@ -323,6 +323,7 @@ fun SettingsScreen() {
                     if (!appearanceConfig.performanceModeEnabled && appearanceConfig.scrollAnimationsEnabled) {
                         add(appearanceConfig.scrollAnimationStyle.displayName)
                     }
+                    if (appearanceConfig.onDeviceRecommendationsEnabled) add("For You AI")
                     if (appearanceConfig.showHomeModeSwitch) add("Home Switch On")
                 }.joinToString(" • ")
                 val streamingSummary = "$selectedCatalogName • $selectedQuality"
@@ -569,6 +570,23 @@ fun SettingsScreen() {
                                         onCheckedChange = { enabled ->
                                             ZenithHaptics.tick(context)
                                             appearanceManager.setShowHomeModeSwitch(enabled)
+                                        }
+                                    )
+
+                                    HorizontalDivider(color = zenithColors.divider, thickness = 0.8.dp)
+
+                                    SettingsSwitchRow(
+                                        icon = Icons.Default.AutoAwesome,
+                                        title = "On-Device \"For You\" Recommendations",
+                                        subtitle = if (appearanceConfig.onDeviceRecommendationsEnabled) {
+                                            "On • Learns privately from watch history & time-of-day mood (zero external API)"
+                                        } else {
+                                            "Off • Personalized \"For You\" & Mood row hidden from Home screen"
+                                        },
+                                        checked = appearanceConfig.onDeviceRecommendationsEnabled,
+                                        onCheckedChange = { enabled ->
+                                            ZenithHaptics.tick(context)
+                                            appearanceManager.setOnDeviceRecommendationsEnabled(enabled)
                                         }
                                     )
 

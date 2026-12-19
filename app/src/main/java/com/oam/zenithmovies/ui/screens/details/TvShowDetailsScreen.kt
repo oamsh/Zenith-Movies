@@ -98,6 +98,7 @@ import com.oam.zenithmovies.data.api.TvDetailsDto
 import com.oam.zenithmovies.data.api.TvDto
 import com.oam.zenithmovies.data.api.TvEpisodeDto
 import com.oam.zenithmovies.data.api.TvSeasonSummaryDto
+import com.oam.zenithmovies.data.api.toHomeMediaItem
 import com.oam.zenithmovies.data.repository.MovieRepository
 import com.oam.zenithmovies.ui.common.detailsPosterScrollEffect
 import com.oam.zenithmovies.ui.screens.player.PlayerActivity
@@ -145,6 +146,32 @@ fun TvShowDetailsScreen(
         repository.getTvDetails(tvId)
             .onSuccess { details ->
                 tvDetails = details
+                val recEngine = com.oam.zenithmovies.ai.OnDeviceRecommendationEngine.getInstance(context)
+                recEngine.recordTvDetailsInteraction(
+                    details = details,
+                    isWatchAnchored = false,
+                    weightIncrement = 0.40
+                )
+                launch(Dispatchers.IO) {
+                    val smartSeeds = repository.findSmartSimilarSeeds(
+                        anchorId = details.id,
+                        isTv = true,
+                        genreIds = details.genres.orEmpty().map { it.id },
+                        originalLanguage = details.originalLanguage,
+                        originCountries = details.originCountry.orEmpty(),
+                        releaseDate = details.firstAirDate,
+                        tmdbRecommendations = details.recommendations?.results.orEmpty().map { it.toHomeMediaItem() },
+                        tmdbSimilar = details.similar?.results.orEmpty().map { it.toHomeMediaItem() }
+                    )
+                    if (smartSeeds.isNotEmpty()) {
+                        recEngine.recordTvDetailsInteraction(
+                            details = details,
+                            smartSeedsOverride = smartSeeds,
+                            isWatchAnchored = false,
+                            weightIncrement = 0.05
+                        )
+                    }
+                }
                 val validSeasons = details.seasons
                     ?.filter { it.seasonNumber > 0 }
                     ?.takeIf { it.isNotEmpty() }
