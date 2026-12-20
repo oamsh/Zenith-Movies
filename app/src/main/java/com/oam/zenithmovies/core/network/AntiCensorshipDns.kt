@@ -2,6 +2,12 @@ package com.oam.zenithmovies.core.network
 
 import android.util.Log
 import com.google.gson.JsonParser
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import okhttp3.ConnectionPool
 import okhttp3.Dns
 import okhttp3.OkHttpClient
@@ -89,7 +95,7 @@ object AntiCensorshipDns : Dns {
     )
     private val ADGUARD_ENDPOINT = DohEndpoint(
         label = "AdGuard DoH",
-        urlTemplate = "https://94.140.14.14/dns-query?name=%s&type=A",
+        urlTemplate = "https://94.140.14.14/resolve?name=%s&type=A",
         acceptHeader = "application/dns-json"
     )
 
@@ -118,6 +124,72 @@ object AntiCensorshipDns : Dns {
         GOOGLE("google", "Google (8.8.8.8)", "Google Public DNS-over-HTTPS"),
         ADGUARD("adguard", "AdGuard DNS", "Ad-blocking & tracker-filtering DNS"),
         SYSTEM("system", "System Default", "Unencrypted standard ISP DNS")
+    }
+
+    data class DnsSpeedResult(
+        val provider: DnsProvider,
+        val latencyMs: Long?,
+        val isReachable: Boolean
+    )
+
+    @Volatile
+    internal var speedProbeOverrideForTest: (suspend (DnsProvider, String) -> DnsSpeedResult)? = null
+
+    /**
+     * Benchmarks all configured [DnsProvider] options concurrently against [testHost]
+     * without using the in-memory DNS cache, streaming each result to [onProviderMeasured]
+     * as it completes so the UI can show live latency updates.
+     */
+    suspend fun measureAllProvidersSpeed(
+        testHost: String = "api.themoviedb.org",
+        onProviderMeasured: (DnsSpeedResult) -> Unit = {}
+    ): Map<DnsProvider, DnsSpeedResult> = withContext(Dispatchers.IO) {
+        // Evict pooled DoH connections so all providers start on equal footing.
+        if (speedProbeOverrideForTest == null) {
+            runCatching { dohPool.evictAll() }
+        }
+        val emitLock = Any()
+        val results = coroutineScope {
+            DnsProvider.entries.map { provider ->
+                async {
+                    val override = speedProbeOverrideForTest
+                    val result = if (override != null) {
+                        override(provider, testHost)
+                    } else {
+                        probeSingleProvider(provider, testHost)
+                    }
+                    synchronized(emitLock) {
+                        onProviderMeasured(result)
+                    }
+                    provider to result
+                }
+            }.awaitAll()
+        }
+        results.toMap()
+    }
+
+    private suspend fun probeSingleProvider(provider: DnsProvider, testHost: String): DnsSpeedResult {
+        val startNs = System.nanoTime()
+        val ok = when (provider) {
+            DnsProvider.CLOUDFLARE -> {
+                queryDohEndpoint(CLOUDFLARE_PRIMARY, testHost) is DohQueryResult.Resolved ||
+                    queryDohEndpoint(CLOUDFLARE_SECONDARY, testHost) is DohQueryResult.Resolved
+            }
+            DnsProvider.GOOGLE -> queryDohEndpoint(GOOGLE_ENDPOINT, testHost) is DohQueryResult.Resolved
+            DnsProvider.ADGUARD -> queryDohEndpoint(ADGUARD_ENDPOINT, testHost) is DohQueryResult.Resolved
+            DnsProvider.SYSTEM -> {
+                val addrs = withTimeoutOrNull(3_000L) {
+                    resolveSystemFiltered(testHost)
+                }.orEmpty()
+                addrs.isNotEmpty()
+            }
+        }
+        val elapsedMs = TimeUnit.NANOSECONDS.toMillis((System.nanoTime() - startNs).coerceAtLeast(1_000_000L))
+        return DnsSpeedResult(
+            provider = provider,
+            latencyMs = if (ok) elapsedMs else null,
+            isReachable = ok
+        )
     }
 
     @Volatile
@@ -380,5 +452,6 @@ object AntiCensorshipDns : Dns {
 
     internal fun clearCacheForTest() {
         dnsCache.clear()
+        speedProbeOverrideForTest = null
     }
 }

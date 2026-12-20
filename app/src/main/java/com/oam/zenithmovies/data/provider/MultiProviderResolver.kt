@@ -50,7 +50,7 @@ object MultiProviderResolver {
     private const val MOVIEBOX_HEDGE_DELAY_MS = 1_500L
     private const val MAX_BACKGROUND_EMBED_PROBES = 3
     private val DEFERRED_DIRECT_IDS = setOf(
-        "moviebox_web", "freekz", "castle", "bingr", "seven_movies", "arrow_tv", "dahmer_tv"
+        "moviebox_web", "freekz", "castle", "cinejoy", "movy", "netout", "bingr", "seven_movies", "arrow_tv", "dahmer_tv"
     )
 
     private data class EmbedProviderSpec(
@@ -605,6 +605,41 @@ object MultiProviderResolver {
                             onStreamFound = handleFound
                         )
                     }
+                    "cinejoy" -> {
+                        onStatusUpdate("Searching Cinejoy 4K/HD lanes...")
+                        CinejoyProvider.extractStreams(
+                            tmdbId = meta.tmdbId,
+                            title = meta.title,
+                            isTv = meta.isTv,
+                            season = meta.season,
+                            episode = meta.episode,
+                            onStreamFound = handleFound
+                        )
+                    }
+                    "movy" -> {
+                        onStatusUpdate("Searching Movy multi-region CDNs...")
+                        MovyProvider.extractStreams(
+                            tmdbId = meta.tmdbId,
+                            title = meta.title,
+                            year = meta.year,
+                            imdbId = meta.imdbId,
+                            isTv = meta.isTv,
+                            season = meta.season,
+                            episode = meta.episode,
+                            onStreamFound = handleFound
+                        )
+                    }
+                    "netout" -> {
+                        onStatusUpdate("Searching NetOut multi-audio HLS...")
+                        NetOutProvider.extractStreams(
+                            tmdbId = meta.tmdbId,
+                            title = meta.title,
+                            isTv = meta.isTv,
+                            season = meta.season,
+                            episode = meta.episode,
+                            onStreamFound = handleFound
+                        )
+                    }
                     "bingr" -> {
                         onStatusUpdate("Searching Bingr Edge HLS...")
                         BingrProvider.extractStreams(
@@ -956,6 +991,9 @@ object MultiProviderResolver {
         MoviesModProvider.resetForTest()
         FreekzProvider.resetForTest()
         CastleProvider.resetForTest()
+        CinejoyProvider.resetForTest()
+        MovyProvider.resetForTest()
+        NetOutProvider.resetForTest()
         BingrProvider.resetForTest()
         SevenMoviesProvider.resetForTest()
         ArrowTvProvider.resetForTest()

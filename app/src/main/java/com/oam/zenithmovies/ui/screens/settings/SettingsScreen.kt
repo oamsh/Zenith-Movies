@@ -2412,6 +2412,21 @@ private fun DnsSelectionDialog(
     onDismiss: () -> Unit
 ) {
     val zenithColors = ZenithTheme.colors
+    val coroutineScope = rememberCoroutineScope()
+    var isTestingSpeed by remember { mutableStateOf(false) }
+    var speedResults by remember {
+        mutableStateOf<Map<com.oam.zenithmovies.core.network.AntiCensorshipDns.DnsProvider, com.oam.zenithmovies.core.network.AntiCensorshipDns.DnsSpeedResult>>(
+            emptyMap()
+        )
+    }
+    val fastestReachable = remember(speedResults, isTestingSpeed) {
+        if (isTestingSpeed) null
+        else speedResults.values
+            .filter { it.isReachable && it.latencyMs != null }
+            .minByOrNull { it.latencyMs!! }
+            ?.provider
+    }
+
     SettingsGlassModal(
         backdrop = backdrop,
         onDismiss = onDismiss,
@@ -2472,10 +2487,93 @@ private fun DnsSelectionDialog(
                     lineHeight = 16.sp
                 )
 
-                Spacer(modifier = Modifier.height(16.dp))
+                Spacer(modifier = Modifier.height(12.dp))
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    val statusText = when {
+                        isTestingSpeed -> "Testing live DNS latency..."
+                        speedResults.isNotEmpty() -> {
+                            val fastest = fastestReachable
+                            val ms = fastest?.let { speedResults[it]?.latencyMs }
+                            if (fastest != null && ms != null) "Fastest: ${fastest.displayName.substringBefore(" (")} ($ms ms)"
+                            else "Speed test finished"
+                        }
+                        else -> "Choose resolver"
+                    }
+                    Text(
+                        text = statusText,
+                        color = zenithColors.textSecondary,
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.Medium,
+                        modifier = Modifier.weight(1f)
+                    )
+
+                    Spacer(modifier = Modifier.width(8.dp))
+
+                    Surface(
+                        onClick = {
+                            if (!isTestingSpeed) {
+                                isTestingSpeed = true
+                                speedResults = emptyMap()
+                                coroutineScope.launch {
+                                    try {
+                                        com.oam.zenithmovies.core.network.AntiCensorshipDns.measureAllProvidersSpeed { result ->
+                                            coroutineScope.launch {
+                                                speedResults = speedResults + (result.provider to result)
+                                            }
+                                        }
+                                    } finally {
+                                        isTestingSpeed = false
+                                    }
+                                }
+                            }
+                        },
+                        shape = RoundedCornerShape(999.dp),
+                        color = zenithColors.accent.copy(alpha = 0.16f),
+                        border = BorderStroke(1.dp, zenithColors.accent.copy(alpha = 0.5f))
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            if (isTestingSpeed) {
+                                CircularProgressIndicator(
+                                    modifier = Modifier.size(13.dp),
+                                    color = zenithColors.accent,
+                                    strokeWidth = 2.dp
+                                )
+                            } else {
+                                Icon(
+                                    imageVector = Icons.Default.Speed,
+                                    contentDescription = null,
+                                    tint = zenithColors.accent,
+                                    modifier = Modifier.size(14.dp)
+                                )
+                            }
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text(
+                                text = when {
+                                    isTestingSpeed -> "Testing..."
+                                    speedResults.isNotEmpty() -> "Re-test Speed"
+                                    else -> "Test Speed"
+                                },
+                                color = zenithColors.accent,
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                        }
+                    }
+                }
+
+                Spacer(modifier = Modifier.height(10.dp))
 
                 com.oam.zenithmovies.core.network.AntiCensorshipDns.DnsProvider.entries.forEach { provider ->
                     val isSelected = provider == currentProvider
+                    val speedResult = speedResults[provider]
                     Surface(
                         onClick = { onSelect(provider) },
                         shape = RoundedCornerShape(12.dp),
@@ -2508,7 +2606,45 @@ private fun DnsSelectionDialog(
                                 )
                             }
 
+                            if (isTestingSpeed && speedResult == null) {
+                                Spacer(modifier = Modifier.width(8.dp))
+                                CircularProgressIndicator(
+                                    modifier = Modifier.size(14.dp),
+                                    color = zenithColors.textSecondary,
+                                    strokeWidth = 2.dp
+                                )
+                            } else if (speedResult != null) {
+                                Spacer(modifier = Modifier.width(8.dp))
+                                val isFastest = provider == fastestReachable
+                                val latency = speedResult.latencyMs
+                                val badgeColor = when {
+                                    !speedResult.isReachable || latency == null -> Color(0xFFEF4444)
+                                    isFastest || latency < 150L -> Color(0xFF22C55E)
+                                    latency < 400L -> Color(0xFFF59E0B)
+                                    else -> Color(0xFFF97316)
+                                }
+                                val badgeLabel = when {
+                                    !speedResult.isReachable || latency == null -> "Blocked"
+                                    isFastest -> "Fastest • ${latency} ms"
+                                    else -> "${latency} ms"
+                                }
+                                Box(
+                                    modifier = Modifier
+                                        .background(badgeColor.copy(alpha = 0.16f), RoundedCornerShape(999.dp))
+                                        .border(1.dp, badgeColor.copy(alpha = 0.45f), RoundedCornerShape(999.dp))
+                                        .padding(horizontal = 8.dp, vertical = 3.dp)
+                                ) {
+                                    Text(
+                                        text = badgeLabel,
+                                        color = badgeColor,
+                                        fontSize = 10.sp,
+                                        fontWeight = FontWeight.Bold
+                                    )
+                                }
+                            }
+
                             if (isSelected) {
+                                Spacer(modifier = Modifier.width(8.dp))
                                 Icon(
                                     imageVector = Icons.Default.CheckCircle,
                                     contentDescription = "Selected",

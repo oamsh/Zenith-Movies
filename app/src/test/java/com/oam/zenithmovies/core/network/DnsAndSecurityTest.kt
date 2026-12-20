@@ -259,4 +259,29 @@ class DnsAndSecurityTest {
         StreamFastArbiter.clearCache()
         RemoteSourceFailures.clearForTest()
     }
+
+    @Test
+    fun dnsSpeedBenchmarkMeasuresAllProvidersAndStreamsLiveCallbacks() = runBlocking {
+        try {
+            AntiCensorshipDns.speedProbeOverrideForTest = { provider, _ ->
+                when (provider) {
+                    AntiCensorshipDns.DnsProvider.CLOUDFLARE -> AntiCensorshipDns.DnsSpeedResult(provider, 35L, true)
+                    AntiCensorshipDns.DnsProvider.GOOGLE -> AntiCensorshipDns.DnsSpeedResult(provider, 82L, true)
+                    AntiCensorshipDns.DnsProvider.ADGUARD -> AntiCensorshipDns.DnsSpeedResult(provider, 120L, true)
+                    AntiCensorshipDns.DnsProvider.SYSTEM -> AntiCensorshipDns.DnsSpeedResult(provider, null, false)
+                }
+            }
+            val streamed = mutableListOf<AntiCensorshipDns.DnsSpeedResult>()
+            val map = AntiCensorshipDns.measureAllProvidersSpeed(
+                testHost = "api.themoviedb.org",
+                onProviderMeasured = { streamed.add(it) }
+            )
+            assertEquals(4, map.size)
+            assertEquals(4, streamed.size)
+            assertEquals(35L, map[AntiCensorshipDns.DnsProvider.CLOUDFLARE]?.latencyMs)
+            assertFalse(map[AntiCensorshipDns.DnsProvider.SYSTEM]?.isReachable ?: true)
+        } finally {
+            AntiCensorshipDns.clearCacheForTest()
+        }
+    }
 }

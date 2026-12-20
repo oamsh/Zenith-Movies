@@ -4,6 +4,7 @@ import androidx.media3.common.MimeTypes
 import com.oam.zenithmovies.streaming.model.StreamMediaType
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -131,5 +132,105 @@ class NewFastProvidersTest {
         ).asJsonObject
         assertEquals("222", CastleProvider.pickBestSearchMatchId(env, "Avengers: Endgame", "2019", isTv = false))
         assertEquals("111", CastleProvider.pickBestSearchMatchId(env, "Stranger Things", "2016", isTv = true))
+    }
+
+    @Test
+    fun cinejoySealsRequestsAndParsesStreamsAndCaptions() {
+        val (sealed, session) = CinejoyProvider.sealGateRequest("""{"path":"/Light/movie"}""".toByteArray())
+        assertTrue(sealed.size > 79)
+        assertEquals(2, sealed[0].toInt())
+        assertEquals(2, sealed[1].toInt())
+        assertEquals(32, session.responseKey.size)
+
+        val envelope = """
+            {
+              "status": 200,
+              "data": {
+                "stream": [
+                  {
+                    "type": "hls",
+                    "playlist": "https://lightspeed.st/hls/test/master.m3u8",
+                    "captions": [
+                      {"url": "https://subs.wing.st/en.vtt", "language": "English", "type": "vtt"}
+                    ]
+                  }
+                ]
+              }
+            }
+        """.trimIndent()
+        val streams = CinejoyProvider.parseGateStreamEnvelope(
+            jsonText = envelope,
+            laneName = "Light",
+            isFourK = true,
+            title = "Avengers: Endgame",
+            siteOrigin = "https://cinejoy.pk"
+        )
+        assertEquals(1, streams.size)
+        assertEquals("cinejoy", streams[0].providerId)
+        assertEquals("Cinejoy Light", streams[0].serverName)
+        assertEquals("4K", streams[0].qualityBadge)
+        assertEquals("https://cinejoy.pk", streams[0].headers["Origin"])
+        assertEquals(1, streams[0].subtitles.size)
+    }
+
+    @Test
+    fun movyParsesDecryptedSourcesAndMultiAudio() {
+        val sampleSeed = "59925869.IIZtXDXGyaeT02jn1LRBhC"
+        val sampleCipher = "7j6fP-AQahc2_kYGhRr0oYATYIKiLTlmRhc4AbVWf4nv-H9qld9oroP3yMS8GBn5A94WdagblkMo9MO1RDbOr7KLCDNgKPwcpzV_CzTcDxP9YoYtapLkU_3cmNWTyp4NtzlpZnPtRsMmFEOBhMmrGobmRmr8b8HwVXWAA5GG5xXfnX2bqDVe_-zNMXfwWgKK8n-3ZT1YqzeazKB9dtUnos87VapZWfY6uuEf4CG4ZroKWYBN7fTBYF37_mdgZnzn7dIlyCpZ2s3WFnFgKCZiLmdAtT_lJ3Iha6fm0of1B4RQWaFS8uG8VTID1qIwTDC02EUCZsspBYyOsq-r9J5Qo9M1c8UuiBipawcnBNZyeTvMRZgJXCWb8UK_oHC9K10JUZdvde3gMRrkz_pZrATtad9xRMp750ccsDL-7tqPFm-dMpgnW_SlAncmJ_0KtKPyshS7-qnCowx0DZnQgx0BkacKbTBLgWHbMxnfF3UNvk6yBWmngZB7X7FfmsefYzkGN0pmP3IhVE0flDKELD6gL0rRJi6dAB3dL8pVU3_DtpvXRmHLQjPZbmBmQ56y2l1upEpJTEK50bSuXCUpzIBsFFHZ5NKMzC_YWZngZqDws1ZzXPfkK7Cl82dvxUn5OIsrAdq4EkaiCTdp_KO19L9mPLvROb8Pmldo81IJuwT4CCzvYZFsVa5X7afsoSrGQov_VtR6XF4y0zn0s8RUBmjiGhmESSKsRYd7bwg29txMa1EKauhEQWD4AuXr1gHTd5CDDodaRKD7pQ7Ek8sTB6FiY0Z1StEYlatSELPtsi1NoFldnm1t24-RfT5HZcQK8PjF4fthONIyp74OE2mxe8njpvVU8KZwIeAjvsLw3MR4p20kKKNZTLutGsxk6gcaR4uUhvi2gXcaPgY7BpIkUj9DGbyTXG2l4O0hSH-EeGM2iM8ejeeYMCrVtVkxr33241vxu9E8oAZ17tYeAmu7LrPb4g6nfIz2Twd3_-TbNdFCDp9Ol29jVGg2xohtxcOmCaMwL7L1KMr_-mODpc2x_qRSqWkZx0tA3ymT32P3ezGh1KxXNTneb16bBRp8gZ0auIeSLi7BLaYcMfQAqHoc5nnHQUE5D-PGIx187tV8MzwtGRnCs_oOEZ7q2saWsocWhGPDm1DK5U-FQHNmAnUF4svDCcbVBgKCk1JIX3SB3fhyRjBnaf4FiUPeL9rlGxUMJwdnS4VnifTgs_pFCxtSmGLCnjQtTPn6_IxTy91SjCrjWELl1UbG9yzym19l4TN-esZM7iMG3BHJtFZF5VfT5RaDmUla1O-banbWBJzMUE5wTVO_rLMcDSrjib3p6Sfew1NUgzBJZMIo031RdDDMnKaKfcmewHEEjLrNwqVzpbKV4Fk5G84jDJYkZeFzabdhs8p5WwGRLaxRzNWtPl3dUWWZiByqOlgjJDQOELMfgukKWacmFIbHkkF_YzxEY1anRAnpfxXqeoturm1rDyt-E0uvYhDEa2M702U9Lw4wsmqfWk9-IaqU2Q3G0PIA6EIgMpQf65tUQxlhYWxWNY1epXvndPGhHBUOqiOMCH0DTUoSqrltdRgutjsGB9_Rgdhex2AUAyGMef3pzFhXLLdo2EQQq0lHD38-6Imb1ie4yn8Xj7V9kd96-Uc1dYqRNi6sO64q3wvqs_Y5pUxEiMKBCnjkSX4WUuYGzOIQChr_ZyM9Pa7yt6JF2iyFBMny4dqwDd9k40ETBC85eyAvsvewvC7xjTWAHWi-fDkss1QhBs1STAWYXzm7NJkVLVl82etMiRvi3ezDT955-dYzctMVfXiBUd_tSN4vXToEWL113YIELbUwZ6Bmq1PUgnUOd6ZhkjmmRF6foLQS5wdj5k-8HIQqDmFRXalgr20MaHgQ1NrD2Mm5qix8wmA1YXeF8r7NWz8S4KrsbCFT_hzzbfBbkc4XbVbPVwqkmZnaYFnsghjcC8JEaLF7dHcq6u1E2-dftuR_e3XulisKPzO2URa_af1WO3lvnrvC0RtW1EqUcAcBDSjgA8u2xN9Tg85QI08fUsDrgvPRme08zjUEkFqDOxuUQqEDdK1LIc-SMbFWXgdsJFqYxVOFe_TrD90z8xF3oIZuG4rSn1wxVqfWeYVqnqySd86u_2yXxGmpnl9xJ6h_JYf7E9Cy7ZS2LJZ92Veu6VGCYif_oWZf3t6ZWK9E5jhKrwmZF1H3kru0gNUw6NpqTIrnDLnm1B0OHc5xAMpscpyudTdIijFDDxEjdu02EKnaY1k1zZ4kFR0T_5wYIVPhxOQI8rCfBhEsYBDdcYphfZSJZS61Pkxf5P91Gxwkn6JQhM-lBHhxNGL-0y3LSSLNqKXEi83rHcGRKfxZcyrvY0fjeCAlR5NC_vCuwnLNN1vhcLT_Zsr6is7BG2V1TLUwDlFqKx6WnOAEtkTSNhx3Z67SatY0svJ6NFjSz1eiSzhcQ7-zr00wXVP10gYUcttfdsa3PCxnThJCFUcnuzgkAIlC32Djzyij6zklNVevoXOSm_bS4Q5HYLWBIhWnk4ySR0X_imSNVi5uzhwOMWYMBX_yPuNvgBdrWy7maaPq2uB_LmYJMb6rDmjWfl-Qjg5TgsKMUOjeCFO9rhEJlzMnsO4LIidMc66Z921pu9H35md73J4kTXtFST6ZAwVAzlop3DmXRjhx8_ZbDuN5JBcDGXZ9tb3H_2LmXWtLaTuOYU-oxL6TK7Fa6mCcwKKsljwjGxk9TlewkhX2H0U25PAxr60MHAVYtmLI3IybM7lFmEgOvBvUHPLp5ZwNKbkUTKup_po0snZiF_xFPTBM2xJtd0DXLozIMdfiiMTFcM54XpGzCZlyoXMSsF3ImNkvqoo3sRgld7ZUrANQCGtEZ8RL76_7qNA6SFkWOZw89FYKLNxdqyL4eeWNa2QxPqjRUXnkBjWk1a5lz8-0RK1Ctfva27WTaQFkhFK0jj3LfnqrNN3oaGACCMjYEI-U_gKjeox0YXEPwj7vnVZDUUqcmxvj_obBbJVfMbz33Lfu4-qeZp-6dwKZvPIpTBINWEGVx-FtQVSmZ5WaT68t_FKznie8XykRT1UqgZfx2wZ0twDRV-a5z-dvX-p-Q43Wj8EAZ_I_nVD7kx3ihj1m_ZtDtxNsLmubB58p54UQ4iZIeQlluAW5W9InASbBcirDK1dpem-CgqpCHRvY3Wa3GW6W7oJIiIGwd3r6f4UoZ6R2-vV4W_WayY0Entdv3oAnzAgSJP-VNFwyMuYrCPhfyGWEJK8rF4P0-QV1vTLStwNTkxn0n8lsLtW4xqEvFW1kQr_JYhMOcrOYzolPTlgiI_EtYQkC_ZbM-p0EQyN3ghMoIxEPVp7DLaJd7YrJv3tvYjBFu1aGfprSASLNRTuLPHr9a1c6Hz49-ZqyDrMwOo2mROUSaPqIhTHzFv_ZUpKBt-JyRx1h7rIuaFlHyPHanPfft4l6esyh_Nyos9G9iJTgpivyVQXPcFnw2BRJpXZuWs72D64i36TGIfQguDAh1n8yIlsYJ_6BKEquXS65FP_Eud2kyo75x3VBKC8aNqmhWZ8dXIgnXvAvURteFkPBVaqsLRiC8BgLxQ0c-imKn-4d-hyymy1iQxcp8irb-hPcvjXJ-Uzf7h-44yMBS1Hsti4oZqgEO0zx7mzJpwrTVGCL0zInoe3287Re1MSPnEmrfa-3uYEFJFzNZp-3-xkcoHwIuct2Zk6pXSuBOhnvjGUqcosKpqEp-RONBiphE0IBeNZCX8gSRD-egkuJvQA2SaBAqhEXj3UYLEh-kOTCO-Yf6oGZseMChJe_uicwspATFjNORlp4EUXmcjLF7BIdV0yaO_Ukh-gE4DGCgDvZ-VMPqy1ayaYSheiDWHMzRDVrktltAXA6U75g77pjAuzHnaMsXvixP8cRfdrE1r3Mk_nvCaV6gZFxxqAtpsed_NLkpjTFLawdpeGvIzzpOQE7DkXui-ht9BWmjBXByYJZ6GrGPG_U0BCPmx5fcrvJ60c10Dm7cC57PNcgRkODOS7tbV7aHpLrRXxjjhiLaglLa4iS6jFqRQuPlz7XThW1NSi2Wxb5zKB68uJV_9fpl82QOqfBwO6QaMAvjSTekq0NOjae497xSyt4IHA6OlJfJD1a2GByCEPpuA4pXQc73SAKzMyEIYaJbi1vDrv_uWKvP72kjIsIkXDSMRnLVf9YZHjxAzYwOClMGZZiEiTPAGdqrTdPW3DbSEmJ0srElaPIcdp8CC32AL9MB69T_oZ3Ced0P7aLZKRGCeJmQVq81pFPoFnB_LmQKFkZDwj_XtRRR1i7Wa7iJ_pdH1NbEGpo83MS3Btmq2bkqlBS8rSIrqR_KDA1GOi_7WDK0RM7WnzSzjCUGeVNMHZSTNO19JgQHRHM9WZOBcpScosbq24XQtrENqdKGzqLqYTbMCBmREL_CglmWjrFPjIiiqxGQI9AFeavMndG37yRf0U-EPyQF3tYfxVVhq3IueJsuosuHmq_X8qOH7TniTyp_WhTP8W-a41Hyfux4YW8tVycQ6208YDd1k4FyoL0sOpFEOEv05ViLaXhTIB8B6t6PNO_PwWfPI67PJ-ClNC-1rTEKmXe93M-s2x243T1PvTFCYkjIXqz5FS_jYEOBShlsIiHOjB7-ciRAaEnXLWVundxlATpi25zMQd1HtavyMz5yqYuSyIW6LHLOLk7J70AupTJpPmNqgQNs_Dm-BFPqupyoPj5uHindxcXrv4ByyVPD_RW7rfGTFUVA1P6zph-gDr6o8EakOlg81aAvdxyBcIKuBEYg9dbBR76GqDf07FQoweGgw944GuMOMTQD_VhiWEBx2x7TQQRXlEVHcre3drNgUKB8zKMYT9mvQCvAcPpHSLv0xRoWOc84b5qNyyGVwnj-32crMeZOrXRCR-q0D9KxTSOoPwrAT5Fjz29Ojsn9Jo4IVbbe7WG2D_vET7UfBziRAEkoHkJzaxN2EJiZJ2U3rtuNtbVP4-DeOCeUOPC2J7zZhDarOhF2WrIhbBIEuWWaj7BPo6ZxG4nDX5O1qbe0hszGgtsIJ3S0YWMy7JKzcO8kMxodCiEmwadizv7e6EnvUsM0eLeqh-BjtAICGeVolj1LxEPAL6j8DNlb5NHuEcYQuoNidKBeG4N2n5sdMbc8Fm3WniX3bOVsrj2SxujJGE8Cil9rx6LHiQ5akwlM3GF-PSFlW3cdvnE42i1x0GDVyQuOXvsXP21ztReoNkLDJwFmjV2EAYxwfgTusbrjqmL4827L6PvXBiHWlt89GPE57nS8jNdJYqk4P61KzV0OhGHub_-m0n8JdIwAQq9z1eBClBBSAty7Vkc9KghvpQF0Wq9pvqGOTDY8JdlQh4vMvLXmUPsrUimkvH5nVCdZO4ZMLQtOtIZ4N7kfBtYz55CjQFRG3j2X2r6LRsfTnEWIAY3RdzbV3dm7hZgcCWJzdp-6-DWoKjrXkc3G3Pqf1U0D8qEDkNFiUYGyf8QScZK_JpW54b48B0U8A9W7y-hTgFYqwtxNulxSV0NKS4Rnah6TGR4jDQwEmi9mBzYJgOnt-7vI8d4Ptefw_gEKZTGb2Bl2Tka4fPcuUjuCB-ULuGmKZRl36zOZw8paBb1S4ZPFJchkK9EZV6tJqJpZu6QQgHx-ZjnEWDXL4bfpeles9eYB7eiSGvzHX6QKVpIP_jMZWjT_9zR-MAtNAinzd4gRC3JmCOzV1-yVTPrm5qUTDVnvZ1qTrFmTV6VphhFiTmp_mk09Syp1eLyIcYAXpUic1Ko_dg3Gm3W-xbDK9ujuKCUMOxXX1YwvvPNZJ4xG75KteQBJv2ZzvvJ3IuGRgMm1e-A0h7RDU41T8vdvIvq9LQMAxX0xp2hVi-dnsT3hTjPtNoextV5sCGxN-xekKKOGUtBVvbGZY5Z80YWzTrliid4qCmU1MdOwO4obyIdJZEMJizH4HTOc8RvgYhXT9kS7r_5ulkHBbVA5jxGeRTd0Ox93TUQVp9KWujui4Jlybbi5nlXwqSgHr_3Z867D5wvX8kcDeJbcOjDMzJvWxq-jkXW5k6TcEYRw61U4XmCukluxk6QVexkHAfp8acmfzwKzmLcvOjmaTOcA_HwXOjILgPZ6glUw8JXN9MxzEo3Y7D0Ujq3pUM1y3SgS3NYJO4BnyRwTL39xrqyIoTwufM-frRoIsNmGd9I_nQSjuzBa1EkMH9d0of6U2e4bLM8_Zjo0F3tylF-Ds7SwbX0774l0_mbZ_HdXm9zmQk0oQdGTuacOxQc7NzONSOXebJvZWykr0zJddYDS0QjDjy7uC_uggAi8LGx7ZJseex5PpTpZRwPEwDwlTZECWppCssYvKDCLBQ6KtA-j5lNQQiQ_IXNMRcqnnjoAR954lvmAwqG03At182kqa9YeAhP3Ddo0hHQW-fdcEnVfRgPa5-mO8Ijt-WWB_sHCvGA3iGhgUfyDVOEpjzsiC56dDA7UPZzmAGPjPEKZpwt4KD4h3ys7xR_WfXVBjTKhnrDP1pxCgqvpf3H5BIHVgG4HbUxLjJihNjm571lwGsgMghYpmEyrDRQcNsOIrz_BxHD29hqqg1lpw2tXEiS-uARiRYqyZg_CBNZ4aJkp69y"
+        val realPlain = MovyProvider.decryptMvm1Payload(sampleCipher, sampleSeed, 299534)
+        assertTrue(realPlain.contains("moon.goldenkite.top"))
+
+        val decrypted = """
+            {
+              "audio": "hindi",
+              "sources": [
+                {"url": "https://moon.goldenkite.top/vd/test/master.m3u8", "quality": "1080p", "format": "hls"}
+              ],
+              "subtitles": [
+                {"url": "https://cdn.example/hi.srt", "language": "Hindi"}
+              ]
+            }
+        """.trimIndent()
+        val streams = MovyProvider.parseDecryptedSources(
+            jsonText = decrypted,
+            serverName = "Delhi",
+            dubbedLang = "hi",
+            title = "Avengers: Endgame",
+            siteOrigin = "https://www.movy.sx"
+        )
+        assertEquals(1, streams.size)
+        assertEquals("movy", streams[0].providerId)
+        assertEquals("Movy Delhi", streams[0].serverName)
+        assertEquals("1080p", streams[0].qualityBadge)
+        assertTrue(streams[0].audioLanguages.contains("hi"))
+        assertEquals(1, streams[0].subtitles.size)
+    }
+
+    @Test
+    fun netOutRewritesEvDomainAndParsesMultiAudioMaster() {
+        val rewritten = NetOutProvider.applyEvDomain(
+            "https://old.example.com/V2JQg/hls3/01/08531/master.m3u8",
+            "https://ev-new.example.org"
+        )
+        assertEquals("https://ev-new.example.org/V2JQg/hls3/01/08531/master.m3u8", rewritten)
+
+        val epUrl = NetOutProvider.extractWatchoutCandidateUrl(
+            """{"1": "https://cdn.example.com/s01e01/master.m3u8", "2": "https://rpmhub.site/#abc"}""",
+            isTv = true,
+            episode = 1
+        )
+        assertEquals("https://cdn.example.com/s01e01/master.m3u8", epUrl)
+        assertNull(NetOutProvider.extractWatchoutCandidateUrl("""{"2": "https://rpmhub.site/#abc"}""", isTv = true, episode = 2))
+
+        val master = """
+            #EXTM3U
+            #EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="aud",NAME="Hindi",LANGUAGE="hi"
+            #EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="aud",NAME="English",LANGUAGE="en"
+            #EXT-X-STREAM-INF:BANDWIDTH=3000000,RESOLUTION=1920x1080
+            1080.m3u8
+        """.trimIndent()
+        val langs = NetOutProvider.parseAudioLanguagesFromMaster(master)
+        assertTrue(langs.contains("hi") && langs.contains("en"))
+        assertEquals("1080p", NetOutProvider.parseMaxQualityFromMaster(master))
     }
 }
