@@ -21,6 +21,7 @@ object StreamPreferencePolicy {
         ProviderDescriptor("moviesmod", "MoviesMod", "Fast Drive & cloud mirrors"),
         ProviderDescriptor("moviebox_web", "MovieBox Web", "Direct web streams & multi-audio series"),
         ProviderDescriptor("freekz", "Freekz StreamHub", "Ultra-fast direct MP4 CDN (4K/1080p/Hindi)"),
+        ProviderDescriptor("castle", "Castle", "Sub-second 1080p/720p/480p with Hindi/Regional audio & subs"),
         ProviderDescriptor("bingr", "Bingr Edge", "Multi-server 4K/1080p Edge HLS (English & Hindi)"),
         ProviderDescriptor("seven_movies", "7Movies & Cinezo", "4K Cinezo HLS & Google CDN multi-audio links"),
         ProviderDescriptor("arrow_tv", "ArrowTV VidCine", "Fast HEVC DASH & multi-server backup"),

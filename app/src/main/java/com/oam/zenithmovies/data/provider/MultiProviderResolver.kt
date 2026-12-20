@@ -50,7 +50,7 @@ object MultiProviderResolver {
     private const val MOVIEBOX_HEDGE_DELAY_MS = 1_500L
     private const val MAX_BACKGROUND_EMBED_PROBES = 3
     private val DEFERRED_DIRECT_IDS = setOf(
-        "moviebox_web", "freekz", "bingr", "seven_movies", "arrow_tv", "dahmer_tv"
+        "moviebox_web", "freekz", "castle", "bingr", "seven_movies", "arrow_tv", "dahmer_tv"
     )
 
     private data class EmbedProviderSpec(
@@ -594,6 +594,17 @@ object MultiProviderResolver {
                             onStreamFound = handleFound
                         )
                     }
+                    "castle" -> {
+                        onStatusUpdate("Searching Castle fast streams...")
+                        CastleProvider.extractStreams(
+                            title = meta.title,
+                            year = meta.year,
+                            isTv = meta.isTv,
+                            season = meta.season,
+                            episode = meta.episode,
+                            onStreamFound = handleFound
+                        )
+                    }
                     "bingr" -> {
                         onStatusUpdate("Searching Bingr Edge HLS...")
                         BingrProvider.extractStreams(
@@ -944,6 +955,7 @@ object MultiProviderResolver {
         HdHub4uProvider.resetForTest()
         MoviesModProvider.resetForTest()
         FreekzProvider.resetForTest()
+        CastleProvider.resetForTest()
         BingrProvider.resetForTest()
         SevenMoviesProvider.resetForTest()
         ArrowTvProvider.resetForTest()

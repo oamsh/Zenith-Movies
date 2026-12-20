@@ -110,4 +110,26 @@ class NewFastProvidersTest {
         assertEquals("dahmer_tv", streams[0].providerId)
         assertEquals("4K", streams[0].qualityBadge)
     }
+
+    @Test
+    fun castleDerivesKeyAndMatchesMovieOrSeries() {
+        val key = CastleProvider.deriveAesKey("MTIzNDU2Nzg5MA==")
+        assertEquals(16, key.size)
+        assertEquals("1234567890T!BgJB", String(key, Charsets.UTF_8))
+
+        val env = com.google.gson.JsonParser.parseString(
+            """
+            {
+              "data": {
+                "rows": [
+                  {"id": "111", "title": "Stranger Things", "movieType": "1"},
+                  {"id": "222", "title": "Avengers: Endgame", "movieType": "2"}
+                ]
+              }
+            }
+            """.trimIndent()
+        ).asJsonObject
+        assertEquals("222", CastleProvider.pickBestSearchMatchId(env, "Avengers: Endgame", "2019", isTv = false))
+        assertEquals("111", CastleProvider.pickBestSearchMatchId(env, "Stranger Things", "2016", isTv = true))
+    }
 }

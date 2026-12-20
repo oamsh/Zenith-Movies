@@ -169,6 +169,7 @@ class VegaParityEnhancementsTest {
                 "hdhub4u",
                 "moviesmod",
                 "freekz",
+                "castle",
                 "bingr",
                 "seven_movies",
                 "arrow_tv",

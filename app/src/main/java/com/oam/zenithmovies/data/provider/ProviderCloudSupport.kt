@@ -405,7 +405,9 @@ internal object ProviderCloudSupport {
             var currentUrl = item.url.trim()
             var currentServer = item.serverName
 
-            if (currentUrl.contains("hbplay.pages.dev", ignoreCase = true)) {
+            if (currentUrl.contains("hbplay.pages.dev", ignoreCase = true) ||
+                currentUrl.contains("play4u.pages.dev", ignoreCase = true)
+            ) {
                 val unwrapped = decodeBase64QueryParam(currentUrl, "u") ?: continue
                 currentUrl = unwrapped
                 currentServer = classifyR2OrWorkerServer(currentUrl, defaultWorkerName = "CF Worker")
@@ -531,7 +533,7 @@ internal object ProviderCloudSupport {
         }.getOrNull()
     }
 
-    private fun isDirectMediaReachable(url: String, client: OkHttpClient): Boolean {
+    private fun isDirectMediaReachable(url: String, client: OkHttpClient = sharedProviderClient): Boolean {
         return try {
             val req = Request.Builder()
                 .url(url)
