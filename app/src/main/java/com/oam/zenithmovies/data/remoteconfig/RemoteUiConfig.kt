@@ -51,6 +51,7 @@ data class RemoteCustomCategoryConfig(
 
 data class RemoteFeatureFlags(
     val enableMovieBoxFallback: Boolean = true,
+    val enableVidyFallback: Boolean = true,
     val enableVidLinkFallback: Boolean = true,
     val enableVidFastFallback: Boolean = true,
     val enableAutoUpdateCheck: Boolean = true,
@@ -64,6 +65,7 @@ data class RemoteDefaultServersConfig(
     val providerUrls: Map<String, String> = emptyMap(),
     val vegaMirrors: List<String> = emptyList(),
     val driveMirrors: List<String> = emptyList(),
+    val vidyAllowedHosts: List<String> = emptyList(),
     val vidLinkAllowedHosts: List<String> = emptyList(),
     val vidFastAllowedHosts: List<String> = emptyList(),
     val registryFallbackUrl: String? = null,
@@ -317,6 +319,7 @@ object RemoteUiConfigParser {
         val featObj = root.getAsJsonObject("features")
         val flags = RemoteFeatureFlags(
             enableMovieBoxFallback = featObj?.get("enableMovieBoxFallback")?.takeIf { it.isJsonPrimitive }?.asBoolean ?: true,
+            enableVidyFallback = featObj?.get("enableVidyFallback")?.takeIf { it.isJsonPrimitive }?.asBoolean ?: true,
             enableVidLinkFallback = featObj?.get("enableVidLinkFallback")?.takeIf { it.isJsonPrimitive }?.asBoolean ?: true,
             enableVidFastFallback = featObj?.get("enableVidFastFallback")?.takeIf { it.isJsonPrimitive }?.asBoolean ?: true,
             enableAutoUpdateCheck = featObj?.get("enableAutoUpdateCheck")?.takeIf { it.isJsonPrimitive }?.asBoolean ?: true,
@@ -397,6 +400,7 @@ object RemoteUiConfigParser {
             providerUrls = providerUrls,
             vegaMirrors = safeHttpsUrlList(defObj?.getAsJsonArray("vegaMirrors")),
             driveMirrors = safeHttpsUrlList(defObj?.getAsJsonArray("driveMirrors")),
+            vidyAllowedHosts = safeHostList(defObj?.getAsJsonArray("vidyAllowedHosts")),
             vidLinkAllowedHosts = safeHostList(defObj?.getAsJsonArray("vidLinkAllowedHosts")),
             vidFastAllowedHosts = safeHostList(defObj?.getAsJsonArray("vidFastAllowedHosts")),
             registryFallbackUrl = safeHttpsUrl(

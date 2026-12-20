@@ -87,7 +87,8 @@ object NetworkClient {
     fun createMediaOkHttpClient(
         headers: Map<String, String>,
         telemetryContext: MediaTelemetryContext? = null,
-        preferIpv4Dns: Boolean = false
+        preferIpv4Dns: Boolean = false,
+        useSystemDns: Boolean = false
     ): OkHttpClient {
         val cookieHeader = headers.entries.firstOrNull { it.key.equals("Cookie", ignoreCase = true) }?.value.orEmpty()
         val hasExplicitSessionCookies = preferIpv4Dns ||
@@ -96,7 +97,10 @@ object NetworkClient {
         val builder = buildBaseClient()
             .connectTimeout(MEDIA_CONNECT_TIMEOUT_SECONDS, TimeUnit.SECONDS)
             .readTimeout(MEDIA_READ_TIMEOUT_SECONDS, TimeUnit.SECONDS)
-        if (hasExplicitSessionCookies) {
+        if (useSystemDns) {
+            // Match Android WebView's native DNS / IP family for IP-bound signed stream URLs (e.g. Vidy).
+            builder.dns(Dns.SYSTEM)
+        } else if (hasExplicitSessionCookies) {
             builder.dns(ipv4PreferringDns)
             builder.cookieJar(CookieJar.NO_COOKIES)
         }

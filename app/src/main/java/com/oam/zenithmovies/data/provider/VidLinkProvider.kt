@@ -68,7 +68,7 @@ object VidLinkProvider {
         WebViewEmbedSniffer.buildEmbedUrl(CONFIG, tmdbId, isTv, season, episode)
 
     internal fun isAllowedEmbedNavigation(url: String): Boolean =
-        WebViewEmbedSniffer.isAllowedEmbedNavigation(url, CONFIG.allowedHosts)
+        WebViewEmbedSniffer.isAllowedEmbedNavigation(url, activeConfig().allowedHosts)
 
     internal fun isBlockedAdOrTrackerUrl(url: String): Boolean =
         WebViewEmbedSniffer.isBlockedAdOrTrackerUrl(url)

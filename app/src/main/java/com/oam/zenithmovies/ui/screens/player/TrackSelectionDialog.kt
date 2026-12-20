@@ -24,6 +24,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.ui.draw.clip
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.OpenInNew
 import androidx.compose.material.icons.filled.AccessTime
@@ -1300,8 +1301,12 @@ fun SubtitleTrackDialog(
     subtitleDelayMs: Long = 0L,
     isAutoTranslateActive: Boolean = false,
     autoTranslateLanguage: String? = null,
+    onlineSubtitlesCount: Int = 0,
+    onlineSubtitlesLoaded: Boolean = false,
+    isLoadingOnlineSubtitles: Boolean = false,
     backdrop: LayerBackdrop? = null,
     onSelectTrack: (Int) -> Unit,
+    onLoadOnlineSubtitles: () -> Unit = {},
     onAdjustSubtitleDelay: (Long) -> Unit = {},
     onResetSubtitleDelay: () -> Unit = {},
     onOpenSearchOnline: () -> Unit = {},
@@ -1350,8 +1355,8 @@ fun SubtitleTrackDialog(
 
             Spacer(modifier = Modifier.height(14.dp))
 
-                // Subtitle delay control (active when a subtitle track is selected)
-                val isTrackActive = selectedIndex != -1 && !isAutoTranslateActive
+                // Subtitle delay control (active for any selected track, including Auto-Translate)
+                val isTrackActive = selectedIndex != -1 || isAutoTranslateActive
                 if (isTrackActive) {
                     LiquidGlassCardItem(
                         backdrop = innerBackdrop,
@@ -1360,49 +1365,79 @@ fun SubtitleTrackDialog(
                             .fillMaxWidth()
                             .padding(bottom = 10.dp)
                     ) {
-                        Row(
+                        Column(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .padding(horizontal = 14.dp, vertical = 10.dp),
-                            verticalAlignment = Alignment.CenterVertically
+                                .padding(horizontal = 14.dp, vertical = 10.dp)
                         ) {
-                            Icon(
-                                imageVector = Icons.Default.AccessTime,
-                                contentDescription = null,
-                                tint = Color.White.copy(alpha = 0.82f),
-                                modifier = Modifier.size(20.dp)
-                            )
-                            Spacer(modifier = Modifier.width(12.dp))
-                            Column(modifier = Modifier.weight(1f)) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.AccessTime,
+                                    contentDescription = null,
+                                    tint = Color.White.copy(alpha = 0.82f),
+                                    modifier = Modifier.size(18.dp)
+                                )
+                                Spacer(modifier = Modifier.width(10.dp))
                                 Text(
-                                    text = "Subtitle delay",
+                                    text = "Subtitle sync",
                                     color = Color.White,
                                     fontSize = 14.sp,
-                                    fontWeight = FontWeight.SemiBold
+                                    fontWeight = FontWeight.SemiBold,
+                                    modifier = Modifier.weight(1f)
                                 )
                                 val delayStatus = when {
                                     subtitleDelayMs == 0L -> "In sync"
-                                    subtitleDelayMs > 0L -> String.format(Locale.US, "+%.2fs (Shows later)", subtitleDelayMs / 1000f)
-                                    else -> String.format(Locale.US, "%.2fs (Shows earlier)", subtitleDelayMs / 1000f)
+                                    subtitleDelayMs > 0L -> String.format(Locale.US, "+%.2fs later", subtitleDelayMs / 1000f)
+                                    else -> String.format(Locale.US, "%.2fs earlier", subtitleDelayMs / 1000f)
                                 }
                                 Text(
                                     text = delayStatus,
                                     color = if (subtitleDelayMs == 0L) Color(0xFF81C784) else Color(0xFFFFCA28),
-                                    fontSize = 11.sp
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.Medium
                                 )
+                                if (subtitleDelayMs != 0L) {
+                                    Text(
+                                        text = "Reset",
+                                        color = MaterialTheme.colorScheme.primary,
+                                        fontSize = 12.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        modifier = Modifier
+                                            .clickable { onResetSubtitleDelay() }
+                                            .padding(start = 10.dp)
+                                    )
+                                }
                             }
-
+                            Spacer(modifier = Modifier.height(8.dp))
                             Row(
+                                modifier = Modifier.fillMaxWidth(),
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(6.dp)
                             ) {
-            LiquidGlassIconButton(
+                                Text(
+                                    text = "-0.5s",
+                                    color = Color.White,
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(8.dp))
+                                        .background(Color(0xFF282A3B).copy(alpha = 0.7f))
+                                        .clickable {
+                                            ZenithHaptics.tick(context)
+                                            onAdjustSubtitleDelay(-500L)
+                                        }
+                                        .padding(horizontal = 8.dp, vertical = 6.dp)
+                                )
+                                LiquidGlassIconButton(
                                     icon = Icons.Default.Remove,
-                                    contentDescription = "Decrease delay",
+                                    contentDescription = "Decrease delay 50ms",
                                     backdrop = innerBackdrop,
                                     onClick = { onAdjustSubtitleDelay(-50L) },
-                                    size = 32.dp,
-                                    iconSize = 15.dp,
+                                    size = 30.dp,
+                                    iconSize = 14.dp,
                                     surfaceTint = Color(0xFF282A3B).copy(alpha = 0.56f),
                                     fallbackTint = Color(0xFF343438)
                                 )
@@ -1413,32 +1448,34 @@ fun SubtitleTrackDialog(
                                     color = Color.White,
                                     fontSize = 13.sp,
                                     fontWeight = FontWeight.Bold,
-                                    modifier = Modifier.widthIn(min = 44.dp),
+                                    modifier = Modifier.weight(1f),
                                     textAlign = TextAlign.Center
                                 )
 
-            LiquidGlassIconButton(
+                                LiquidGlassIconButton(
                                     icon = Icons.Default.Add,
-                                    contentDescription = "Increase delay",
+                                    contentDescription = "Increase delay 50ms",
                                     backdrop = innerBackdrop,
                                     onClick = { onAdjustSubtitleDelay(50L) },
-                                    size = 32.dp,
-                                    iconSize = 15.dp,
+                                    size = 30.dp,
+                                    iconSize = 14.dp,
                                     surfaceTint = Color(0xFF282A3B).copy(alpha = 0.56f),
                                     fallbackTint = Color(0xFF343438)
                                 )
-
-                                if (subtitleDelayMs != 0L) {
-                                    Text(
-                                        text = "Reset",
-                                        color = MaterialTheme.colorScheme.primary,
-                                        fontSize = 12.sp,
-                                        fontWeight = FontWeight.Bold,
-                                        modifier = Modifier
-                                            .clickable { onResetSubtitleDelay() }
-                                            .padding(start = 6.dp)
-                                    )
-                                }
+                                Text(
+                                    text = "+0.5s",
+                                    color = Color.White,
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(8.dp))
+                                        .background(Color(0xFF282A3B).copy(alpha = 0.7f))
+                                        .clickable {
+                                            ZenithHaptics.tick(context)
+                                            onAdjustSubtitleDelay(500L)
+                                        }
+                                        .padding(horizontal = 8.dp, vertical = 6.dp)
+                                )
                             }
                         }
                     }
@@ -1471,13 +1508,18 @@ fun SubtitleTrackDialog(
                     items(tracks, key = { it.index }) { track ->
                         val isSelected = selectedIndex == track.index && !isAutoTranslateActive
                         val langTitle = TrackFormatter.languageLabel(track.language, track.label.ifBlank { "Unknown" })
-                        val mime = track.mimeType ?: "application/x-media3-cues"
+                        val sourceTag = when (track.sourceOrigin) {
+                            com.oam.zenithmovies.streaming.model.SubtitleSource.EMBEDDED -> "Stream Synced"
+                            com.oam.zenithmovies.streaming.model.SubtitleSource.SERVER -> "Host Synced"
+                            com.oam.zenithmovies.streaming.model.SubtitleSource.LOCAL -> "Local File"
+                            com.oam.zenithmovies.streaming.model.SubtitleSource.OPENSUBTITLES -> "Online Match"
+                        }
                         val detail = if (track.label.isNotBlank() && !track.label.equals(langTitle, ignoreCase = true)) {
-                            "$mime · ${track.label}"
-                        } else if (track.label.isNotBlank()) {
-                            "$mime · ${track.label}"
+                            "$sourceTag · ${track.label}"
+                        } else if (!track.releaseName.isNullOrBlank()) {
+                            "$sourceTag · ${track.releaseName}"
                         } else {
-                            mime
+                            "$sourceTag · ${track.mimeType ?: "Subtitle"}"
                         }
 
                         SubtitleMenuRow(
@@ -1494,7 +1536,33 @@ fun SubtitleTrackDialog(
                         )
                     }
 
-                    // 3. Add external file
+                    // 3. Smart Hybrid: Load OpenSubtitles / Wing matches on demand when not yet revealed
+                    if (!onlineSubtitlesLoaded) {
+                        item(key = "load_online_subs") {
+                            val detailText = when {
+                                isLoadingOnlineSubtitles -> "Fetching OpenSubtitles & Wing matches..."
+                                onlineSubtitlesCount > 0 && tracks.isEmpty() ->
+                                    "No provider subtitles · Tap to show $onlineSubtitlesCount online matches"
+                                onlineSubtitlesCount > 0 ->
+                                    "$onlineSubtitlesCount online matches ready · Tap to show"
+                                tracks.isEmpty() ->
+                                    "No provider subtitles · Tap to load online matches"
+                                else -> "Show OpenSubtitles & Wing matches"
+                            }
+                            SubtitleMenuRow(
+                                title = "Load online subtitles",
+                                detail = detailText,
+                                icon = Icons.Default.Language,
+                                backdrop = innerBackdrop,
+                                onPress = {
+                                    ZenithHaptics.click(context, isPlayer = true)
+                                    onLoadOnlineSubtitles()
+                                }
+                            )
+                        }
+                    }
+
+                    // 4. Add external file
                     item(key = "add_file") {
                         SubtitleMenuRow(
                             title = "Add external file",

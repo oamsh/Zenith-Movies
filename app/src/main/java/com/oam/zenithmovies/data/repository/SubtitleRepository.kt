@@ -75,6 +75,60 @@ object SubtitleRepository {
         @SerializedName("type") val type: String?
     )
 
+    private data class WingSubtitlesEnvelope(
+        @SerializedName("subtitles") val subtitles: List<WingSubtitleEntry>?
+    )
+
+    internal fun syncQualityScore(releaseOrLabel: String?): Int {
+        val lower = releaseOrLabel.orEmpty().lowercase()
+        if (lower.contains("cam") ||
+            lower.contains("hdts") ||
+            lower.contains("hdtc") ||
+            lower.contains("telesync") ||
+            lower.contains("dvdscr") ||
+            Regex("""\b(ts|tc|scr|r5)\b""").containsMatchIn(lower)
+        ) {
+            return -100
+        }
+        var score = 0
+        if (lower.contains("web-dl") || lower.contains("webdl") || lower.contains("webrip") || Regex("""\bweb\b""").containsMatchIn(lower)) {
+            score += 40
+        }
+        if (lower.contains("nf") || lower.contains("amzn") || lower.contains("dsnp") || lower.contains("atvp") || lower.contains("hmax")) {
+            score += 20
+        }
+        if (lower.contains("bluray") || lower.contains("bdrip") || lower.contains("brrip")) {
+            score += 5
+        }
+        if (lower.contains("utf8") || lower.contains("sync") || lower.contains("proper") || lower.contains("repack")) {
+            score += 10
+        }
+        return score
+    }
+
+    /**
+     * Smart Hybrid subtitle filter:
+     * By default shows only tracks originating from the active stream/provider (`SERVER`,
+     * `EMBEDDED`) or user-selected `LOCAL` files, keeping third-party OpenSubtitles/Wing
+     * matches hidden until the user requests them via [includeOnlineSubtitles].
+     */
+    internal fun filterVisibleExternalSubtitles(
+        streamSubtitles: List<SubtitleItem>,
+        localSubtitles: List<SubtitleItem>,
+        onlineSubtitles: List<SubtitleItem>,
+        includeOnlineSubtitles: Boolean
+    ): List<SubtitleItem> {
+        val base = (localSubtitles + streamSubtitles).filter {
+            it.source != SubtitleSource.OPENSUBTITLES
+        }
+        val combined = if (includeOnlineSubtitles) {
+            base + onlineSubtitles
+        } else {
+            base
+        }
+        return combined.distinctBy { it.url }
+    }
+
     private data class OpenSubRestEntry(
         @SerializedName("IDSubtitleFile") val idSubtitleFile: String?,
         @SerializedName("ISO639") val iso639: String?,
@@ -312,7 +366,9 @@ object SubtitleRepository {
                 emptyList()
             }
 
-            val merged = (openSubs + wingSubs).distinctBy { it.url }
+            val merged = (openSubs + wingSubs)
+                .distinctBy { it.url }
+                .sortedByDescending { syncQualityScore(it.releaseName ?: it.label) }
             Log.i(TAG, "Resolved ${merged.size} total external subtitles for TMDB $tmdbId")
             merged
         } catch (e: Exception) {
@@ -341,9 +397,16 @@ object SubtitleRepository {
             fastClient.newCall(req).execute().use { resp ->
                 if (!resp.isSuccessful) return emptyList()
                 val body = resp.body?.string().orEmpty().trim()
-                if (!body.startsWith("[")) return emptyList()
-                val listType = object : TypeToken<List<WingSubtitleEntry>>() {}.type
-                val entries: List<WingSubtitleEntry> = gson.fromJson(body, listType) ?: return emptyList()
+                val entries: List<WingSubtitleEntry> = when {
+                    body.startsWith("[") -> {
+                        val listType = object : TypeToken<List<WingSubtitleEntry>>() {}.type
+                        gson.fromJson<List<WingSubtitleEntry>>(body, listType).orEmpty()
+                    }
+                    body.startsWith("{") -> {
+                        gson.fromJson(body, WingSubtitlesEnvelope::class.java)?.subtitles.orEmpty()
+                    }
+                    else -> emptyList()
+                }
                 entries.mapNotNull { entry ->
                     val subUrl = entry.url?.trim()
                     if (subUrl.isNullOrBlank()) return@mapNotNull null
@@ -357,9 +420,9 @@ object SubtitleRepository {
                     SubtitleItem(
                         url = subUrl,
                         language = lang,
-                        label = "$label [Wing]",
+                        label = "$label • Wing CDN",
                         mimeType = mime,
-                        source = SubtitleSource.SERVER,
+                        source = SubtitleSource.OPENSUBTITLES,
                         releaseName = "Wing CDN"
                     )
                 }

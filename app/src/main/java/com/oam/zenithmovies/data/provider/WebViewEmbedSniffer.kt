@@ -6,6 +6,7 @@ import android.os.Handler
 import android.os.Looper
 import android.util.Log
 import android.webkit.CookieManager
+import android.webkit.JavascriptInterface
 import android.webkit.JsPromptResult
 import android.webkit.JsResult
 import android.webkit.PermissionRequest
@@ -21,6 +22,7 @@ import android.webkit.WebViewClient
 import androidx.media3.common.MimeTypes
 import com.google.gson.JsonParser
 import com.oam.zenithmovies.ZenithApp
+import com.oam.zenithmovies.core.network.NetworkClient
 import com.oam.zenithmovies.core.network.UserAgent
 import com.oam.zenithmovies.streaming.model.StreamItem
 import com.oam.zenithmovies.streaming.model.StreamMediaType
@@ -49,14 +51,15 @@ import kotlin.coroutines.resume
  * Parameterized configuration for iframe/embed providers whose streams are resolved by an
  * HTML5 player inside an isolated off-screen Android [WebView].
  */
-internal data class EmbedProviderConfig(
+data class EmbedProviderConfig(
     val providerId: String,
     val providerName: String,
     val serverPrefix: String,
     val baseUrl: String,
     val allowedHosts: Set<String>,
     val autoplayQuery: String = "autoplay=true",
-    val timeoutMs: Long = 12_000L
+    val timeoutMs: Long = 12_000L,
+    val embedUrlBuilder: ((baseUrl: String, tmdbId: Int, isTv: Boolean, season: Int, episode: Int) -> String)? = null
 )
 
 /**
@@ -72,12 +75,51 @@ internal data class EmbedProviderConfig(
 internal object WebViewEmbedSniffer {
 
     private const val TAG = "WebViewEmbedSniffer"
-    private const val POST_CAPTURE_GRACE_MS = 900L
+    private const val POST_CAPTURE_GRACE_MS = 1_100L
     private const val AUTOPLAY_POLL_INTERVAL_MS = 1_100L
+
+    private const val JSON_CAPTURE_HOOK_JS = """
+        (function() {
+          try {
+            if (window.__zenithJsonHooked) return;
+            window.__zenithJsonHooked = true;
+            var forward = function(val) {
+              try {
+                if (!val || typeof val !== 'object' || !window.__zenithBridge) return;
+                var srcs = Array.isArray(val.sources) ? val.sources : (Array.isArray(val.streams) ? val.streams : null);
+                var subs = Array.isArray(val.subtitles) ? val.subtitles : (Array.isArray(val.tracks) ? val.tracks : null);
+                if ((srcs && srcs.length > 0) || (subs && subs.length > 0)) {
+                  window.__zenithBridge.onMediaPayload(JSON.stringify({ sources: srcs || [], subtitles: subs || [] }));
+                }
+              } catch (e) {}
+            };
+            var origParse = JSON.parse;
+            JSON.parse = function() {
+              var res = origParse.apply(this, arguments);
+              forward(res);
+              return res;
+            };
+            if (window.Response && Response.prototype && Response.prototype.json) {
+              var origJson = Response.prototype.json;
+              Response.prototype.json = function() {
+                return origJson.apply(this, arguments).then(function(res) {
+                  forward(res);
+                  return res;
+                });
+              };
+            }
+          } catch (e) {}
+        })();
+    """
 
     private val snifferScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val webViewMutex = Mutex()
     private val inFlightRequests = ConcurrentHashMap<String, Deferred<List<StreamItem>>>()
+    private val ipv4AlignedClient: okhttp3.OkHttpClient by lazy {
+        NetworkClient.defaultOkHttpClient.newBuilder()
+            .dns(NetworkClient.ipv4PreferringDns)
+            .build()
+    }
 
     private val AD_OR_TRACKER_HOST_TOKENS = listOf(
         "doubleclick.net",
@@ -111,7 +153,18 @@ internal object WebViewEmbedSniffer {
         "adsco.re",
         "betterbannerscloud.com",
         "tsyndicate.com",
-        "realsrv.com"
+        "realsrv.com",
+        "spbgc.com",
+        "rtmark.net",
+        "bef77.com",
+        "anemonytahua.com",
+        "tectrixsnavvle.com",
+        "adexchangerapid.com",
+        "rapidadexchange.com",
+        "usrpubtrck.com",
+        "intellipopup.com",
+        "beluckiarnica.cyou",
+        "wwpvpbktgoets.space"
     )
 
     private val CHALLENGE_URL_TOKENS = listOf(
@@ -159,6 +212,8 @@ internal object WebViewEmbedSniffer {
         isTv: Boolean,
         season: Int,
         episode: Int,
+        embedUrlOverride: String? = null,
+        embedRefererOverride: String? = null,
         onStreamFound: (StreamItem) -> Unit = {}
     ): List<StreamItem> {
         if (tmdbId <= 0) return emptyList()
@@ -190,7 +245,9 @@ internal object WebViewEmbedSniffer {
                         title = title,
                         isTv = isTv,
                         season = safeSeason,
-                        episode = safeEpisode
+                        episode = safeEpisode,
+                        embedUrlOverride = embedUrlOverride,
+                        embedRefererOverride = embedRefererOverride
                     )
                 }
             } catch (e: CancellationException) {
@@ -219,6 +276,9 @@ internal object WebViewEmbedSniffer {
         val safeSeason = season.coerceAtLeast(1)
         val safeEpisode = episode.coerceAtLeast(1)
         val base = config.baseUrl.trimEnd('/')
+        config.embedUrlBuilder?.let { customBuilder ->
+            return customBuilder(base, tmdbId, isTv, safeSeason, safeEpisode)
+        }
         val querySuffix = config.autoplayQuery.takeIf { it.isNotBlank() }?.let { "?$it" }.orEmpty()
         return if (isTv) {
             "$base/tv/$tmdbId/$safeSeason/$safeEpisode$querySuffix"
@@ -243,6 +303,7 @@ internal object WebViewEmbedSniffer {
             return true
         }
         return lower.contains("/ads/") ||
+            lower.contains("/burger.js") ||
             lower.contains("doubleclick") ||
             lower.contains("popunder") ||
             lower.contains("vast.xml") ||
@@ -280,6 +341,16 @@ internal object WebViewEmbedSniffer {
         val lastSegment = rawPath.substringAfterLast('/')
         val ext = if ('.' in lastSegment) lastSegment.substringAfterLast('.') else ""
 
+        // fMP4 HLS initialization segments (e.g. .../1080p/init.mp4 or init-s1080p-v1-a1.mp4)
+        // are container headers, not standalone playable video files
+        if (lastSegment.startsWith("init.") ||
+            lastSegment.startsWith("init-") ||
+            lastSegment.startsWith("init_") ||
+            rawPath.contains("/init.")
+        ) {
+            return null
+        }
+
         if (ext in NON_VIDEO_EXTENSIONS) {
             return null
         }
@@ -311,7 +382,21 @@ internal object WebViewEmbedSniffer {
             Regex("""(?:^|[^0-9])720p?(?:[^0-9]|$)""").containsMatchIn(lower) -> "720p"
             Regex("""(?:^|[^0-9])480p?(?:[^0-9]|$)""").containsMatchIn(lower) -> "480p"
             Regex("""(?:^|[^0-9])360p?(?:[^0-9]|$)""").containsMatchIn(lower) -> "360p"
+            Regex("""(?:^|[^0-9])240p?(?:[^0-9]|$)""").containsMatchIn(lower) -> "240p"
             else -> "Auto"
+        }
+    }
+
+    internal fun parseExplicitQualityBadge(rawQuality: String?, fallbackUrl: String): String {
+        val q = rawQuality?.trim()?.lowercase().orEmpty()
+        return when {
+            q == "4k" || q == "uhd" || q.contains("2160") -> "4K"
+            q.contains("1080") -> "1080p"
+            q.contains("720") -> "720p"
+            q.contains("480") -> "480p"
+            q.contains("360") -> "360p"
+            q.contains("240") -> "240p"
+            else -> inferQualityBadge(fallbackUrl)
         }
     }
 
@@ -369,6 +454,10 @@ internal object WebViewEmbedSniffer {
         val rawPath = (uri?.path ?: url.substringBefore('?').substringBefore('#')).lowercase()
         val rawQuery = (uri?.rawQuery ?: "").lowercase()
         val ext = rawPath.substringAfterLast('/', "").substringAfterLast('.', "")
+        val fileName = rawPath.substringAfterLast('/')
+        if (fileName.contains("thumb") || fileName.contains("sprite") || rawPath.contains("/thumbs/")) {
+            return null
+        }
 
         val mimeType = when {
             ext == "vtt" || rawPath.contains(".vtt") || rawQuery.contains(".vtt") -> MimeTypes.TEXT_VTT
@@ -415,7 +504,11 @@ internal object WebViewEmbedSniffer {
         val dedupedSubtitles = subtitles.distinctBy { it.url }
 
         val filtered = candidates
-            .distinctBy { it.url }
+            .groupBy { it.url }
+            .values
+            .map { sameUrl ->
+                sameUrl.firstOrNull { it.qualityBadge != "Auto" } ?: sameUrl.first()
+            }
             .filter { cand ->
                 if (isLikelyMasterPlaylistUrl(cand.url)) return@filter true
                 val host = runCatching { URI(cand.url).host?.lowercase() }.getOrNull()
@@ -432,13 +525,14 @@ internal object WebViewEmbedSniffer {
                             "720p" -> 2
                             "480p" -> 3
                             "360p" -> 4
-                            else -> 5
+                            "240p" -> 5
+                            else -> 6
                         }
                     },
                     { it.orderIndex }
                 )
             )
-            .take(4)
+            .take(8)
 
         return filtered.mapIndexed { idx, cand ->
             val baseServerName = if (cand.qualityBadge != "Auto") {
@@ -512,6 +606,92 @@ internal object WebViewEmbedSniffer {
         else -> code.uppercase().ifBlank { "Subtitle" }
     }
 
+    internal fun parseJsonMediaPayload(
+        rawJson: String,
+        embedReferer: String,
+        fallbackOrigin: String,
+        fallbackUserAgent: String,
+        startOrderIndex: Int = 0
+    ): Pair<List<CapturedStreamCandidate>, List<SubtitleItem>> {
+        val root = runCatching { JsonParser.parseString(rawJson).asJsonObject }.getOrNull()
+            ?: return emptyList<CapturedStreamCandidate>() to emptyList()
+        val streams = mutableListOf<CapturedStreamCandidate>()
+        val subs = mutableListOf<SubtitleItem>()
+        val defaultHeaders = extractSafePlaybackHeaders(
+            rawHeaders = null,
+            embedReferer = embedReferer,
+            fallbackOrigin = fallbackOrigin,
+            fallbackUserAgent = fallbackUserAgent
+        )
+        var orderIdx = startOrderIndex
+
+        root.getAsJsonArray("sources")?.forEach { elem ->
+            val obj = elem.takeIf { it.isJsonObject }?.asJsonObject ?: return@forEach
+            val rawUrl = (obj.get("url") ?: obj.get("file") ?: obj.get("src"))
+                ?.takeIf { it.isJsonPrimitive }?.asString?.trim().orEmpty()
+            if (!rawUrl.startsWith("http://", ignoreCase = true) &&
+                !rawUrl.startsWith("https://", ignoreCase = true)
+            ) {
+                return@forEach
+            }
+            if (isBlockedAdOrTrackerUrl(rawUrl) || isBotChallengeUrl(rawUrl)) return@forEach
+            val rawType = obj.get("type")?.takeIf { it.isJsonPrimitive }?.asString?.trim()?.lowercase().orEmpty()
+            val classified = classifyStreamUrl(rawUrl) ?: when {
+                rawType.contains("hls") || rawType.contains("m3u8") ->
+                    StreamMediaType.HLS to MimeTypes.APPLICATION_M3U8
+                rawType.contains("mp4") ->
+                    StreamMediaType.PROGRESSIVE to MimeTypes.VIDEO_MP4
+                rawType.contains("mpd") || rawType.contains("dash") ->
+                    StreamMediaType.DASH to MimeTypes.APPLICATION_MPD
+                else -> null
+            } ?: return@forEach
+
+            val rawQuality = (obj.get("quality") ?: obj.get("label") ?: obj.get("res"))
+                ?.takeIf { it.isJsonPrimitive }?.asString
+            streams.add(
+                CapturedStreamCandidate(
+                    url = rawUrl,
+                    mediaType = classified.first,
+                    mimeType = classified.second,
+                    headers = defaultHeaders,
+                    cookie = null,
+                    qualityBadge = parseExplicitQualityBadge(rawQuality, rawUrl),
+                    orderIndex = orderIdx++
+                )
+            )
+        }
+
+        root.getAsJsonArray("subtitles")?.forEach { elem ->
+            val obj = elem.takeIf { it.isJsonObject }?.asJsonObject ?: return@forEach
+            val rawUrl = (obj.get("url") ?: obj.get("file") ?: obj.get("src"))
+                ?.takeIf { it.isJsonPrimitive }?.asString?.trim().orEmpty()
+            if (!rawUrl.startsWith("http://", ignoreCase = true) &&
+                !rawUrl.startsWith("https://", ignoreCase = true)
+            ) {
+                return@forEach
+            }
+            if (isBlockedAdOrTrackerUrl(rawUrl) || isBotChallengeUrl(rawUrl)) return@forEach
+            val parsed = parseSubtitleCandidate(rawUrl)
+            val rawLang = (obj.get("lang") ?: obj.get("language") ?: obj.get("srclang"))
+                ?.takeIf { it.isJsonPrimitive }?.asString?.trim()
+            val rawLabel = (obj.get("label") ?: obj.get("name"))
+                ?.takeIf { it.isJsonPrimitive }?.asString?.trim()
+            val normLang = rawLang?.lowercase()?.takeIf { it.isNotBlank() } ?: parsed?.language ?: "und"
+            val label = rawLabel?.takeIf { it.isNotBlank() } ?: parsed?.label ?: languageDisplayName(normLang)
+            subs.add(
+                SubtitleItem(
+                    url = rawUrl,
+                    language = normLang,
+                    label = label,
+                    mimeType = parsed?.mimeType ?: MimeTypes.TEXT_VTT,
+                    source = SubtitleSource.SERVER
+                )
+            )
+        }
+
+        return streams to subs
+    }
+
     @SuppressLint("SetJavaScriptEnabled")
     private suspend fun sniffStreamsViaWebView(
         config: EmbedProviderConfig,
@@ -519,11 +699,17 @@ internal object WebViewEmbedSniffer {
         title: String,
         isTv: Boolean,
         season: Int,
-        episode: Int
+        episode: Int,
+        embedUrlOverride: String? = null,
+        embedRefererOverride: String? = null
     ): List<StreamItem> {
         val appContext = runCatching { ZenithApp.instance.applicationContext }.getOrNull() ?: return emptyList()
-        val embedUrl = buildEmbedUrl(config, tmdbId, isTv, season, episode)
-        val fallbackOrigin = config.baseUrl.trimEnd('/')
+        val embedUrl = embedUrlOverride ?: buildEmbedUrl(config, tmdbId, isTv, season, episode)
+        val fallbackOrigin = runCatching {
+            val u = URI(embedUrl)
+            if (!u.scheme.isNullOrBlank() && !u.host.isNullOrBlank()) "${u.scheme}://${u.host}" else null
+        }.getOrNull() ?: config.baseUrl.trimEnd('/')
+        val initialReferer = embedRefererOverride ?: "${config.baseUrl.trimEnd('/')}/"
         val mainHandler = Handler(Looper.getMainLooper())
 
         val capturedStreams = mutableListOf<CapturedStreamCandidate>()
@@ -607,7 +793,7 @@ internal object WebViewEmbedSniffer {
                             ?: UserAgent.MODERN_MOBILE_CHROME
                         val safeHeaders = extractSafePlaybackHeaders(
                             rawHeaders = request.requestHeaders,
-                            embedReferer = embedUrl,
+                            embedReferer = "${fallbackOrigin.trimEnd('/')}/",
                             fallbackOrigin = fallbackOrigin,
                             fallbackUserAgent = activeUa
                         )
@@ -624,9 +810,16 @@ internal object WebViewEmbedSniffer {
                             orderIndex = orderCounter.getAndIncrement()
                         )
                         synchronized(captureLock) {
-                            if (capturedStreams.none { it.url == reqUrl }) {
+                            val existingIdx = capturedStreams.indexOfFirst { it.url == reqUrl }
+                            if (existingIdx < 0) {
                                 capturedStreams.add(candidate)
-                                Log.i(TAG, "Intercepted ${config.providerName} ${mediaType.name} stream: $reqUrl")
+                                Log.i(TAG, "Intercepted ${config.providerName} ${mediaType.name} stream: $reqUrl [ref=${safeHeaders["Referer"]}]")
+                            } else {
+                                val existing = capturedStreams[existingIdx]
+                                capturedStreams[existingIdx] = existing.copy(
+                                    headers = safeHeaders,
+                                    cookie = cookie ?: existing.cookie
+                                )
                             }
                         }
 
@@ -685,8 +878,13 @@ internal object WebViewEmbedSniffer {
                               try {
                                 var title = (document.title || "").toLowerCase();
                                 if (title.indexOf("just a moment") !== -1 ||
-                                    document.querySelector('iframe[src*="challenges.cloudflare.com"], .cf-turnstile, iframe[src*="hcaptcha"], iframe[src*="recaptcha"]')) {
+                                    document.querySelector('iframe[src*="challenges.cloudflare.com"], .cf-turnstile, iframe[src*="hcaptcha"], iframe[src*="recaptcha"], #cstWidget, .jw-gate-cst')) {
                                   return "CHALLENGE";
+                                }
+                                var playBtn = document.querySelector('#bigPlay, button.jw-bigplay, .jw-bigplay[role="button"], button[aria-label="Play"], button.vjs-big-play-button');
+                                if (playBtn && playBtn.offsetParent !== null && !playBtn.dataset.zClicked) {
+                                  playBtn.dataset.zClicked = "1";
+                                  playBtn.click();
                                 }
                                 var videos = document.querySelectorAll("video, audio");
                                 for (var i = 0; i < videos.length; i++) {
@@ -758,6 +956,54 @@ internal object WebViewEmbedSniffer {
                             }
                         }
 
+                        wv.addJavascriptInterface(
+                            object {
+                                @JavascriptInterface
+                                fun onMediaPayload(payloadJson: String?) {
+                                    if (finished.get() || payloadJson.isNullOrBlank()) return
+                                    val (jsonStreams, jsonSubs) = parseJsonMediaPayload(
+                                        rawJson = payloadJson,
+                                        embedReferer = "${fallbackOrigin.trimEnd('/')}/",
+                                        fallbackOrigin = fallbackOrigin,
+                                        fallbackUserAgent = UserAgent.MODERN_MOBILE_CHROME,
+                                        startOrderIndex = orderCounter.get()
+                                    )
+                                    if (jsonStreams.isEmpty() && jsonSubs.isEmpty()) return
+                                    orderCounter.addAndGet(jsonStreams.size)
+                                    var addedCount = 0
+                                    synchronized(captureLock) {
+                                        jsonSubs.forEach { sub ->
+                                            if (capturedSubtitles.none { it.url == sub.url }) {
+                                                capturedSubtitles.add(sub)
+                                            }
+                                        }
+                                        jsonStreams.forEach { cand ->
+                                            val cookie = runCatching { CookieManager.getInstance().getCookie(cand.url) }
+                                                .getOrNull()?.takeIf { it.isNotBlank() }
+                                            val withCookie = if (cookie != null) cand.copy(cookie = cookie) else cand
+                                            val existingIdx = capturedStreams.indexOfFirst { it.url == cand.url }
+                                            if (existingIdx < 0) {
+                                                capturedStreams.add(withCookie)
+                                                addedCount++
+                                            } else if (capturedStreams[existingIdx].qualityBadge == "Auto" && withCookie.qualityBadge != "Auto") {
+                                                capturedStreams[existingIdx] = withCookie
+                                            }
+                                        }
+                                    }
+                                    if (addedCount > 0) {
+                                        Log.i(
+                                            TAG,
+                                            "Captured ${config.providerName} JSON sources ($addedCount stream(s), ${jsonSubs.size} sub(s)): ${jsonStreams.joinToString { it.qualityBadge }}"
+                                        )
+                                        if (graceScheduled.compareAndSet(false, true)) {
+                                            mainHandler.postDelayed({ finalizeAndCleanup(abortedByChallenge = false) }, POST_CAPTURE_GRACE_MS)
+                                        }
+                                    }
+                                }
+                            },
+                            "__zenithBridge"
+                        )
+
                         wv.webChromeClient = object : WebChromeClient() {
                             override fun onCreateWindow(
                                 view: WebView?,
@@ -810,13 +1056,26 @@ internal object WebViewEmbedSniffer {
                                 handler?.cancel()
                             }
 
+                            override fun onPageStarted(view: WebView?, url: String?, favicon: android.graphics.Bitmap?) {
+                                super.onPageStarted(view, url, favicon)
+                                if (config.providerId == "vidy") {
+                                    // Clear any persisted server override so Vidy uses its default multi-resolution server.
+                                    view?.evaluateJavascript(
+                                        "try{localStorage.removeItem('vidy-favorite-provider');}catch(e){}",
+                                        null
+                                    )
+                                }
+                                view?.evaluateJavascript(JSON_CAPTURE_HOOK_JS, null)
+                            }
+
                             override fun onPageFinished(view: WebView?, url: String?) {
                                 super.onPageFinished(view, url)
+                                view?.evaluateJavascript(JSON_CAPTURE_HOOK_JS, null)
                                 pollRunnable?.let { mainHandler.postDelayed(it, 600L) }
                             }
                         }
 
-                        wv.loadUrl(embedUrl, mapOf("Referer" to "$fallbackOrigin/"))
+                        wv.loadUrl(embedUrl, mapOf("Referer" to initialReferer))
                     } catch (e: Throwable) {
                         Log.w(TAG, "Failed to initialize ${config.providerName} WebView: ${e.message}")
                         finalizeAndCleanup(abortedByChallenge = true)

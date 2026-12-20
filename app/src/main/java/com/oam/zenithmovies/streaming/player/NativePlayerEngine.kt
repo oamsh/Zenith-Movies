@@ -528,6 +528,8 @@ class NativePlayerEngine(
     var onPositionUpdate: ((positionMs: Long) -> Unit)? = null
     var onEmbeddedCueReceived: ((text: String?) -> Unit)? = null
     var onParsedSubtitleLoaded: ((com.oam.zenithmovies.streaming.subtitles.ParsedSubtitleTrack) -> Unit)? = null
+    var onEmbeddedTrackSelected: (() -> Unit)? = null
+    var onSubtitleTracksCleared: (() -> Unit)? = null
 
     private val delays = DelayRenderersFactory.Delays()
 
@@ -842,7 +844,24 @@ class NativePlayerEngine(
         isExternalRefreshActive = false
         midPlaybackRecoveryAttempts = 0
         lastMidPlaybackRecoveryAtMs = 0L
+        val previousStreamUrl = currentStream?.url
         currentStream = stream
+        if (previousStreamUrl != null && previousStreamUrl != stream.url) {
+            selectedSubtitleIndex = -1
+            activeExternalSubtitle = null
+            onSubtitleTracksCleared?.invoke()
+        }
+        // Smart Hybrid: reset external list to keep only user-picked LOCAL subtitles and this
+        // stream's own SERVER subtitles (third-party OpenSubtitles are only added when requested).
+        val preservedLocalSubs = availableExternalSubtitles.filter {
+            it.source == com.oam.zenithmovies.streaming.model.SubtitleSource.LOCAL
+        }
+        availableExternalSubtitles = SubtitleRepository.filterVisibleExternalSubtitles(
+            streamSubtitles = stream.subtitles,
+            localSubtitles = preservedLocalSubs,
+            onlineSubtitles = emptyList(),
+            includeOnlineSubtitles = false
+        ).sortedBy { subtitleSourceRank(it.source) }
         lastKnownPositionMs = targetPosition
         pendingSeekTargetMs = -1L
         pendingSeekDeadlineElapsedMs = 0L
@@ -888,10 +907,6 @@ class NativePlayerEngine(
             p.trackSelectionParameters = builder.build()
         }
 
-        if (stream.subtitles.isNotEmpty()) {
-            val merged = (stream.subtitles + availableExternalSubtitles).distinctBy { it.url }
-            availableExternalSubtitles = merged
-        }
         playStreamInternal(stream, targetPosition)
     }
 
@@ -899,20 +914,35 @@ class NativePlayerEngine(
      * Registers available external subtitles discovered in the background.
      * Updates the track dialog immediately without interrupting ongoing playback.
      */
+    private fun subtitleSourceRank(source: com.oam.zenithmovies.streaming.model.SubtitleSource): Int = when (source) {
+        com.oam.zenithmovies.streaming.model.SubtitleSource.EMBEDDED -> 0
+        com.oam.zenithmovies.streaming.model.SubtitleSource.LOCAL -> 1
+        com.oam.zenithmovies.streaming.model.SubtitleSource.SERVER -> 2
+        com.oam.zenithmovies.streaming.model.SubtitleSource.OPENSUBTITLES -> 3
+    }
+
     fun setAvailableSubtitles(subtitles: List<SubtitleItem>) {
         if (subtitles.isEmpty()) return
         val streamSubs = currentStream?.subtitles.orEmpty()
-        val merged = (streamSubs + subtitles + availableExternalSubtitles).distinctBy { it.url }
+        val merged = (streamSubs + subtitles + availableExternalSubtitles)
+            .distinctBy { it.url }
+            .sortedBy { subtitleSourceRank(it.source) }
         Log.i(TAG, "Registered ${merged.size} total available external subtitle tracks")
         availableExternalSubtitles = merged
         exoPlayer?.let { extractTracks(it.currentTracks) }
 
-        // Pre-download first English (or first available) subtitle in background to local cache
-        scope.launch {
-            val prefSub = merged.firstOrNull { it.language?.startsWith("en", ignoreCase = true) == true }
-                ?: merged.firstOrNull()
-            if (prefSub != null) {
-                SubtitleRepository.downloadSubtitleFile(context, prefSub)
+        // Only pre-warm stream-synced / local subtitles automatically (avoid blindly caching random OpenSubtitles rips)
+        val syncSafeSub = merged.firstOrNull {
+            (it.source == com.oam.zenithmovies.streaming.model.SubtitleSource.LOCAL ||
+                it.source == com.oam.zenithmovies.streaming.model.SubtitleSource.SERVER) &&
+                it.language?.startsWith("en", ignoreCase = true) == true
+        } ?: merged.firstOrNull {
+            it.source == com.oam.zenithmovies.streaming.model.SubtitleSource.LOCAL ||
+                it.source == com.oam.zenithmovies.streaming.model.SubtitleSource.SERVER
+        }
+        if (syncSafeSub != null) {
+            scope.launch {
+                SubtitleRepository.downloadSubtitleFile(context, syncSafeSub)
             }
         }
     }
@@ -1336,7 +1366,15 @@ class NativePlayerEngine(
             sessionIdProvider = { pinnedSessionId ?: activeDiagnosticSessionId },
             providerLabel = "${stream.providerId}/${stream.serverName}"
         )
-        val okHttpClient = NetworkClient.createMediaOkHttpClient(mergedHeaders, telemetryContext)
+        val useSystemDns = stream.providerId == "vidy" ||
+            targetHost.contains("goldenkite") ||
+            targetHost.contains("liquidrocket") ||
+            streamReferer.contains("vidy", ignoreCase = true)
+        val okHttpClient = NetworkClient.createMediaOkHttpClient(
+            headers = mergedHeaders,
+            telemetryContext = telemetryContext,
+            useSystemDns = useSystemDns
+        )
         val okHttpFactory = OkHttpDataSource.Factory(okHttpClient)
             .setUserAgent(mergedHeaders["User-Agent"] ?: UserAgent.MODERN_MOBILE_CHROME)
             .setDefaultRequestProperties(mergedHeaders)
@@ -1599,7 +1637,7 @@ class NativePlayerEngine(
             val baseIdx = subtitleList.size
             availableExternalSubtitles.forEachIndexed { i, sub ->
                 val trackIdx = baseIdx + i
-                val isSelected = !isTextDisabled && activeExternalSubtitle?.url == sub.url
+                val isSelected = activeExternalSubtitle?.url == sub.url
                 subtitleList.add(
                     SubtitleTrackInfo(
                         index = trackIdx,
@@ -1616,6 +1654,14 @@ class NativePlayerEngine(
                 )
             }
         }
+
+        // Order strictly by sync accuracy (Embedded -> Local -> Server -> Online/OpenSubtitles)
+        val sortedSubtitles = subtitleList
+            .sortedWith(compareBy<SubtitleTrackInfo> { subtitleSourceRank(it.sourceOrigin) }.thenBy { it.index })
+            .mapIndexed { idx, info -> info.copy(index = idx) }
+        subtitleList.clear()
+        subtitleList.addAll(sortedSubtitles)
+        selectedSubtitleIndex = subtitleList.indexOfFirst { it.isSelected }.let { if (it >= 0) it else -1 }
 
         val prefMgr = PlaybackServerPreferenceManager.getInstance(context)
         val globalPreferred = prefMgr.getPreferredAudioLanguage()
@@ -2224,6 +2270,7 @@ class NativePlayerEngine(
             // Turn subtitles OFF
             selectedSubtitleIndex = -1
             activeExternalSubtitle = null
+            onSubtitleTracksCleared?.invoke()
             Log.i(TAG, "Subtitles turned OFF")
             playerInstance.trackSelectionParameters = playerInstance.trackSelectionParameters
                 .buildUpon()
@@ -2240,6 +2287,7 @@ class NativePlayerEngine(
             // Embedded track in container/HLS
             selectedSubtitleIndex = index
             activeExternalSubtitle = null
+            onEmbeddedTrackSelected?.invoke()
             val currentTracks = playerInstance.currentTracks
             val group = currentTracks.groups.getOrNull(target.groupIndex)
             if (group != null && target.trackIndexInGroup in 0 until group.length) {
@@ -2259,6 +2307,7 @@ class NativePlayerEngine(
             val sub = target.externalSubtitle
             selectedSubtitleIndex = index
             activeExternalSubtitle = sub
+            onSubtitleTracksCleared?.invoke()
             playerInstance.trackSelectionParameters = playerInstance.trackSelectionParameters
                 .buildUpon()
                 .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, true)
@@ -2270,6 +2319,7 @@ class NativePlayerEngine(
             scope.launch {
                 Log.i(TAG, "Preparing external subtitle for overlay playback: ${sub.label} (${sub.url})")
                 val localFile = SubtitleRepository.downloadSubtitleFile(context, sub, requestHeaders)
+                if (activeExternalSubtitle?.url != sub.url) return@launch
                 if (localFile != null && localFile.exists() && localFile.length() > 0) {
                     val cues = com.oam.zenithmovies.streaming.subtitles.SubtitleParser.parse(localFile)
                     val parsedTrack = com.oam.zenithmovies.streaming.subtitles.ParsedSubtitleTrack(
@@ -2278,11 +2328,11 @@ class NativePlayerEngine(
                         language = sub.language ?: "en",
                         cues = cues
                     )
-                    onParsedSubtitleLoaded?.invoke(parsedTrack)
-                    val localSubItem = sub.copy(url = Uri.fromFile(localFile).toString())
-                    activeExternalSubtitle = localSubItem
-                    extractTracks(playerInstance.currentTracks)
-                    Log.i(TAG, "Loaded ${cues.size} cues cleanly from local subtitle: ${localFile.name} for ${sub.label}")
+                    if (activeExternalSubtitle?.url == sub.url) {
+                        onParsedSubtitleLoaded?.invoke(parsedTrack)
+                        extractTracks(playerInstance.currentTracks)
+                        Log.i(TAG, "Loaded ${cues.size} cues cleanly from local subtitle: ${localFile.name} for ${sub.label}")
+                    }
                 } else {
                     Log.w(TAG, "Failed to download subtitle file for ${sub.label}")
                 }

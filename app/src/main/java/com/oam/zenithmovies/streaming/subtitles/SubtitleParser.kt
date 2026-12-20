@@ -44,7 +44,12 @@ object SubtitleParser {
      * Parses raw subtitle content string (.srt or .vtt).
      */
     fun parse(content: String): List<SubtitleCue> {
-        val lines = content.replace("\r\n", "\n").replace("\r", "\n").split("\n")
+        val normalized = content
+            .removePrefix("\uFEFF")
+            .replace("\uFEFF", "")
+            .replace("\r\n", "\n")
+            .replace("\r", "\n")
+        val lines = normalized.split("\n")
         val cues = mutableListOf<SubtitleCue>()
 
         var currentStart = -1L
@@ -75,7 +80,10 @@ object SubtitleParser {
             if (WEBVTT_HEADER_REGEX.matcher(line).matches() ||
                 line.startsWith("NOTE") ||
                 line.startsWith("STYLE") ||
-                line.startsWith("REGION")
+                line.startsWith("REGION") ||
+                line.startsWith("X-TIMESTAMP-MAP", ignoreCase = true) ||
+                line.startsWith("Kind:", ignoreCase = true) ||
+                line.startsWith("Language:", ignoreCase = true)
             ) {
                 continue
             }

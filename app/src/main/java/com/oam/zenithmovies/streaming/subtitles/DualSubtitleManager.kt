@@ -59,28 +59,32 @@ class DualSubtitleManager(
 
     private var translationJob: Job? = null
     private var lastReportedPos = -1L
+    private var lastReportedDelayMs = 0L
     private var embeddedPrimaryCueText: String? = null
 
     /**
-     * Updates active subtitle cue in real-time according to playhead position.
+     * Updates active subtitle cue in real-time according to playhead position and user delay offset.
+     * Positive [delayMs] shows subtitles later (effective lookup time = positionMs - delayMs).
      */
-    fun updatePlaybackPosition(positionMs: Long) {
-        if (positionMs == lastReportedPos) return
+    fun updatePlaybackPosition(positionMs: Long, delayMs: Long = lastReportedDelayMs) {
+        if (positionMs == lastReportedPos && delayMs == lastReportedDelayMs) return
         lastReportedPos = positionMs
+        lastReportedDelayMs = delayMs
 
+        val effectivePosMs = (positionMs - delayMs).coerceAtLeast(0L)
         val cur = _state.value
         val activeText = when (cur.mode) {
             SubtitleMode.OFF -> null
             SubtitleMode.AUTO_TRANSLATE -> {
                 val secCues = cur.secondaryTrack?.cues
                 if (!secCues.isNullOrEmpty()) {
-                    SubtitleParser.findActiveCue(secCues, positionMs)?.text
+                    SubtitleParser.findActiveCue(secCues, effectivePosMs)?.text
                 } else null
             }
             SubtitleMode.ORIGINAL -> {
                 val primCues = cur.primaryTrack?.cues
                 if (!primCues.isNullOrEmpty()) {
-                    SubtitleParser.findActiveCue(primCues, positionMs)?.text
+                    SubtitleParser.findActiveCue(primCues, effectivePosMs)?.text
                 } else embeddedPrimaryCueText
             }
         }

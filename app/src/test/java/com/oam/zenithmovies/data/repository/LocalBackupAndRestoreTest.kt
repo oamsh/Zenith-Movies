@@ -61,7 +61,7 @@ class LocalBackupAndRestoreTest {
                 preferredAudioLanguage = "hi",
                 parallelStreamingEnabled = false,
                 excludedQualities = listOf("360p", "CAM"),
-                disabledProviders = listOf("vidsrc"),
+                disabledProviders = listOf("vidfast"),
                 providerOrder = listOf("moviebox", "vega", "hdhub4u"),
                 streamingSourceModeId = StreamingSourceMode.OTT_MIRRORS.id,
                 autoFallbackToOttMirrors = false,
@@ -116,7 +116,7 @@ class LocalBackupAndRestoreTest {
         assertEquals("hi", settings!!.preferredAudioLanguage)
         assertEquals(false, settings.parallelStreamingEnabled)
         assertEquals(listOf("360p", "CAM"), settings.excludedQualities)
-        assertEquals(listOf("vidsrc"), settings.disabledProviders)
+        assertEquals(listOf("vidfast"), settings.disabledProviders)
         assertEquals(listOf("moviebox", "vega", "hdhub4u"), settings.providerOrder)
         assertEquals(StreamingSourceMode.OTT_MIRRORS.id, settings.streamingSourceModeId)
         assertEquals(false, settings.autoFallbackToOttMirrors)

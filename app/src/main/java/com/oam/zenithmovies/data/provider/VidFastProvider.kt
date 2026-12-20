@@ -75,7 +75,7 @@ object VidFastProvider {
         WebViewEmbedSniffer.buildEmbedUrl(CONFIG, tmdbId, isTv, season, episode)
 
     internal fun isAllowedEmbedNavigation(url: String): Boolean =
-        WebViewEmbedSniffer.isAllowedEmbedNavigation(url, CONFIG.allowedHosts)
+        WebViewEmbedSniffer.isAllowedEmbedNavigation(url, activeConfig().allowedHosts)
 
     internal fun extractSafePlaybackHeaders(
         rawHeaders: Map<String, String>?,

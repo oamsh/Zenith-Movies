@@ -172,6 +172,7 @@ class VidFastProviderTest {
 
     @Test
     fun ensureBackgroundEmbedServersEmitsOnlyAvailableServersAndPreservesTier1Cache() = runBlocking {
+        MultiProviderResolver.enabledProviderOrderOverrideForTest = listOf("vidlink", "vidfast")
         val tier1 = StreamItem(
             url = "https://vega.example/tier1.mkv",
             providerId = "vegamovies",
@@ -224,6 +225,7 @@ class VidFastProviderTest {
 
     @Test
     fun ensureBackgroundEmbedServersEmitsBothVidLinkAndVidFastWhenBothPresent() = runBlocking {
+        MultiProviderResolver.enabledProviderOrderOverrideForTest = listOf("vidlink", "vidfast")
         val vidLinkStream = StreamItem(
             url = "https://vidlink.cdn/900202/master.m3u8",
             providerId = "vidlink",

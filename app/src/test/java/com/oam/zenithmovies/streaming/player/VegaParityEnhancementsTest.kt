@@ -163,7 +163,21 @@ class VegaParityEnhancementsTest {
             providerOrder = moved,
             disabledProviders = setOf("vegamovies", "vidfast")
         )
-        assertEquals(listOf("moviebox_web", "hdhub4u", "moviesmod", "vidlink"), effective)
+        assertEquals(
+            listOf(
+                "moviebox_web",
+                "hdhub4u",
+                "moviesmod",
+                "freekz",
+                "bingr",
+                "seven_movies",
+                "arrow_tv",
+                "dahmer_tv",
+                "vidy",
+                "vidlink"
+            ),
+            effective
+        )
     }
 
     @Test

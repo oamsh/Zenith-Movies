@@ -60,6 +60,7 @@
   "customCategories": [],
   "features": {
     "enableMovieBoxFallback": true,
+    "enableVidyFallback": true,
     "enableVidLinkFallback": true,
     "enableVidFastFallback": true,
     "enableAutoUpdateCheck": true,
@@ -76,6 +77,7 @@
         "hdhub": "https://new17.hdhub4u.cl",
         "Moviesmod": "https://moviesmod.free",
         "moviebox": "https://officialmoviebox.com",
+        "vidy": "https://www.vidy.st",
         "vidlink": "https://vidlink.pro",
         "vidfast": "https://vidfast.vc",
         "pingoraSearch": "https://search.pingora.fyi/collections/post/documents/search",
@@ -96,6 +98,10 @@
         "https://moviesdrive.space",
         "https://moviesdrive.world",
         "https://moviesdrive.site"
+      ],
+      "vidyAllowedHosts": [
+        "vidy.st",
+        "www.vidy.st"
       ],
       "vidLinkAllowedHosts": [
         "vidlink.pro"

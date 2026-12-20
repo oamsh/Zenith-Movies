@@ -48,6 +48,31 @@ object MultiProviderResolver {
     private const val TAG = "MultiProviderResolver"
     private const val HEDGE_DELAY_MS = 2_500L
     private const val MOVIEBOX_HEDGE_DELAY_MS = 1_500L
+    private const val MAX_BACKGROUND_EMBED_PROBES = 3
+    private val DEFERRED_DIRECT_IDS = setOf(
+        "moviebox_web", "freekz", "bingr", "seven_movies", "arrow_tv", "dahmer_tv"
+    )
+
+    private data class EmbedProviderSpec(
+        val id: String,
+        val displayName: String,
+        val isFlagEnabled: (RemoteFeatureFlags) -> Boolean,
+        val extractor: suspend (tmdbId: Int, title: String, isTv: Boolean, season: Int, episode: Int, onStreamFound: (StreamItem) -> Unit) -> List<StreamItem>
+    )
+
+    private val EMBED_PROVIDER_SPECS: List<EmbedProviderSpec> = listOf(
+        EmbedProviderSpec("vidy", "Vidy", { it.enableVidyFallback }) { id, t, tv, s, e, cb ->
+            VidyProvider.extractStreams(id, t, tv, s, e, cb)
+        },
+        EmbedProviderSpec("vidlink", "VidLink", { it.enableVidLinkFallback }) { id, t, tv, s, e, cb ->
+            VidLinkProvider.extractStreams(id, t, tv, s, e, cb)
+        },
+        EmbedProviderSpec("vidfast", "VidFast", { it.enableVidFastFallback }) { id, t, tv, s, e, cb ->
+            VidFastProvider.extractStreams(id, t, tv, s, e, cb)
+        }
+    )
+
+    private val EMBED_SPEC_BY_ID: Map<String, EmbedProviderSpec> = EMBED_PROVIDER_SPECS.associateBy { it.id }
 
     private class ResolutionSubscriber(
         val preferredServer: ServerPreference?,
@@ -488,9 +513,7 @@ object MultiProviderResolver {
             if (ProviderCloudSupport.isProviderDisabledRemotely(id)) return@filter false
             when (id) {
                 "moviebox_web" -> activeFeatureFlags.enableMovieBoxFallback
-                "vidlink" -> activeFeatureFlags.enableVidLinkFallback
-                "vidfast" -> activeFeatureFlags.enableVidFastFallback
-                else -> true
+                else -> EMBED_SPEC_BY_ID[id]?.isFlagEnabled?.invoke(activeFeatureFlags) ?: true
             }
         }
 
@@ -560,15 +583,76 @@ object MultiProviderResolver {
                             onStreamFound = handleFound
                         )
                     }
-                    "vidlink" -> {
-                        onStatusUpdate("Scanning VidLink adaptive HLS...")
-                        markEmbedChecked(meta.tmdbId, meta.isTv, meta.season, meta.episode, "vidlink")
-                        resolveVidLinkFallback(meta.tmdbId, meta.title, meta.isTv, meta.season, meta.episode, handleFound)
+                    "freekz" -> {
+                        onStatusUpdate("Searching Freekz StreamHub...")
+                        FreekzProvider.extractStreams(
+                            title = meta.title,
+                            year = meta.year,
+                            isTv = meta.isTv,
+                            season = meta.season,
+                            episode = meta.episode,
+                            onStreamFound = handleFound
+                        )
                     }
-                    "vidfast" -> {
-                        onStatusUpdate("Scanning VidFast adaptive HLS...")
-                        markEmbedChecked(meta.tmdbId, meta.isTv, meta.season, meta.episode, "vidfast")
-                        resolveVidFastFallback(meta.tmdbId, meta.title, meta.isTv, meta.season, meta.episode, handleFound)
+                    "bingr" -> {
+                        onStatusUpdate("Searching Bingr Edge HLS...")
+                        BingrProvider.extractStreams(
+                            tmdbId = meta.tmdbId,
+                            title = meta.title,
+                            isTv = meta.isTv,
+                            season = meta.season,
+                            episode = meta.episode,
+                            onStreamFound = handleFound
+                        )
+                    }
+                    "seven_movies" -> {
+                        onStatusUpdate("Searching 7Movies & Cinezo...")
+                        SevenMoviesProvider.extractStreams(
+                            tmdbId = meta.tmdbId,
+                            title = meta.title,
+                            isTv = meta.isTv,
+                            season = meta.season,
+                            episode = meta.episode,
+                            onStreamFound = handleFound
+                        )
+                    }
+                    "arrow_tv" -> {
+                        onStatusUpdate("Searching ArrowTV VidCine...")
+                        ArrowTvProvider.extractStreams(
+                            tmdbId = meta.tmdbId,
+                            title = meta.title,
+                            isTv = meta.isTv,
+                            season = meta.season,
+                            episode = meta.episode,
+                            onStreamFound = handleFound
+                        )
+                    }
+                    "dahmer_tv" -> {
+                        onStatusUpdate("Searching DahmerMovies...")
+                        DahmerTvProvider.extractStreams(
+                            imdbId = meta.imdbId,
+                            title = meta.title,
+                            isTv = meta.isTv,
+                            season = meta.season,
+                            episode = meta.episode,
+                            onStreamFound = handleFound
+                        )
+                    }
+                    else -> {
+                        val embedSpec = EMBED_SPEC_BY_ID[providerId]
+                        if (embedSpec != null) {
+                            onStatusUpdate("Scanning ${embedSpec.displayName} adaptive HLS...")
+                            markEmbedChecked(meta.tmdbId, meta.isTv, meta.season, meta.episode, embedSpec.id)
+                            resolveEmbedFallbackById(
+                                providerId = embedSpec.id,
+                                tmdbId = meta.tmdbId,
+                                title = meta.title,
+                                isTv = meta.isTv,
+                                season = meta.season,
+                                episode = meta.episode,
+                                onStreamFound = handleFound
+                            )
+                        }
                     }
                 }
             } catch (e: Exception) {
@@ -604,7 +688,7 @@ object MultiProviderResolver {
             onStatusUpdate("Session syncing — checking fast cloud mirrors...")
         }
 
-        val embedIds = setOf("vidlink", "vidfast")
+        val embedIds = EMBED_SPEC_BY_ID.keys
         val directQueue = filteredOrder.filter { it !in embedIds }
         val embedQueue = filteredOrder.filter { it in embedIds }
         val primaryId = if (isCustomOrder) {
@@ -615,28 +699,28 @@ object MultiProviderResolver {
 
         if (primaryId != null) {
             val remainingDirect = directQueue.filter { it != primaryId }
-            val secondaryDirect = remainingDirect.filter { it != "moviebox_web" }
-            val hasDeferredMovieBox = "moviebox_web" in remainingDirect
+            val secondaryDirect = remainingDirect.filter { it !in DEFERRED_DIRECT_IDS }
+            val deferredDirect = remainingDirect.filter { it in DEFERRED_DIRECT_IDS }
 
             supervisorScope {
                 val primaryJob = async { runExtractor(primaryId) }
                 withTimeoutOrNull(HEDGE_DELAY_MS) { primaryJob.await() }
 
                 var secondaryJobs: List<Deferred<Unit>> = emptyList()
-                var mbJob: Deferred<Unit>? = null
+                var deferredJobs: List<Deferred<Unit>> = emptyList()
                 if (synchronized(lock) { collectedStreams.isEmpty() } && remainingDirect.isNotEmpty()) {
                     secondaryJobs = secondaryDirect.map { id -> async { runExtractor(id) } }
                     if (secondaryJobs.isNotEmpty()) {
                         withTimeoutOrNull(MOVIEBOX_HEDGE_DELAY_MS) { secondaryJobs.awaitAll() }
                     }
-                    if (hasDeferredMovieBox && synchronized(lock) { collectedStreams.isEmpty() }) {
-                        Log.i(TAG, "Hedge fallback to MovieBox Web for '${meta.title}'...")
-                        mbJob = async { runExtractor("moviebox_web") }
+                    if (deferredDirect.isNotEmpty() && synchronized(lock) { collectedStreams.isEmpty() }) {
+                        Log.i(TAG, "Hedge fallback to fast direct providers (${deferredDirect.joinToString(",")}) for '${meta.title}'...")
+                        deferredJobs = deferredDirect.map { id -> async { runExtractor(id) } }
                     }
                 }
                 primaryJob.await()
                 secondaryJobs.awaitAll()
-                mbJob?.await()
+                deferredJobs.awaitAll()
             }
         }
 
@@ -726,9 +810,7 @@ object MultiProviderResolver {
     }
 
     internal fun serverPriorityScore(item: StreamItem): Int {
-        if (item.providerId.equals("vidlink", ignoreCase = true) ||
-            item.providerId.equals("vidfast", ignoreCase = true)
-        ) {
+        if (item.providerId.lowercase() in EMBED_SPEC_BY_ID) {
             return 9
         }
         return when {
@@ -758,6 +840,44 @@ object MultiProviderResolver {
         }
     }
 
+    fun getEnabledEmbedFallbackIds(): List<String> {
+        val activeFeatureFlags = runCatching {
+            RemoteConfigManager.getInstance(ZenithApp.instance.applicationContext).config.value.features
+        }.getOrDefault(RemoteFeatureFlags())
+        return activeEnabledProviderOrder().filter { id ->
+            val spec = EMBED_SPEC_BY_ID[id] ?: return@filter false
+            !ProviderCloudSupport.isProviderDisabledRemotely(id) && spec.isFlagEnabled(activeFeatureFlags)
+        }
+    }
+
+    fun getEmbedDisplayName(providerId: String): String =
+        EMBED_SPEC_BY_ID[providerId.trim().lowercase()]?.displayName ?: providerId
+
+    /**
+     * Unified fallback resolver for all TMDB-based embed providers (`vidy`, `vidlink`, `vidfast`).
+     */
+    suspend fun resolveEmbedFallbackById(
+        providerId: String,
+        tmdbId: Int,
+        title: String,
+        isTv: Boolean,
+        season: Int,
+        episode: Int,
+        onStreamFound: (StreamItem) -> Unit = {}
+    ): List<StreamItem> {
+        val spec = EMBED_SPEC_BY_ID[providerId.trim().lowercase()] ?: return emptyList()
+        return resolveEmbedFallback(
+            providerLabel = spec.displayName,
+            tmdbId = tmdbId,
+            isTv = isTv,
+            season = season,
+            episode = episode,
+            onStreamFound = onStreamFound
+        ) { cacheAndForward ->
+            spec.extractor(tmdbId, title, isTv, season, episode, cacheAndForward)
+        }
+    }
+
     /**
      * Direct Tier-3 VidLink fallback helper used both by [resolveAllStreams] and live
      * failover recovery when primary/secondary cloud servers fail during playback.
@@ -769,23 +889,15 @@ object MultiProviderResolver {
         season: Int,
         episode: Int,
         onStreamFound: (StreamItem) -> Unit = {}
-    ): List<StreamItem> = resolveEmbedFallback(
-        providerLabel = "VidLink",
+    ): List<StreamItem> = resolveEmbedFallbackById(
+        providerId = "vidlink",
         tmdbId = tmdbId,
+        title = title,
         isTv = isTv,
         season = season,
         episode = episode,
         onStreamFound = onStreamFound
-    ) { cacheAndForward ->
-        VidLinkProvider.extractStreams(
-            tmdbId = tmdbId,
-            title = title,
-            isTv = isTv,
-            season = season,
-            episode = episode,
-            onStreamFound = cacheAndForward
-        )
-    }
+    )
 
     /**
      * Direct Tier-4 VidFast fallback helper used both by [resolveAllStreams] and live
@@ -798,23 +910,15 @@ object MultiProviderResolver {
         season: Int,
         episode: Int,
         onStreamFound: (StreamItem) -> Unit = {}
-    ): List<StreamItem> = resolveEmbedFallback(
-        providerLabel = "VidFast",
+    ): List<StreamItem> = resolveEmbedFallbackById(
+        providerId = "vidfast",
         tmdbId = tmdbId,
+        title = title,
         isTv = isTv,
         season = season,
         episode = episode,
         onStreamFound = onStreamFound
-    ) { cacheAndForward ->
-        VidFastProvider.extractStreams(
-            tmdbId = tmdbId,
-            title = title,
-            isTv = isTv,
-            season = season,
-            episode = episode,
-            onStreamFound = cacheAndForward
-        )
-    }
+    )
 
     internal fun clearEmbedProbeState(tmdbId: Int, isTv: Boolean, season: Int, episode: Int) {
         val key = StreamCacheManager.makeKey(tmdbId, isTv, season, episode)
@@ -839,6 +943,12 @@ object MultiProviderResolver {
         enabledProviderOrderOverrideForTest = null
         HdHub4uProvider.resetForTest()
         MoviesModProvider.resetForTest()
+        FreekzProvider.resetForTest()
+        BingrProvider.resetForTest()
+        SevenMoviesProvider.resetForTest()
+        ArrowTvProvider.resetForTest()
+        DahmerTvProvider.resetForTest()
+        VidyProvider.resetForTest()
         ProviderCloudSupport.resetForTest()
         mediaMetaCache.clear()
     }
@@ -862,6 +972,13 @@ object MultiProviderResolver {
         existingStreams: List<StreamItem> = emptyList()
     ) {
         if (tmdbId <= 0) return
+        val perfModeEnabled = runCatching {
+            com.oam.zenithmovies.data.repository.AppearancePreferencesManager
+                .getInstance(ZenithApp.instance.applicationContext)
+                .currentConfig.performanceModeEnabled
+        }.getOrDefault(false)
+        if (perfModeEnabled) return
+
         val key = StreamCacheManager.makeKey(tmdbId, isTv, season, episode)
         val existingJob = backgroundDiscoveryJobs[key]
         if (existingJob != null && existingJob.isActive) return
@@ -870,35 +987,25 @@ object MultiProviderResolver {
             java.util.Collections.synchronizedSet(mutableSetOf())
         }
         existingStreams.forEach { stream ->
-            if (stream.providerId.equals("vidlink", true) || stream.providerId.equals("vidfast", true)) {
-                checkedSet.add(stream.providerId.lowercase())
+            val pid = stream.providerId.trim().lowercase()
+            if (pid in EMBED_SPEC_BY_ID) {
+                checkedSet.add(pid)
             }
         }
-        val activeFeatureFlags = runCatching {
-            RemoteConfigManager.getInstance(ZenithApp.instance.applicationContext).config.value.features
-        }.getOrDefault(RemoteFeatureFlags())
-        val enabledOrder = activeEnabledProviderOrder()
-        val allowVidLink = activeFeatureFlags.enableVidLinkFallback && enabledOrder.any { it.equals("vidlink", true) }
-        val allowVidFast = activeFeatureFlags.enableVidFastFallback && enabledOrder.any { it.equals("vidfast", true) }
-        if (!allowVidLink) checkedSet.add("vidlink")
-        if (!allowVidFast) checkedSet.add("vidfast")
-        if ("vidlink" in checkedSet && "vidfast" in checkedSet) return
+        val enabledEmbedIds = getEnabledEmbedFallbackIds()
+        val candidateIds = enabledEmbedIds
+            .filter { it !in checkedSet }
+            .take(MAX_BACKGROUND_EMBED_PROBES)
+        if (candidateIds.isEmpty()) return
 
         val job = backgroundScope.launch {
             try {
-                if (checkedSet.add("vidlink")) {
-                    val vidLinkStreams = resolveVidLinkFallback(tmdbId, title, isTv, season, episode)
-                    if (vidLinkStreams.isNotEmpty()) {
+                for (embedId in candidateIds) {
+                    if (!checkedSet.add(embedId)) continue
+                    val discovered = resolveEmbedFallbackById(embedId, tmdbId, title, isTv, season, episode)
+                    if (discovered.isNotEmpty()) {
                         _backgroundStreamUpdates.tryEmit(
-                            BackgroundStreamsUpdate(tmdbId, isTv, season, episode, vidLinkStreams)
-                        )
-                    }
-                }
-                if (checkedSet.add("vidfast")) {
-                    val vidFastStreams = resolveVidFastFallback(tmdbId, title, isTv, season, episode)
-                    if (vidFastStreams.isNotEmpty()) {
-                        _backgroundStreamUpdates.tryEmit(
-                            BackgroundStreamsUpdate(tmdbId, isTv, season, episode, vidFastStreams)
+                            BackgroundStreamsUpdate(tmdbId, isTv, season, episode, discovered)
                         )
                     }
                 }

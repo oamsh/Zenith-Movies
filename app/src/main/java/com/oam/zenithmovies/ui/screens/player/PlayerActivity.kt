@@ -560,22 +560,36 @@ class PlayerActivity : ComponentActivity() {
                 var showVideoEnhanceDialog by remember { mutableStateOf(false) }
                 var currentAspectRatioMode by remember { mutableIntStateOf(AspectRatioFrameLayout.RESIZE_MODE_FIT) }
                 var cachedSubtitles by remember { mutableStateOf<List<com.oam.zenithmovies.streaming.model.SubtitleItem>>(emptyList()) }
+                var onlineSubtitlesRevealed by remember(resolvedTmdbId, isTv, currentSeason, currentEpisode) { mutableStateOf(false) }
+                var isLoadingOnlineSubtitles by remember(resolvedTmdbId, isTv, currentSeason, currentEpisode) { mutableStateOf(false) }
 
                 // Dual Subtitle Manager
                 val dualSubtitleManager = remember { DualSubtitleManager(this@PlayerActivity) }
 
                 LaunchedEffect(playerEngine) {
                     playerEngine.onPositionUpdate = { pos ->
-                        dualSubtitleManager.updatePlaybackPosition(pos)
+                        dualSubtitleManager.updatePlaybackPosition(pos, playerEngine.uiState.value.subtitleDelayMs)
                     }
                     playerEngine.onEmbeddedCueReceived = { cueText ->
                         dualSubtitleManager.updateEmbeddedPrimaryCue(cueText)
+                    }
+                    playerEngine.onEmbeddedTrackSelected = {
+                        dualSubtitleManager.setPrimaryTrack(null)
+                        dualSubtitleManager.updateEmbeddedPrimaryCue(null)
+                    }
+                    playerEngine.onSubtitleTracksCleared = {
+                        dualSubtitleManager.setPrimaryTrack(null)
+                        dualSubtitleManager.updateEmbeddedPrimaryCue(null)
                     }
                     playerEngine.onParsedSubtitleLoaded = { track ->
                         if (dualSubtitleManager.state.value.mode == SubtitleMode.OFF) {
                             dualSubtitleManager.setOriginalOnly()
                         }
                         dualSubtitleManager.setPrimaryTrack(track)
+                        dualSubtitleManager.updatePlaybackPosition(
+                            playerEngine.uiState.value.currentPositionMs,
+                            playerEngine.uiState.value.subtitleDelayMs
+                        )
                     }
                 }
 
@@ -594,8 +608,8 @@ class PlayerActivity : ComponentActivity() {
                 var preservePositionOnSwitch by remember { mutableStateOf(false) }
                 val failedStreamUrls = remember { java.util.concurrent.ConcurrentHashMap.newKeySet<String>() }
                 val refreshedStreamUrls = remember { java.util.concurrent.ConcurrentHashMap.newKeySet<String>() }
-                val vidLinkTriedEpisodes = remember { java.util.concurrent.ConcurrentHashMap.newKeySet<Pair<Int, Int>>() }
-                val vidFastTriedEpisodes = remember { java.util.concurrent.ConcurrentHashMap.newKeySet<Pair<Int, Int>>() }
+                val refreshedStartupSlots = remember { java.util.concurrent.ConcurrentHashMap.newKeySet<String>() }
+                val embedTriedEpisodes = remember { java.util.concurrent.ConcurrentHashMap<Pair<Int, Int>, MutableSet<String>>() }
                 var pendingRefreshUrl by remember { mutableStateOf<String?>(null) }
 
                 fun launchStreamRefreshForActivePlayer(
@@ -706,7 +720,13 @@ class PlayerActivity : ComponentActivity() {
                             }
 
                             freshStreams.forEach { RemoteSourceFailures.clearUrl(it.url) }
-                            val mergedPool = (freshStreams + multiProviderStreams).distinctBy { it.url }
+                            val refreshedSlots = freshStreams.map {
+                                "${it.providerId.lowercase()}|${it.serverName.lowercase()}"
+                            }.toSet()
+                            val keptPrevious = multiProviderStreams.filterNot { old ->
+                                "${old.providerId.lowercase()}|${old.serverName.lowercase()}" in refreshedSlots
+                            }
+                            val mergedPool = (freshStreams + keptPrevious).distinctBy { it.url }
                             val cleanPool = mergedPool.filter { it.url !in failedStreamUrls }
                             if (cleanPool.isNotEmpty()) {
                                 multiProviderStreams = cleanPool
@@ -1064,13 +1084,18 @@ class PlayerActivity : ComponentActivity() {
                         val maxFailoverCount = if (playerEngine.hasStartedPlayback) 2 else 4
 
                         val epKey = currentSeason to currentEpisode
-                        val canTryVidLink = !isTrailer && !failedStream.providerId.equals("vidlink", ignoreCase = true) &&
-                            !failedStream.providerId.equals("vidfast", ignoreCase = true) &&
-                            availableStreams.none { it.providerId.equals("vidlink", ignoreCase = true) } &&
-                            epKey !in vidLinkTriedEpisodes
-                        val canTryVidFast = !isTrailer && !failedStream.providerId.equals("vidfast", ignoreCase = true) &&
-                            availableStreams.none { it.providerId.equals("vidfast", ignoreCase = true) } &&
-                            epKey !in vidFastTriedEpisodes
+                        val triedForEp = embedTriedEpisodes.getOrPut(epKey) {
+                            java.util.Collections.synchronizedSet(mutableSetOf())
+                        }
+                        val nextEmbedFallbackIds = if (isTrailer) {
+                            emptyList()
+                        } else {
+                            MultiProviderResolver.getEnabledEmbedFallbackIds().filter { embedId ->
+                                !failedStream.providerId.equals(embedId, ignoreCase = true) &&
+                                    availableStreams.none { it.providerId.equals(embedId, ignoreCase = true) } &&
+                                    embedId !in triedForEp
+                            }
+                        }
 
                         if (nextCandidate != null && failedStreamUrls.size <= maxFailoverCount) {
                             RemoteSourceFailures.clearUrl(nextCandidate.url)
@@ -1081,34 +1106,35 @@ class PlayerActivity : ComponentActivity() {
                             preservePositionOnSwitch = true
                             engine.handleCapturedStream(nextCandidate)
                             true
-                        } else if (canTryVidLink || canTryVidFast) {
+                        } else if (nextEmbedFallbackIds.isNotEmpty()) {
                             val targetSeason = currentSeason
                             val targetEpisode = currentEpisode
                             val targetKey = targetSeason to targetEpisode
+                            val targetSet = embedTriedEpisodes.getOrPut(targetKey) {
+                                java.util.Collections.synchronizedSet(mutableSetOf())
+                            }
                             val resumePos = playerEngine.currentPlaybackPositionMs()
+                            val firstLabel = MultiProviderResolver.getEmbedDisplayName(nextEmbedFallbackIds.first())
                             ZenithToastManager.show(
                                 this@PlayerActivity,
-                                if (canTryVidLink) "Switching to VidLink server..." else "Switching to VidFast server..."
+                                "Switching to $firstLabel server..."
                             )
                             lifecycleScope.launch(Dispatchers.IO) {
                                 var fallbackStreams: List<StreamItem> = emptyList()
-                                if (canTryVidLink && vidLinkTriedEpisodes.add(targetKey)) {
-                                    fallbackStreams = MultiProviderResolver.resolveVidLinkFallback(
+                                for (embedId in nextEmbedFallbackIds) {
+                                    if (!targetSet.add(embedId)) continue
+                                    val resolved = MultiProviderResolver.resolveEmbedFallbackById(
+                                        providerId = embedId,
                                         tmdbId = tmdbId,
                                         title = seriesCleanName,
                                         isTv = isTv,
                                         season = targetSeason,
                                         episode = targetEpisode
                                     ).filter { it.url !in failedStreamUrls }
-                                }
-                                if (fallbackStreams.isEmpty() && canTryVidFast && vidFastTriedEpisodes.add(targetKey)) {
-                                    fallbackStreams = MultiProviderResolver.resolveVidFastFallback(
-                                        tmdbId = tmdbId,
-                                        title = seriesCleanName,
-                                        isTv = isTv,
-                                        season = targetSeason,
-                                        episode = targetEpisode
-                                    ).filter { it.url !in failedStreamUrls }
+                                    if (resolved.isNotEmpty()) {
+                                        fallbackStreams = resolved
+                                        break
+                                    }
                                 }
                                 runOnUiThread {
                                     if (currentSeason != targetSeason || currentEpisode != targetEpisode || isFinishing || isDestroyed) {
@@ -1164,6 +1190,10 @@ class PlayerActivity : ComponentActivity() {
                         }
                         if (pendingRefreshUrl == expiredStream.url) {
                             return@refresh true
+                        }
+                        val refreshSlotKey = "${expiredStream.providerId.lowercase()}|${expiredStream.serverName.lowercase()}"
+                        if (!playerEngine.hasStartedPlayback && !refreshedStartupSlots.add(refreshSlotKey)) {
+                            return@refresh false
                         }
                         if (!refreshedStreamUrls.add(expiredStream.url)) {
                             return@refresh false
@@ -1398,7 +1428,8 @@ class PlayerActivity : ComponentActivity() {
                         }
                     }
 
-                    // 1. Fetch external subtitles in background
+                    // 1. Pre-fetch external online subtitles silently in background (Smart Hybrid:
+                    // keep hidden from main list unless user taps "Load online subtitles")
                     LaunchedEffect(resolvedTmdbId, isTv, currentSeason, currentEpisode) {
                         if (resolvedTmdbId <= 0) return@LaunchedEffect
                         try {
@@ -1410,7 +1441,9 @@ class PlayerActivity : ComponentActivity() {
                             )
                             if (subs.isNotEmpty()) {
                                 cachedSubtitles = subs
-                                playerEngine.setAvailableSubtitles(subs)
+                                if (onlineSubtitlesRevealed) {
+                                    playerEngine.setAvailableSubtitles(subs)
+                                }
                             }
                         } catch (e: Exception) {
                             Log.w("PlayerActivity", "Subtitle prefetch error: ${e.message}")
@@ -1621,7 +1654,7 @@ class PlayerActivity : ComponentActivity() {
 
                                 val preferred = serverPrefMgr.getPreferredServer(tmdbId, isTv, currentSeason, currentEpisode)
 
-                                val finalStreams = kotlinx.coroutines.withTimeoutOrNull(42_000L) {
+                                val finalStreams = kotlinx.coroutines.withTimeoutOrNull(55_000L) {
                                     MultiProviderResolver.resolveAllStreams(
                                         tmdbId = resolvedTmdbId,
                                         initialTitle = seriesCleanName,
@@ -1723,9 +1756,14 @@ class PlayerActivity : ComponentActivity() {
                             val shouldPreserve = preservePositionOnSwitch
                             preservePositionOnSwitch = false
                             playerEngine.playStream(nativeState.stream, preservePosition = shouldPreserve)
-                            val combinedSubs = (nativeState.stream.subtitles + cachedSubtitles).distinctBy { it.url }
-                            if (combinedSubs.isNotEmpty()) {
-                                playerEngine.setAvailableSubtitles(combinedSubs)
+                            val initialVisibleSubs = SubtitleRepository.filterVisibleExternalSubtitles(
+                                streamSubtitles = nativeState.stream.subtitles,
+                                localSubtitles = emptyList(),
+                                onlineSubtitles = cachedSubtitles,
+                                includeOnlineSubtitles = onlineSubtitlesRevealed
+                            )
+                            if (initialVisibleSubs.isNotEmpty()) {
+                                playerEngine.setAvailableSubtitles(initialVisibleSubs)
                             }
                         }
 
@@ -1738,6 +1776,12 @@ class PlayerActivity : ComponentActivity() {
                         }
 
                         val dualSubState by dualSubtitleManager.state.collectAsState()
+                        LaunchedEffect(playerUiState.subtitleDelayMs) {
+                            dualSubtitleManager.updatePlaybackPosition(
+                                playerEngine.uiState.value.currentPositionMs,
+                                playerUiState.subtitleDelayMs
+                            )
+                        }
                         val isSubtitleActive = (playerUiState.selectedSubtitleTrackIndex >= 0) ||
                             (dualSubState.mode != SubtitleMode.OFF)
 
@@ -1969,6 +2013,9 @@ class PlayerActivity : ComponentActivity() {
                                 subtitleDelayMs = playerUiState.subtitleDelayMs,
                                 isAutoTranslateActive = dualSubtitleManager.state.collectAsState().value.mode == SubtitleMode.AUTO_TRANSLATE,
                                 autoTranslateLanguage = dualSubtitleManager.state.collectAsState().value.selectedLanguage?.displayName,
+                                onlineSubtitlesCount = cachedSubtitles.size,
+                                onlineSubtitlesLoaded = onlineSubtitlesRevealed,
+                                isLoadingOnlineSubtitles = isLoadingOnlineSubtitles,
                                 backdrop = playerModalBackdrop,
                                 onSelectTrack = { index ->
                                     if (index == -1) {
@@ -1977,6 +2024,33 @@ class PlayerActivity : ComponentActivity() {
                                     } else {
                                         dualSubtitleManager.setOriginalOnly()
                                         playerEngine.selectSubtitleTrack(index)
+                                    }
+                                },
+                                onLoadOnlineSubtitles = {
+                                    onlineSubtitlesRevealed = true
+                                    if (cachedSubtitles.isNotEmpty()) {
+                                        playerEngine.setAvailableSubtitles(cachedSubtitles)
+                                    } else if (resolvedTmdbId > 0 && !isLoadingOnlineSubtitles) {
+                                        isLoadingOnlineSubtitles = true
+                                        lifecycleScope.launch(Dispatchers.IO) {
+                                            val fetched = runCatching {
+                                                SubtitleRepository.fetchSubtitles(
+                                                    tmdbId = resolvedTmdbId,
+                                                    isTv = isTv,
+                                                    season = currentSeason,
+                                                    episode = currentEpisode
+                                                )
+                                            }.getOrDefault(emptyList())
+                                            withContext(Dispatchers.Main) {
+                                                isLoadingOnlineSubtitles = false
+                                                if (fetched.isNotEmpty()) {
+                                                    cachedSubtitles = fetched
+                                                    playerEngine.setAvailableSubtitles(fetched)
+                                                } else {
+                                                    ZenithToastManager.show(this@PlayerActivity, "No online subtitles found for this title")
+                                                }
+                                            }
+                                        }
                                     }
                                 },
                                 onAdjustSubtitleDelay = { playerEngine.adjustSubtitleDelay(it) },
@@ -2309,8 +2383,9 @@ class PlayerActivity : ComponentActivity() {
                                             return@Button
                                         }
                                         engine.setResolving("Connecting to fastest streaming server...")
-                                        vidLinkTriedEpisodes.remove(currentSeason to currentEpisode)
-                                        vidFastTriedEpisodes.remove(currentSeason to currentEpisode)
+                                        embedTriedEpisodes.remove(currentSeason to currentEpisode)
+                                        refreshedStartupSlots.clear()
+                                        refreshedStreamUrls.clear()
                                         failedStreamUrls.clear()
                                         lifecycleScope.launch(Dispatchers.IO) {
                                             com.oam.zenithmovies.data.provider.StreamCacheManager.invalidate(
@@ -2325,7 +2400,7 @@ class PlayerActivity : ComponentActivity() {
                                                 season = currentSeason,
                                                 episode = currentEpisode
                                             )
-                                            val finalStreams = kotlinx.coroutines.withTimeoutOrNull(42_000L) {
+                                            val finalStreams = kotlinx.coroutines.withTimeoutOrNull(55_000L) {
                                                 MultiProviderResolver.resolveAllStreams(
                                                     tmdbId = tmdbId,
                                                     initialTitle = seriesCleanName,
