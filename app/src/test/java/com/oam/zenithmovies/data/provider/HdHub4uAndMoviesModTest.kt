@@ -398,6 +398,79 @@ class HdHub4uAndMoviesModTest {
     }
 
     @Test
+    fun moviesModFallsBackToSitemapWhenSearchIsCloudflareChallengedAndHandlesEncodedCookie() = runBlocking {
+        val seenCookies = mutableListOf<String?>()
+        val mockClient = OkHttpClient.Builder()
+            .addInterceptor { chain ->
+                val req = chain.request()
+                val url = req.url.toString()
+                val bodyStr = Buffer().apply { req.body?.writeTo(this) }.readUtf8()
+                when {
+                    url.contains("/search/") -> htmlResponse(req, "<html><title>Just a moment...</title></html>", code = 403)
+                    url == "https://moviesmod.mock/sitemap_index.xml" -> htmlResponse(
+                        req,
+                        """<sitemapindex><sitemap><loc>https://moviesmod.mock/post-sitemap7.xml</loc></sitemap></sitemapindex>"""
+                    )
+                    url == "https://moviesmod.mock/post-sitemap7.xml" -> htmlResponse(
+                        req,
+                        """<urlset><url><loc>https://moviesmod.mock/download-inception-2010-hindi-480p-720p-1080p/</loc></url></urlset>"""
+                    )
+                    url == "https://moviesmod.mock/download-inception-2010-hindi-480p-720p-1080p/" -> htmlResponse(
+                        req,
+                        """
+                        <html><body>
+                          <h3>1080p WEB-DL</h3>
+                          <p><a class="maxbutton-download-links" href="https://en.thenaukriadda.in/?sid=inc1">Download</a></p>
+                        </body></html>
+                        """.trimIndent()
+                    )
+                    url == "https://en.thenaukriadda.in/?sid=inc1" && req.method == "GET" -> htmlResponse(
+                        req,
+                        """<html><form id="lp-land" action="https://en.thenaukriadda.in/step2"><input name="_lp_http" value="tok1" /></form></html>"""
+                    )
+                    url == "https://en.thenaukriadda.in/step2" && bodyStr.contains("_lp_http=tok1") -> htmlResponse(
+                        req,
+                        """<html><form id="lp-s1-form" action="https://en.thenaukriadda.in/article/"><input name="k" value="v1" /></form></html>"""
+                    )
+                    url == "https://en.thenaukriadda.in/article/" && bodyStr.contains("k=v1") -> htmlResponse(
+                        req,
+                        """
+                        <html><script>
+                          bg.setAttribute('href',"https:\/\/en.thenaukriadda.in\/?lp_go=lp-abc&google_ads_rewards=1217");
+                          sc("lp-abc",encodeURIComponent("a\/b+c="),60);
+                        </script></html>
+                        """.trimIndent()
+                    )
+                    url == "https://en.thenaukriadda.in/?lp_go=lp-abc&google_ads_rewards=1217" -> {
+                        seenCookies.add(req.header("Cookie"))
+                        htmlResponse(
+                            req,
+                            """<html><script>setTimeout(function(){window.location.replace("https:\/\/worker-cdn.workers.dev\/Inception.2010.1080p.mkv");},350);</script></html>"""
+                        )
+                    }
+                    else -> htmlResponse(req, "Not found: $url", code = 404)
+                }
+            }
+            .build()
+
+        MoviesModProvider.httpClientOverrideForTest = mockClient
+        MoviesModProvider.baseUrlOverrideForTest = "https://moviesmod.mock"
+
+        val streams = MoviesModProvider.extractStreams(
+            imdbId = "tt1375666",
+            title = "Inception",
+            year = "2010",
+            isTv = false,
+            season = 0,
+            episode = 0
+        )
+
+        assertTrue(seenCookies.singleOrNull()?.contains("lp-abc=a%2Fb%2Bc%3D") == true)
+        assertEquals(1, streams.size)
+        assertEquals("https://worker-cdn.workers.dev/Inception.2010.1080p.mkv", streams[0].url)
+    }
+
+    @Test
     fun multiProviderResolverUsesHdHub4uAndMoviesModWhenPrimaryReturnsEmpty() = runBlocking {
         var tier1Called = false
         var hdHubCalled = false

@@ -233,4 +233,45 @@ class NewFastProvidersTest {
         assertTrue(langs.contains("hi") && langs.contains("en"))
         assertEquals("1080p", NetOutProvider.parseMaxQualityFromMaster(master))
     }
+
+    @Test
+    fun arrowTvBuildsUpdatedBackendUrlsAndParsesPunkflixPayload() {
+        assertEquals(
+            "https://punkflix.net/movie/27205.json",
+            ArrowTvProvider.buildEndpointUrl("jennifer", 27205, isTv = false, season = 1, episode = 1)
+        )
+        assertEquals(
+            "https://q.vidgold.vip/tv?id=1399&season=1&episode=2&mode=json&sources=s1",
+            ArrowTvProvider.buildEndpointUrl("anne", 1399, isTv = true, season = 1, episode = 2)
+        )
+        assertEquals(
+            "https://proxy.yenime.net/movie?id=27205&mode=json&sources=zendaya&hevc=1",
+            ArrowTvProvider.buildEndpointUrl("zendaya", 27205, isTv = false, season = 1, episode = 1)
+        )
+        assertEquals(
+            "https://proxy1.flikhub.net/movie?id=27205&mode=json&sources=berlin&hevc=1",
+            ArrowTvProvider.buildEndpointUrl("berlin", 27205, isTv = false, season = 1, episode = 1)
+        )
+
+        val punkflixJson = """
+            {
+              "quality": {"resolution": "2160p"},
+              "audio": [{"language": "en"}, {"language": "hi"}],
+              "stream": {
+                "hls": "https://media.punkflix.net/s/abc/index.m3u8"
+              },
+              "subtitles": [
+                {"url": "https://subs.punkflix.net/en.vtt", "language": "en", "title": "English"}
+              ]
+            }
+        """.trimIndent()
+        val streams = ArrowTvProvider.parseSourceJson(punkflixJson, "Argon", "Inception")
+        assertEquals(1, streams.size)
+        assertEquals("arrow_tv", streams[0].providerId)
+        assertEquals("4K", streams[0].qualityBadge)
+        assertEquals("https://player.vidcine.net/", streams[0].headers["Referer"])
+        assertEquals(StreamMediaType.HLS, streams[0].mediaType)
+        assertTrue(streams[0].isMultiAudio)
+        assertEquals(1, streams[0].subtitles.size)
+    }
 }

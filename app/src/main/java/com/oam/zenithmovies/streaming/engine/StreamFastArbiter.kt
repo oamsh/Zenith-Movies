@@ -88,7 +88,7 @@ object StreamFastArbiter {
         healthCache.clear()
     }
 
-    private fun buildProbeRequest(stream: StreamItem, rangeHeader: String?): Request {
+    internal fun buildProbeRequest(stream: StreamItem, rangeHeader: String?): Request {
         val reqBuilder = Request.Builder()
             .url(stream.url)
             .header("User-Agent", stream.headers["User-Agent"] ?: UserAgent.MODERN_MOBILE_CHROME)
@@ -108,9 +108,11 @@ object StreamFastArbiter {
         val targetHost = runCatching { java.net.URI(stream.url).host?.lowercase() }.getOrNull().orEmpty()
         val streamReferer = stream.headers.entries.firstOrNull { it.key.equals("Referer", ignoreCase = true) }?.value.orEmpty()
         val isMovieBoxInfra = stream.providerId == "moviebox_web" ||
-            targetHost.contains("hakunaymatata") ||
-            targetHost.contains("moviebox") ||
-            streamReferer.contains("moviebox")
+            (stream.providerId != "freekz" && (
+                targetHost.contains("hakunaymatata") ||
+                    targetHost.contains("moviebox") ||
+                    streamReferer.contains("moviebox")
+                ))
 
         if (isMovieBoxInfra) {
             val mbOrigin = com.oam.zenithmovies.data.provider.ProviderCloudSupport
@@ -246,6 +248,11 @@ object StreamFastArbiter {
         } catch (e: Exception) {
             val elapsed = System.currentTimeMillis() - startTime
             if (RemoteSourceFailures.isConnectFailure(e)) {
+                runCatching {
+                    java.net.URI(stream.url).host?.let {
+                        com.oam.zenithmovies.core.network.AntiCensorshipDns.invalidateHost(it)
+                    }
+                }
                 RemoteSourceFailures.recordHostUnreachable(stream.url, now)
             }
             val res = ProbeResult(stream, false, elapsed, null, e.message ?: "Connection error")

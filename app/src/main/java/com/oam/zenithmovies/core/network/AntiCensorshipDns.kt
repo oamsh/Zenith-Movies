@@ -14,8 +14,12 @@ import okhttp3.OkHttpClient
 import okhttp3.Request
 import java.net.Inet4Address
 import java.net.InetAddress
+import java.net.InetSocketAddress
+import java.net.Socket
 import java.net.UnknownHostException
+import java.util.concurrent.Callable
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 
 /**
@@ -209,6 +213,13 @@ object AntiCensorshipDns : Dns {
         dnsCache.clear()
     }
 
+    fun invalidateHost(hostname: String) {
+        val clean = hostname.lowercase().trim()
+        if (clean.isNotBlank()) {
+            dnsCache.remove(clean)
+        }
+    }
+
     fun initFromPreferences(context: android.content.Context) {
         val prefs = context.getSharedPreferences("zenith_dns_prefs", android.content.Context.MODE_PRIVATE)
         val savedId = prefs.getString("dns_provider_id", DnsProvider.CLOUDFLARE.id) ?: DnsProvider.CLOUDFLARE.id
@@ -253,7 +264,7 @@ object AntiCensorshipDns : Dns {
         if (activeProvider == DnsProvider.SYSTEM) {
             val systemResult = resolveSystemFiltered(hostname)
             if (systemResult.isNotEmpty()) {
-                val ordered = orderWithNat64(systemResult)
+                val ordered = finalizeCandidateOrder(orderWithNat64(systemResult))
                 putCache(lowerHost, ordered, DEFAULT_FALLBACK_TTL_MS, now)
                 runCatching {
                     com.oam.zenithmovies.streaming.diagnostics.StreamingDiagnostics.recordDnsResolution(
@@ -271,7 +282,7 @@ object AntiCensorshipDns : Dns {
 
         val dohOutcome = resolveViaDoH(lowerHost)
         if (dohOutcome is DohQueryResult.Resolved) {
-            val ordered = orderWithNat64(dohOutcome.addresses)
+            val ordered = finalizeCandidateOrder(orderWithNat64(dohOutcome.addresses))
             putCache(lowerHost, ordered, dohOutcome.ttlMs, now)
             runCatching {
                 com.oam.zenithmovies.streaming.diagnostics.StreamingDiagnostics.recordDnsResolution(
@@ -287,7 +298,7 @@ object AntiCensorshipDns : Dns {
         if (dohOutcome is DohQueryResult.Failed || isTargetCensoredDomain) {
             val systemFallback = resolveSystemFiltered(hostname)
             if (systemFallback.isNotEmpty()) {
-                val ordered = orderWithNat64(systemFallback)
+                val ordered = finalizeCandidateOrder(orderWithNat64(systemFallback))
                 putCache(lowerHost, ordered, DEFAULT_FALLBACK_TTL_MS, now)
                 runCatching {
                     com.oam.zenithmovies.streaming.diagnostics.StreamingDiagnostics.recordDnsResolution(
@@ -335,6 +346,59 @@ object AntiCensorshipDns : Dns {
         } catch (_: Exception) {
             emptyList()
         }
+    }
+
+    private val reachabilityExecutor by lazy {
+        Executors.newCachedThreadPool { r ->
+            Thread(r, "zenith-dns-probe").apply { isDaemon = true }
+        }
+    }
+
+    private fun finalizeCandidateOrder(addresses: List<InetAddress>): List<InetAddress> {
+        return rankReachableAddresses(addresses) { addr -> probeTcpReachabilityNs(addr, port = 443, timeoutMs = 900) }
+    }
+
+    private fun probeTcpReachabilityNs(addr: InetAddress, port: Int, timeoutMs: Int): Long? {
+        if (addr.isLoopbackAddress || addr.isAnyLocalAddress) return null
+        val start = System.nanoTime()
+        return try {
+            Socket().use { socket ->
+                socket.connect(InetSocketAddress(addr, port), timeoutMs)
+            }
+            (System.nanoTime() - start).coerceAtLeast(1L)
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    /**
+     * Ranks multi-IP DNS results by parallel TCP reachability so blackholed edge nodes
+     * (common on CDN Anycast/GeoDNS pools) are demoted behind live responsive edges.
+     */
+    internal fun rankReachableAddresses(
+        addresses: List<InetAddress>,
+        probe: (InetAddress) -> Long?
+    ): List<InetAddress> {
+        if (addresses.size <= 1) return addresses
+        val candidates = addresses.take(8)
+        val futures = candidates.map { addr ->
+            addr to reachabilityExecutor.submit(Callable { probe(addr) })
+        }
+        val deadlineNs = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(1_050L)
+        val rtts = HashMap<InetAddress, Long>(candidates.size)
+        for ((addr, fut) in futures) {
+            val remainingNs = (deadlineNs - System.nanoTime()).coerceAtLeast(1L)
+            val rtt = runCatching { fut.get(remainingNs, TimeUnit.NANOSECONDS) }.getOrNull()
+            if (rtt != null) {
+                rtts[addr] = rtt
+            } else {
+                fut.cancel(true)
+            }
+        }
+        if (rtts.isEmpty()) return addresses
+        val reachable = addresses.filter { it in rtts }.sortedBy { rtts[it] ?: Long.MAX_VALUE }
+        val remaining = addresses.filterNot { it in rtts }
+        return reachable + remaining
     }
 
     private fun orderWithNat64(addresses: List<InetAddress>): List<InetAddress> {

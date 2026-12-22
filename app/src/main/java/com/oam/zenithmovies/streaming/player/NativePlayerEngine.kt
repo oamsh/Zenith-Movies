@@ -1326,9 +1326,11 @@ class NativePlayerEngine(
         val targetHost = runCatching { Uri.parse(stream.url).host?.lowercase() }.getOrNull().orEmpty()
         val streamReferer = stream.headers.entries.firstOrNull { it.key.equals("Referer", ignoreCase = true) }?.value.orEmpty()
         val isMovieBoxInfra = stream.providerId == "moviebox_web" ||
-            targetHost.contains("hakunaymatata") ||
-            targetHost.contains("moviebox") ||
-            streamReferer.contains("moviebox")
+            (stream.providerId != "freekz" && (
+                targetHost.contains("hakunaymatata") ||
+                    targetHost.contains("moviebox") ||
+                    streamReferer.contains("moviebox")
+                ))
 
         if (isMovieBoxInfra) {
             val mbOrigin = com.oam.zenithmovies.data.provider.ProviderCloudSupport
@@ -1706,9 +1708,11 @@ class NativePlayerEngine(
             }
         }
 
-        val activeSubIndex = if (isTextDisabled) -1 else {
-            subtitleList.indexOfFirst { it.isSelected }
-        }
+        val activeSubIndex = resolveActiveSubtitleIndex(
+            subtitleList = subtitleList,
+            isTextDisabled = isTextDisabled,
+            hasActiveExternalSubtitle = activeExternalSubtitle != null
+        )
 
         val finalizedAudioList = audioList.mapIndexed { idx, itm ->
             itm.copy(isSelected = (idx == activeAudioIndex))
@@ -2488,6 +2492,20 @@ class NativePlayerEngine(
                 height > 0 -> "${height}p"
                 else -> null
             }
+        }
+
+        /**
+         * Resolves the selected subtitle index for player UI state. External subtitles disable
+         * ExoPlayer's built-in text renderer (`isTextDisabled = true`) so DualSubtitleOverlay can
+         * render them without collision, so `hasActiveExternalSubtitle` must take precedence.
+         */
+        internal fun resolveActiveSubtitleIndex(
+            subtitleList: List<SubtitleTrackInfo>,
+            isTextDisabled: Boolean,
+            hasActiveExternalSubtitle: Boolean
+        ): Int {
+            if (!hasActiveExternalSubtitle && isTextDisabled) return -1
+            return subtitleList.indexOfFirst { it.isSelected }.let { if (it >= 0) it else -1 }
         }
     }
 }

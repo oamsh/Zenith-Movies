@@ -3184,28 +3184,118 @@ private fun StreamProvidersPreferenceDialog(
     onDismiss: () -> Unit
 ) {
     val zenithColors = ZenithTheme.colors
+    val context = LocalContext.current
+    val coroutineScope = rememberCoroutineScope()
     val sanitizedOrder = remember(providerOrder) {
         com.oam.zenithmovies.data.repository.StreamPreferencePolicy.sanitizeProviderOrder(providerOrder)
+    }
+    var isInspecting by remember { mutableStateOf(false) }
+    var healthReports by remember {
+        mutableStateOf<Map<String, com.oam.zenithmovies.data.provider.ProviderHealthReport>>(emptyMap())
     }
     SettingsGlassModal(
         backdrop = backdrop,
         onDismiss = onDismiss,
         widthFraction = 0.92f,
-        cardModifier = Modifier.heightIn(max = 580.dp)
+        cardModifier = Modifier.heightIn(max = 620.dp)
     ) {
         Column(modifier = Modifier.padding(18.dp)) {
-                Text(
-                    text = "Stream Providers & Priority",
-                    color = zenithColors.textPrimary,
-                    fontSize = 18.sp,
-                    fontWeight = FontWeight.Bold
-                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Text(
+                        text = "Stream Providers & Priority",
+                        color = zenithColors.textPrimary,
+                        fontSize = 18.sp,
+                        fontWeight = FontWeight.Bold,
+                        modifier = Modifier.weight(1f),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Surface(
+                        onClick = {
+                            if (!isInspecting) {
+                                ZenithHaptics.click(context)
+                                isInspecting = true
+                                healthReports = emptyMap()
+                                coroutineScope.launch {
+                                    try {
+                                        com.oam.zenithmovies.data.provider.ProviderHealthInspector.inspectAllProviders(
+                                            providerIds = sanitizedOrder
+                                        ) { report ->
+                                            coroutineScope.launch {
+                                                healthReports = healthReports + (report.providerId to report)
+                                            }
+                                        }
+                                    } finally {
+                                        isInspecting = false
+                                    }
+                                }
+                            }
+                        },
+                        shape = RoundedCornerShape(999.dp),
+                        color = zenithColors.accent.copy(alpha = 0.16f),
+                        border = BorderStroke(1.dp, zenithColors.accent.copy(alpha = 0.5f))
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 11.dp, vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            if (isInspecting) {
+                                CircularProgressIndicator(
+                                    modifier = Modifier.size(13.dp),
+                                    color = zenithColors.accent,
+                                    strokeWidth = 2.dp
+                                )
+                            } else {
+                                Icon(
+                                    imageVector = Icons.Default.Speed,
+                                    contentDescription = "Test all providers",
+                                    tint = zenithColors.accent,
+                                    modifier = Modifier.size(14.dp)
+                                )
+                            }
+                            Spacer(modifier = Modifier.width(5.dp))
+                            Text(
+                                text = when {
+                                    isInspecting -> "Testing..."
+                                    healthReports.isNotEmpty() -> "Re-test"
+                                    else -> "Test"
+                                },
+                                color = zenithColors.accent,
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                        }
+                    }
+                }
                 Spacer(modifier = Modifier.height(4.dp))
                 Text(
                     text = "Zenith checks providers from top to bottom. Disable slow providers or reorder your favorite first.",
                     color = zenithColors.textSecondary,
                     fontSize = 12.sp
                 )
+                if (isInspecting || healthReports.isNotEmpty()) {
+                    val healthyCount = healthReports.values.count {
+                        it.status == com.oam.zenithmovies.data.provider.ProviderHealthStatus.HEALTHY
+                    }
+                    val degradedCount = healthReports.values.count {
+                        it.status == com.oam.zenithmovies.data.provider.ProviderHealthStatus.DEGRADED
+                    }
+                    val offlineCount = healthReports.values.count {
+                        it.status == com.oam.zenithmovies.data.provider.ProviderHealthStatus.OFFLINE
+                    }
+                    Spacer(modifier = Modifier.height(6.dp))
+                    Text(
+                        text = "Deep inspection (${healthReports.size}/${sanitizedOrder.size}): $healthyCount healthy · $degradedCount degraded · $offlineCount offline",
+                        color = zenithColors.accent,
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.Medium
+                    )
+                }
                 Spacer(modifier = Modifier.height(12.dp))
 
                 LazyColumn(
@@ -3217,10 +3307,20 @@ private fun StreamProvidersPreferenceDialog(
                         val descriptor = com.oam.zenithmovies.data.repository.StreamPreferencePolicy.ALL_PROVIDERS
                             .firstOrNull { it.id == providerId }
                         val enabled = providerId !in disabledProviders
+                        val report = healthReports[providerId]
+                        val badgeColor = when (report?.status) {
+                            com.oam.zenithmovies.data.provider.ProviderHealthStatus.HEALTHY -> Color(0xFF22C55E)
+                            com.oam.zenithmovies.data.provider.ProviderHealthStatus.DEGRADED -> Color(0xFFF59E0B)
+                            com.oam.zenithmovies.data.provider.ProviderHealthStatus.OFFLINE -> Color(0xFFEF4444)
+                            null -> zenithColors.textSecondary
+                        }
                         Surface(
                             shape = RoundedCornerShape(12.dp),
                             color = if (enabled) zenithColors.surfaceElevated.copy(alpha = 0.72f) else zenithColors.surfaceElevated.copy(alpha = 0.35f),
-                            border = BorderStroke(1.dp, zenithColors.cardBorder)
+                            border = BorderStroke(
+                                1.dp,
+                                if (report != null) badgeColor.copy(alpha = 0.4f) else zenithColors.cardBorder
+                            )
                         ) {
                             Row(
                                 modifier = Modifier
@@ -3256,19 +3356,52 @@ private fun StreamProvidersPreferenceDialog(
                                 }
                                 Spacer(modifier = Modifier.width(8.dp))
                                 Column(modifier = Modifier.weight(1f)) {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                    ) {
+                                        Text(
+                                            text = "${index + 1}. ${descriptor?.displayName ?: providerId}",
+                                            color = if (enabled) zenithColors.textPrimary else zenithColors.textMuted,
+                                            fontSize = 13.5.sp,
+                                            fontWeight = FontWeight.SemiBold,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                            modifier = Modifier.weight(1f, fill = false)
+                                        )
+                                        if (isInspecting && report == null) {
+                                            CircularProgressIndicator(
+                                                modifier = Modifier.size(12.dp),
+                                                color = zenithColors.textSecondary,
+                                                strokeWidth = 1.8.dp
+                                            )
+                                        } else if (report != null) {
+                                            val badgeText = when (report.status) {
+                                                com.oam.zenithmovies.data.provider.ProviderHealthStatus.HEALTHY -> "Healthy • ${report.latencyMs}ms"
+                                                com.oam.zenithmovies.data.provider.ProviderHealthStatus.DEGRADED -> "Degraded • ${report.latencyMs}ms"
+                                                com.oam.zenithmovies.data.provider.ProviderHealthStatus.OFFLINE -> "Offline"
+                                            }
+                                            Box(
+                                                modifier = Modifier
+                                                    .background(badgeColor.copy(alpha = 0.16f), RoundedCornerShape(999.dp))
+                                                    .border(1.dp, badgeColor.copy(alpha = 0.45f), RoundedCornerShape(999.dp))
+                                                    .padding(horizontal = 6.dp, vertical = 2.dp)
+                                            ) {
+                                                Text(
+                                                    text = badgeText,
+                                                    color = badgeColor,
+                                                    fontSize = 9.5.sp,
+                                                    fontWeight = FontWeight.Bold,
+                                                    maxLines = 1
+                                                )
+                                            }
+                                        }
+                                    }
                                     Text(
-                                        text = "${index + 1}. ${descriptor?.displayName ?: providerId}",
-                                        color = if (enabled) zenithColors.textPrimary else zenithColors.textMuted,
-                                        fontSize = 13.5.sp,
-                                        fontWeight = FontWeight.SemiBold,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis
-                                    )
-                                    Text(
-                                        text = descriptor?.subtitle.orEmpty(),
-                                        color = zenithColors.textSecondary,
+                                        text = report?.detail ?: descriptor?.subtitle.orEmpty(),
+                                        color = if (report != null) badgeColor.copy(alpha = 0.92f) else zenithColors.textSecondary,
                                         fontSize = 11.sp,
-                                        maxLines = 1,
+                                        maxLines = if (report != null) 2 else 1,
                                         overflow = TextOverflow.Ellipsis
                                     )
                                 }

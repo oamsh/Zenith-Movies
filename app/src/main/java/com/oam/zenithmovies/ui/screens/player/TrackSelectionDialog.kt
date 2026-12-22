@@ -1355,128 +1355,125 @@ fun SubtitleTrackDialog(
 
             Spacer(modifier = Modifier.height(14.dp))
 
-                // Subtitle delay control (active for any selected track, including Auto-Translate)
-                val isTrackActive = selectedIndex != -1 || isAutoTranslateActive
-                if (isTrackActive) {
-                    LiquidGlassCardItem(
-                        backdrop = innerBackdrop,
-                        shape = RoundedCornerShape(12.dp),
+                // Subtitle delay control (always visible whenever the Subtitle menu opens)
+                LiquidGlassCardItem(
+                    backdrop = innerBackdrop,
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(bottom = 10.dp)
+                ) {
+                    Column(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(bottom = 10.dp)
+                            .padding(horizontal = 14.dp, vertical = 10.dp)
                     ) {
-                        Column(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = 14.dp, vertical = 10.dp)
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Default.AccessTime,
-                                    contentDescription = null,
-                                    tint = Color.White.copy(alpha = 0.82f),
-                                    modifier = Modifier.size(18.dp)
-                                )
-                                Spacer(modifier = Modifier.width(10.dp))
-                                Text(
-                                    text = "Subtitle sync",
-                                    color = Color.White,
-                                    fontSize = 14.sp,
-                                    fontWeight = FontWeight.SemiBold,
-                                    modifier = Modifier.weight(1f)
-                                )
-                                val delayStatus = when {
-                                    subtitleDelayMs == 0L -> "In sync"
-                                    subtitleDelayMs > 0L -> String.format(Locale.US, "+%.2fs later", subtitleDelayMs / 1000f)
-                                    else -> String.format(Locale.US, "%.2fs earlier", subtitleDelayMs / 1000f)
-                                }
-                                Text(
-                                    text = delayStatus,
-                                    color = if (subtitleDelayMs == 0L) Color(0xFF81C784) else Color(0xFFFFCA28),
-                                    fontSize = 11.sp,
-                                    fontWeight = FontWeight.Medium
-                                )
-                                if (subtitleDelayMs != 0L) {
-                                    Text(
-                                        text = "Reset",
-                                        color = MaterialTheme.colorScheme.primary,
-                                        fontSize = 12.sp,
-                                        fontWeight = FontWeight.Bold,
-                                        modifier = Modifier
-                                            .clickable { onResetSubtitleDelay() }
-                                            .padding(start = 10.dp)
-                                    )
-                                }
+                            Icon(
+                                imageVector = Icons.Default.AccessTime,
+                                contentDescription = null,
+                                tint = Color.White.copy(alpha = 0.82f),
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Spacer(modifier = Modifier.width(10.dp))
+                            Text(
+                                text = "Subtitle sync",
+                                color = Color.White,
+                                fontSize = 14.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                modifier = Modifier.weight(1f)
+                            )
+                            val delayStatus = when {
+                                subtitleDelayMs == 0L -> "In sync"
+                                subtitleDelayMs > 0L -> String.format(Locale.US, "+%.2fs later", subtitleDelayMs / 1000f)
+                                else -> String.format(Locale.US, "%.2fs earlier", subtitleDelayMs / 1000f)
                             }
-                            Spacer(modifier = Modifier.height(8.dp))
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(6.dp)
-                            ) {
+                            Text(
+                                text = delayStatus,
+                                color = if (subtitleDelayMs == 0L) Color(0xFF81C784) else Color(0xFFFFCA28),
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.Medium
+                            )
+                            if (subtitleDelayMs != 0L) {
                                 Text(
-                                    text = "-0.5s",
-                                    color = Color.White,
-                                    fontSize = 11.sp,
-                                    fontWeight = FontWeight.SemiBold,
-                                    modifier = Modifier
-                                        .clip(RoundedCornerShape(8.dp))
-                                        .background(Color(0xFF282A3B).copy(alpha = 0.7f))
-                                        .clickable {
-                                            ZenithHaptics.tick(context)
-                                            onAdjustSubtitleDelay(-500L)
-                                        }
-                                        .padding(horizontal = 8.dp, vertical = 6.dp)
-                                )
-                                LiquidGlassIconButton(
-                                    icon = Icons.Default.Remove,
-                                    contentDescription = "Decrease delay 50ms",
-                                    backdrop = innerBackdrop,
-                                    onClick = { onAdjustSubtitleDelay(-50L) },
-                                    size = 30.dp,
-                                    iconSize = 14.dp,
-                                    surfaceTint = Color(0xFF282A3B).copy(alpha = 0.56f),
-                                    fallbackTint = Color(0xFF343438)
-                                )
-
-                                val delayText = String.format(Locale.US, "%.2fs", Math.abs(subtitleDelayMs) / 1000f)
-                                Text(
-                                    text = if (subtitleDelayMs < 0) "-$delayText" else if (subtitleDelayMs > 0) "+$delayText" else "0.0s",
-                                    color = Color.White,
-                                    fontSize = 13.sp,
+                                    text = "Reset",
+                                    color = MaterialTheme.colorScheme.primary,
+                                    fontSize = 12.sp,
                                     fontWeight = FontWeight.Bold,
-                                    modifier = Modifier.weight(1f),
-                                    textAlign = TextAlign.Center
-                                )
-
-                                LiquidGlassIconButton(
-                                    icon = Icons.Default.Add,
-                                    contentDescription = "Increase delay 50ms",
-                                    backdrop = innerBackdrop,
-                                    onClick = { onAdjustSubtitleDelay(50L) },
-                                    size = 30.dp,
-                                    iconSize = 14.dp,
-                                    surfaceTint = Color(0xFF282A3B).copy(alpha = 0.56f),
-                                    fallbackTint = Color(0xFF343438)
-                                )
-                                Text(
-                                    text = "+0.5s",
-                                    color = Color.White,
-                                    fontSize = 11.sp,
-                                    fontWeight = FontWeight.SemiBold,
                                     modifier = Modifier
-                                        .clip(RoundedCornerShape(8.dp))
-                                        .background(Color(0xFF282A3B).copy(alpha = 0.7f))
-                                        .clickable {
-                                            ZenithHaptics.tick(context)
-                                            onAdjustSubtitleDelay(500L)
-                                        }
-                                        .padding(horizontal = 8.dp, vertical = 6.dp)
+                                        .clickable { onResetSubtitleDelay() }
+                                        .padding(start = 10.dp)
                                 )
                             }
+                        }
+                        Spacer(modifier = Modifier.height(8.dp))
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Text(
+                                text = "-0.5s",
+                                color = Color.White,
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .background(Color(0xFF282A3B).copy(alpha = 0.7f))
+                                    .clickable {
+                                        ZenithHaptics.tick(context)
+                                        onAdjustSubtitleDelay(-500L)
+                                    }
+                                    .padding(horizontal = 8.dp, vertical = 6.dp)
+                            )
+                            LiquidGlassIconButton(
+                                icon = Icons.Default.Remove,
+                                contentDescription = "Decrease delay 50ms",
+                                backdrop = innerBackdrop,
+                                onClick = { onAdjustSubtitleDelay(-50L) },
+                                size = 30.dp,
+                                iconSize = 14.dp,
+                                surfaceTint = Color(0xFF282A3B).copy(alpha = 0.56f),
+                                fallbackTint = Color(0xFF343438)
+                            )
+
+                            val delayText = String.format(Locale.US, "%.2fs", Math.abs(subtitleDelayMs) / 1000f)
+                            Text(
+                                text = if (subtitleDelayMs < 0) "-$delayText" else if (subtitleDelayMs > 0) "+$delayText" else "0.0s",
+                                color = Color.White,
+                                fontSize = 13.sp,
+                                fontWeight = FontWeight.Bold,
+                                modifier = Modifier.weight(1f),
+                                textAlign = TextAlign.Center
+                            )
+
+                            LiquidGlassIconButton(
+                                icon = Icons.Default.Add,
+                                contentDescription = "Increase delay 50ms",
+                                backdrop = innerBackdrop,
+                                onClick = { onAdjustSubtitleDelay(50L) },
+                                size = 30.dp,
+                                iconSize = 14.dp,
+                                surfaceTint = Color(0xFF282A3B).copy(alpha = 0.56f),
+                                fallbackTint = Color(0xFF343438)
+                            )
+                            Text(
+                                text = "+0.5s",
+                                color = Color.White,
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .background(Color(0xFF282A3B).copy(alpha = 0.7f))
+                                    .clickable {
+                                        ZenithHaptics.tick(context)
+                                        onAdjustSubtitleDelay(500L)
+                                    }
+                                    .padding(horizontal = 8.dp, vertical = 6.dp)
+                            )
                         }
                     }
                 }

@@ -3,8 +3,11 @@ package com.oam.zenithmovies.data.provider
 import android.util.Log
 import com.oam.zenithmovies.streaming.model.StreamItem
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.supervisorScope
 import kotlinx.coroutines.withContext
 import okhttp3.FormBody
@@ -29,7 +32,23 @@ object MoviesModProvider {
     private const val TAG = "MoviesModProvider"
     private const val PROVIDER_ID = "moviesmod"
     private const val PROVIDER_NAME = "MoviesMod"
-    private const val DEFAULT_BASE_URL = "https://moviesmod.free"
+    private const val DEFAULT_BASE_URL = "https://moviesmod.ceo"
+    private const val CANONICAL_CACHE_TTL_MS = 15 * 60_000L
+
+    private const val SITEMAP_CACHE_TTL_MS = 60 * 60_000L
+
+    @Volatile
+    private var cachedCanonicalOrigin: Pair<String, String>? = null
+    @Volatile
+    private var cachedCanonicalExpiresAtMs: Long = 0L
+    @Volatile
+    private var cachedSitemapIndex: Pair<String, List<String>>? = null
+    @Volatile
+    private var cachedSitemapExpiresAtMs: Long = 0L
+    private val sitemapPostsByUrl = java.util.concurrent.ConcurrentHashMap<String, List<ModPostHit>>()
+    private val sitemapBackgroundScope = kotlinx.coroutines.CoroutineScope(
+        kotlinx.coroutines.SupervisorJob() + Dispatchers.IO
+    )
 
     @Volatile
     internal var httpClientOverrideForTest: OkHttpClient? = null
@@ -40,14 +59,64 @@ object MoviesModProvider {
     internal fun resetForTest() {
         httpClientOverrideForTest = null
         baseUrlOverrideForTest = null
+        cachedCanonicalOrigin = null
+        cachedCanonicalExpiresAtMs = 0L
+        cachedSitemapIndex = null
+        cachedSitemapExpiresAtMs = 0L
+        sitemapPostsByUrl.clear()
     }
 
     private fun activeClient(): OkHttpClient =
         httpClientOverrideForTest ?: ProviderCloudSupport.sharedProviderClient
 
-    private fun resolveBaseUrl(): String =
-        (baseUrlOverrideForTest ?: ProviderCloudSupport.getDynamicUrl("Moviesmod", DEFAULT_BASE_URL, activeClient()))
-            .trimEnd('/')
+    private fun sitemapClient(): OkHttpClient =
+        httpClientOverrideForTest ?: ProviderCloudSupport.sharedProviderClient.newBuilder()
+            .connectTimeout(4, java.util.concurrent.TimeUnit.SECONDS)
+            .readTimeout(10, java.util.concurrent.TimeUnit.SECONDS)
+            .callTimeout(12, java.util.concurrent.TimeUnit.SECONDS)
+            .build()
+
+    internal fun resolveBaseUrl(): String {
+        baseUrlOverrideForTest?.let { return it.trimEnd('/') }
+        val configured = ProviderCloudSupport.getDynamicUrl("Moviesmod", DEFAULT_BASE_URL, activeClient()).trimEnd('/')
+        if (httpClientOverrideForTest != null) return configured
+        val now = System.currentTimeMillis()
+        cachedCanonicalOrigin?.let { (source, resolved) ->
+            if (source == configured && now < cachedCanonicalExpiresAtMs) {
+                return resolved
+            }
+        }
+        val canonical = resolveRootRedirectOrigin(configured)
+        cachedCanonicalOrigin = configured to canonical
+        cachedCanonicalExpiresAtMs = now + CANONICAL_CACHE_TTL_MS
+        return canonical
+    }
+
+    private fun resolveRootRedirectOrigin(configuredOrigin: String): String {
+        return runCatching {
+            val noRedirect = activeClient().newBuilder()
+                .followRedirects(false)
+                .followSslRedirects(false)
+                .build()
+            val req = Request.Builder()
+                .url("$configuredOrigin/")
+                .header("User-Agent", ProviderCloudSupport.DESKTOP_USER_AGENT)
+                .build()
+            noRedirect.newCall(req).execute().use { resp ->
+                if (resp.code in 300..399) {
+                    val loc = resp.header("Location")?.trim().orEmpty()
+                    val resolved = ProviderCloudSupport.resolveAbsoluteUrl(loc, "$configuredOrigin/")
+                    if (!resolved.isNullOrBlank()) {
+                        val uri = URI(resolved)
+                        if (!uri.host.isNullOrBlank()) {
+                            return@use "${uri.scheme ?: "https"}://${uri.authority}"
+                        }
+                    }
+                }
+                configuredOrigin
+            }
+        }.getOrDefault(configuredOrigin)
+    }
 
     data class ModPostHit(
         val title: String,
@@ -85,7 +154,7 @@ object MoviesModProvider {
             val postHtml = fetchHtml(hit.url, referer = "$baseUrl/") ?: continue
             if (ProviderCloudSupport.isCloudflareChallenge(postHtml)) continue
 
-            val qualityLinks = extractPostDownloadLinks(postHtml, hit.url, isTv, season).take(3)
+            val qualityLinks = extractPostDownloadLinks(postHtml, hit.url, isTv, season).take(2)
             if (qualityLinks.isNotEmpty()) {
                 supervisorScope {
                     qualityLinks.map { qLink ->
@@ -96,7 +165,7 @@ object MoviesModProvider {
                                 isTv = isTv,
                                 episode = episode
                             )
-                            val candidates = episodeTargetLinks.ifEmpty { listOf(qLink.url) }.take(3)
+                            val candidates = episodeTargetLinks.ifEmpty { listOf(qLink.url) }.take(2)
                             candidates.map { target ->
                                 async {
                                     val resolved = resolveHopAndExtract(
@@ -151,35 +220,240 @@ object MoviesModProvider {
 
         val matched = mutableListOf<ModPostHit>()
         val seen = mutableSetOf<String>()
+        var hitCloudflareChallenge = false
 
-        for (searchUrl in candidates) {
-            val html = fetchHtml(searchUrl, referer = "$baseUrl/") ?: continue
-            if (ProviderCloudSupport.isCloudflareChallenge(html)) {
-                Log.w(TAG, "MoviesMod returned Cloudflare verification page for $searchUrl; skipping cleanly")
-                return emptyList()
-            }
+        fun parseSearchHtml(html: String) {
             val doc = Jsoup.parse(html)
             doc.select(".post-cards article a[href], article.latestPost a[href]").forEach { a ->
                 val href = ProviderCloudSupport.resolveAbsoluteUrl(a.attr("href"), "$baseUrl/") ?: return@forEach
                 val cardTitle = a.attr("title").ifBlank { a.text() }.replace("Download", "", true).trim()
-                if (cardTitle.isBlank() || TitleMatcher.isTrailerOrClip(cardTitle)) return@forEach
-                if (!TitleMatcher.isTitleMatch(title, cardTitle, isTv)) return@forEach
-
-                if (!isTv) {
-                    if (VegaMoviesProvider.extractExplicitSeasonNumbers(cardTitle).isNotEmpty()) return@forEach
-                    if (!TitleMatcher.isYearConsistent(year, cardTitle)) return@forEach
-                } else if (season > 0) {
-                    val seasons = VegaMoviesProvider.extractExplicitSeasonNumbers(cardTitle)
-                    if (seasons.isNotEmpty() && season !in seasons) return@forEach
-                }
-
+                if (!matchesPostTitle(cardTitle, title, year, isTv, season)) return@forEach
                 if (seen.add(href)) {
                     matched.add(ModPostHit(title = cardTitle, url = href))
                 }
             }
+        }
+
+        for (searchUrl in candidates) {
+            val html = fetchHtml(searchUrl, referer = "$baseUrl/", allowInteractiveWaf = false)
+            if (html.isNullOrBlank()) {
+                hitCloudflareChallenge = true
+                // Skip secondary ?s= probe when primary /search/ path already stalled or was blocked
+                break
+            }
+            if (ProviderCloudSupport.isCloudflareChallenge(html)) {
+                hitCloudflareChallenge = true
+                break
+            }
+            parseSearchHtml(html)
             if (matched.isNotEmpty()) break
         }
+
+        if (matched.isEmpty()) {
+            val sitemapHits = searchPostsViaSitemaps(baseUrl, title, year, isTv, season)
+            for (hit in sitemapHits) {
+                if (seen.add(hit.url)) {
+                    matched.add(hit)
+                }
+            }
+        }
+
+        if (matched.isEmpty() && hitCloudflareChallenge &&
+            httpClientOverrideForTest == null &&
+            ProviderCloudSupport.allowInteractiveWafPrompt
+        ) {
+            val firstSearch = candidates.first()
+            val wafHtml = fetchHtml(firstSearch, referer = "$baseUrl/", allowInteractiveWaf = true)
+            if (!wafHtml.isNullOrBlank() && !ProviderCloudSupport.isCloudflareChallenge(wafHtml)) {
+                parseSearchHtml(wafHtml)
+            }
+        }
         return matched
+    }
+
+    internal fun matchesPostTitle(
+        candidateTitle: String,
+        targetTitle: String,
+        year: String,
+        isTv: Boolean,
+        season: Int
+    ): Boolean {
+        if (candidateTitle.isBlank() || TitleMatcher.isTrailerOrClip(candidateTitle)) return false
+        if (!TitleMatcher.isTitleMatch(targetTitle, candidateTitle, isTv)) return false
+        if (!isTv) {
+            if (VegaMoviesProvider.extractExplicitSeasonNumbers(candidateTitle).isNotEmpty()) return false
+            if (!TitleMatcher.isYearConsistent(year, candidateTitle)) return false
+        } else if (season > 0) {
+            val seasons = VegaMoviesProvider.extractExplicitSeasonNumbers(candidateTitle)
+            if (seasons.isNotEmpty() && season !in seasons) return false
+        }
+        return true
+    }
+
+    internal fun parsePostSitemapUrls(xml: String, baseUrl: String): List<ModPostHit> {
+        if (xml.isBlank()) return emptyList()
+        val locRegex = Regex("""<loc>\s*([^<\s]+)\s*</loc>""", RegexOption.IGNORE_CASE)
+        val out = ArrayList<ModPostHit>()
+        val seen = HashSet<String>()
+        for (match in locRegex.findAll(xml)) {
+            val rawUrl = match.groupValues[1].trim()
+            if (!rawUrl.startsWith("http", true)) continue
+            if (rawUrl.contains("/wp-content/", true) || rawUrl.endsWith(".jpg", true) || rawUrl.endsWith(".png", true)) {
+                continue
+            }
+            val pathSlug = runCatching { URI(rawUrl).path.orEmpty().trim('/') }.getOrDefault("")
+            if (pathSlug.isBlank() || !pathSlug.startsWith("download-", true)) continue
+            val cleanTitle = pathSlug
+                .removePrefix("download-")
+                .replace('-', ' ')
+                .replace(Regex("""\s+"""), " ")
+                .trim()
+            if (cleanTitle.isNotBlank() && seen.add(rawUrl)) {
+                val resolved = ProviderCloudSupport.resolveAbsoluteUrl(rawUrl, "$baseUrl/") ?: rawUrl
+                out.add(ModPostHit(title = cleanTitle, url = resolved))
+            }
+        }
+        return out
+    }
+
+    private fun loadSitemapIndex(baseUrl: String, smClient: OkHttpClient): List<String> {
+        val now = System.currentTimeMillis()
+        cachedSitemapIndex?.let { (cachedBase, urls) ->
+            if (cachedBase == baseUrl && now < cachedSitemapExpiresAtMs && urls.isNotEmpty()) {
+                return urls
+            }
+        }
+        val indexXml = fetchRawText("$baseUrl/sitemap_index.xml", smClient) ?: return emptyList()
+        val sitemapUrls = Regex("""<loc>\s*(https?://[^<\s]*post-sitemap[^<\s]*\.xml)\s*</loc>""", RegexOption.IGNORE_CASE)
+            .findAll(indexXml)
+            .map { it.groupValues[1].trim() }
+            .distinct()
+            .toList()
+        if (sitemapUrls.isNotEmpty()) {
+            cachedSitemapIndex = baseUrl to sitemapUrls
+            cachedSitemapExpiresAtMs = now + SITEMAP_CACHE_TTL_MS
+            sitemapPostsByUrl.clear()
+        }
+        return sitemapUrls
+    }
+
+    private fun searchPostsViaSitemaps(
+        baseUrl: String,
+        title: String,
+        year: String,
+        isTv: Boolean,
+        season: Int
+    ): List<ModPostHit> {
+        val smClient = sitemapClient()
+        val sitemapUrls = loadSitemapIndex(baseUrl, smClient)
+        if (sitemapUrls.isEmpty()) return emptyList()
+
+        val found = java.util.Collections.synchronizedList(ArrayList<ModPostHit>())
+        val seenUrls = java.util.Collections.synchronizedSet(HashSet<String>())
+
+        // Check any already-cached sitemaps immediately
+        val uncached = ArrayList<String>()
+        for (smUrl in sitemapUrls) {
+            val cached = sitemapPostsByUrl[smUrl]
+            if (cached != null) {
+                for (hit in cached) {
+                    if (matchesPostTitle(hit.title, title, year, isTv, season) && seenUrls.add(hit.url)) {
+                        found.add(hit)
+                    }
+                }
+            } else {
+                uncached.add(smUrl)
+            }
+        }
+        if (uncached.isEmpty()) {
+            return found.toList()
+        }
+
+        // In unit tests, resolve all uncached sitemaps deterministically before returning
+        if (httpClientOverrideForTest != null) {
+            kotlinx.coroutines.runBlocking(Dispatchers.IO) {
+                val semaphore = Semaphore(6)
+                supervisorScope {
+                    uncached.map { smUrl ->
+                        async {
+                            semaphore.withPermit {
+                                val xml = fetchRawText(smUrl, smClient)
+                                if (!xml.isNullOrBlank()) {
+                                    val entries = parsePostSitemapUrls(xml, baseUrl)
+                                    if (entries.isNotEmpty()) sitemapPostsByUrl[smUrl] = entries
+                                    for (hit in entries) {
+                                        if (matchesPostTitle(hit.title, title, year, isTv, season) && seenUrls.add(hit.url)) {
+                                            found.add(hit)
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }.awaitAll()
+                }
+            }
+            return found.toList()
+        }
+
+        // Live mode: fetch in bounded waves (8 concurrent) and return as soon as matches appear,
+        // while warming the remaining sitemaps in the background for subsequent searches.
+        val waveSize = 8
+        val waves = uncached.chunked(waveSize)
+        var stoppedWaveIdx = waves.size
+        for ((idx, wave) in waves.withIndex()) {
+            kotlinx.coroutines.runBlocking(Dispatchers.IO) {
+                supervisorScope {
+                    wave.map { smUrl ->
+                        async {
+                            val xml = fetchRawText(smUrl, smClient)
+                            if (!xml.isNullOrBlank()) {
+                                val entries = parsePostSitemapUrls(xml, baseUrl)
+                                if (entries.isNotEmpty()) sitemapPostsByUrl[smUrl] = entries
+                                for (hit in entries) {
+                                    if (matchesPostTitle(hit.title, title, year, isTv, season) && seenUrls.add(hit.url)) {
+                                        found.add(hit)
+                                    }
+                                }
+                            }
+                        }
+                    }.awaitAll()
+                }
+            }
+            if (found.isNotEmpty()) {
+                stoppedWaveIdx = idx + 1
+                break
+            }
+        }
+        val remaining = waves.drop(stoppedWaveIdx).flatten()
+        if (remaining.isNotEmpty()) {
+            val semaphore = Semaphore(4)
+            remaining.forEach { smUrl ->
+                sitemapBackgroundScope.launch {
+                    semaphore.withPermit {
+                        if (sitemapPostsByUrl.containsKey(smUrl)) return@withPermit
+                        val xml = fetchRawText(smUrl, smClient)
+                        if (!xml.isNullOrBlank()) {
+                            val entries = parsePostSitemapUrls(xml, baseUrl)
+                            if (entries.isNotEmpty()) sitemapPostsByUrl[smUrl] = entries
+                        }
+                    }
+                }
+            }
+        }
+        return found.toList()
+    }
+
+    private fun fetchRawText(url: String, client: OkHttpClient = activeClient()): String? {
+        return runCatching {
+            val req = Request.Builder()
+                .url(url)
+                .header("User-Agent", ProviderCloudSupport.DESKTOP_USER_AGENT)
+                .header("Accept", "application/xml,text/xml,text/html;q=0.9,*/*;q=0.8")
+                .build()
+            client.newCall(req).execute().use { resp ->
+                if (resp.isSuccessful) resp.body?.string() else null
+            }
+        }.getOrNull()
     }
 
     internal fun extractPostDownloadLinks(
@@ -310,12 +584,23 @@ object MoviesModProvider {
             doc.select("h3 a[href], h4 a[href], a.maxbutton[href], a[href*='thenaukriadda'], a[href*='driveseed'], a[href*='hubcloud'], a[href*='gdflix']")
                 .forEach { a ->
                     val label = a.text().trim()
-                    if (label.contains("comment", true) || label.contains("telegram", true)) return@forEach
+                    if (label.contains("comment", true) ||
+                        label.contains("telegram", true) ||
+                        label.contains("report", true) ||
+                        label.contains("broken", true)
+                    ) return@forEach
                     val href = ProviderCloudSupport.resolveAbsoluteUrl(a.attr("href"), currentUrl) ?: return@forEach
                     if (seen.add(href)) targets.add(href)
                 }
         }
-        return targets
+        return targets.sortedBy { href ->
+            when {
+                href.contains("hubcloud", true) || href.contains("driveseed", true) || href.contains("gdflix", true) -> 0
+                href.contains("thenaukriadda", true) || href.contains("sid=", true) -> 1
+                href.contains("gdrivepro", true) -> 3
+                else -> 2
+            }
+        }
     }
 
     internal suspend fun resolveHopAndExtract(
@@ -411,6 +696,15 @@ object MoviesModProvider {
 
     internal fun bypassThenaukriadda(initialUrl: String): String? {
         return try {
+            // Use NO_COOKIES on OkHttpClient so BridgeInterceptor does not overwrite our
+            // explicit Cookie header (containing sc() token cookies) with shared Jar cookies.
+            val stepClient = if (httpClientOverrideForTest != null) {
+                activeClient()
+            } else {
+                activeClient().newBuilder()
+                    .cookieJar(okhttp3.CookieJar.NO_COOKIES)
+                    .build()
+            }
             val cookieMap = linkedMapOf<String, String>()
             fun cookieHeader(): String = cookieMap.entries.joinToString("; ") { "${it.key}=${it.value}" }
             fun captureCookies(headers: okhttp3.Headers) {
@@ -430,7 +724,7 @@ object MoviesModProvider {
                 .header("Referer", modRef)
                 .build()
             var html1 = ""
-            activeClient().newCall(req1).execute().use { resp ->
+            stepClient.newCall(req1).execute().use { resp ->
                 captureCookies(resp.headers)
                 html1 = resp.body?.string().orEmpty()
             }
@@ -455,7 +749,7 @@ object MoviesModProvider {
                 .apply { cookieHeader().takeIf { it.isNotBlank() }?.let { header("Cookie", it) } }
                 .build()
             var html2 = ""
-            activeClient().newCall(req2).execute().use { resp ->
+            stepClient.newCall(req2).execute().use { resp ->
                 captureCookies(resp.headers)
                 html2 = resp.body?.string().orEmpty()
             }
@@ -480,24 +774,36 @@ object MoviesModProvider {
                 .apply { cookieHeader().takeIf { it.isNotBlank() }?.let { header("Cookie", it) } }
                 .build()
             var html3 = ""
-            activeClient().newCall(req3).execute().use { resp ->
+            stepClient.newCall(req3).execute().use { resp ->
                 captureCookies(resp.headers)
                 html3 = resp.body?.string().orEmpty()
             }
 
-            val scMatch = Regex("""sc\(\s*["']([^"']+)["']\s*,\s*["']([^"']+)["']""").find(html3)
+            val scMatch = Regex(
+                """sc\(\s*["']([^"']+)["']\s*,\s*(encodeURIComponent\(\s*)?["']([^"']+)["']"""
+            ).find(html3)
             if (scMatch == null) {
-                val directGo = Regex("""href=["'](https?://[^"']*?[?&]lp_go=[^"']*)["']""").find(html3)?.groupValues?.getOrNull(1)
+                val directGo = Regex("""href\s*[:=,(]\s*["'](https?://[^"']*?[?&]lp_go=[^"']*)["']""")
+                    .find(html3)?.groupValues?.getOrNull(1)?.replace("\\/", "/")
                 if (!directGo.isNullOrBlank()) return directGo
                 val directReplace = Regex("""location\.replace\(["']([^"']+)["']\)""").find(html3)?.groupValues?.getOrNull(1)
                 return directReplace?.replace("\\", "") ?: action2
             }
 
             val tokenName = scMatch.groupValues[1]
-            val tokenVal = scMatch.groupValues[2]
-            cookieMap[tokenName] = tokenVal
+            val usedEncode = scMatch.groupValues[2].isNotBlank()
+            val rawTokenVal = scMatch.groupValues[3].replace("\\/", "/")
+            val encodedTokenVal = if (usedEncode) {
+                URLEncoder.encode(rawTokenVal, "UTF-8").replace("+", "%20")
+            } else {
+                rawTokenVal
+            }
+            cookieMap[tokenName] = encodedTokenVal
             val origin2 = URI(action2).let { "${it.scheme}://${it.authority}" }
-            val lpGoUrl = "$origin2/?lp_go=$tokenName"
+            val explicitLpGo = Regex(
+                """setAttribute\(\s*["']href["']\s*,\s*["'](https?:[^"']*?[?&]lp_go=[^"']+)["']\s*\)"""
+            ).find(html3)?.groupValues?.getOrNull(1)?.replace("\\/", "/")
+            val lpGoUrl = explicitLpGo ?: "$origin2/?lp_go=$tokenName"
 
             // Step 4: GET lp_go URL
             val req4 = Request.Builder()
@@ -506,7 +812,7 @@ object MoviesModProvider {
                 .header("Referer", action2)
                 .apply { cookieHeader().takeIf { it.isNotBlank() }?.let { header("Cookie", it) } }
                 .build()
-            activeClient().newCall(req4).execute().use { resp ->
+            stepClient.newCall(req4).execute().use { resp ->
                 val finalUrl = resp.request.url.toString()
                 val html4 = resp.body?.string().orEmpty()
                 val redirectReplace = Regex("""location\.replace\(["']([^"']+)["']\)""").find(html4)?.groupValues?.getOrNull(1)
@@ -711,12 +1017,16 @@ object MoviesModProvider {
         return streams
     }
 
-    private fun fetchHtml(url: String, referer: String): String? {
+    private fun fetchHtml(
+        url: String,
+        referer: String,
+        allowInteractiveWaf: Boolean = (httpClientOverrideForTest == null)
+    ): String? {
         return ProviderCloudSupport.fetchHtmlWithWafFallback(
             url = url,
             referer = referer,
             client = activeClient(),
-            allowWafPrompt = (httpClientOverrideForTest == null)
+            allowWafPrompt = allowInteractiveWaf
         )
     }
 }

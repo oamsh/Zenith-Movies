@@ -12,11 +12,17 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
+import okhttp3.Call
+import okhttp3.Callback
 import okhttp3.Request
+import okhttp3.Response
+import java.io.IOException
 import java.net.URI
 import java.util.Locale
 import java.util.concurrent.TimeUnit
+import kotlin.coroutines.resume
 
 /**
  * NetOut Watchout Provider (`Watchout2025/api` HLS / Orion / BigBang / KissKH):
@@ -28,6 +34,7 @@ object NetOutProvider {
     private const val TAG = "NetOutProvider"
     private const val DEFAULT_SITE_BASE = "https://netout.pages.dev"
     private const val DEFAULT_WATCHOUT_RAW = "https://raw.githubusercontent.com/Watchout2025/api/refs/heads/main"
+    private const val DEFAULT_WATCHOUT_CDN_RAW = "https://raw.githubusercontent.com/Watchout2025/cdn/refs/heads/main"
     private const val DEFAULT_EV_DOMAIN = "https://1hyahuwewhyvwmq.mortgagerefinance.cfd"
 
     private data class WatchoutServer(
@@ -71,6 +78,9 @@ object NetOutProvider {
 
     private fun rawCatalogBase(): String =
         ProviderCloudSupport.getDynamicUrl("netout_catalog", DEFAULT_WATCHOUT_RAW).trimEnd('/')
+
+    private fun rawCdnBase(): String =
+        ProviderCloudSupport.getDynamicUrl("netout_cdn", DEFAULT_WATCHOUT_CDN_RAW).trimEnd('/')
 
     internal fun applyEvDomain(url: String, evOrigin: String): String {
         return runCatching {
@@ -168,25 +178,31 @@ object NetOutProvider {
 
         val siteOrigin = siteBase()
         val rawBase = rawCatalogBase()
-        val evDomain = fetchEvDomain(rawBase)
 
-        val candidatesAndSubs = coroutineScope {
+        val fetchedBundle = coroutineScope {
+            val evDeferred = async { fetchEvDomain(rawBase) }
             val subsDeferred = async { fetchWatchoutNativeSubs(rawBase, tmdbId, isTv, season, episode) }
             val candidatesDeferred = SERVERS.map { srv ->
                 async { fetchWatchoutCandidate(rawBase, srv, tmdbId, isTv, season, episode) }
             }
+            val evDomain = evDeferred.await()
             val subs = subsDeferred.await()
             val candidates = candidatesDeferred.awaitAll().filterNotNull().distinctBy { it.second }
-            candidates to subs
+            Triple(evDomain, candidates, subs)
         }
-        val (candidates, nativeSubs) = candidatesAndSubs
+        val (evDomain, candidates, nativeSubs) = fetchedBundle
         if (candidates.isEmpty()) return@withContext emptyList()
 
+        val seenUrls = java.util.Collections.synchronizedSet(HashSet<String>())
         val verifiedStreams = coroutineScope {
             candidates.map { (srv, rawUrl) ->
                 async {
-                    val stream = verifyCandidateStream(srv, rawUrl, evDomain, siteOrigin, title, nativeSubs)
-                    if (stream != null) onStreamFound(stream)
+                    val stream = kotlinx.coroutines.withTimeoutOrNull(4_500L) {
+                        verifyCandidateStream(srv, rawUrl, evDomain, siteOrigin, title, nativeSubs)
+                    }
+                    if (stream != null && seenUrls.add(stream.url)) {
+                        onStreamFound(stream)
+                    }
                     stream
                 }
             }.awaitAll().filterNotNull()
@@ -227,30 +243,41 @@ object NetOutProvider {
         episode: Int
     ): Pair<WatchoutServer, String>? {
         val sNum = season.coerceAtLeast(1)
-        val url = when {
-            srv.directManifest && !isTv -> "$rawBase/${srv.key}/movie/$tmdbId/master.m3u8"
-            srv.directManifest && isTv -> "$rawBase/${srv.key}/tv/$tmdbId/S$sNum/master.m3u8"
-            !isTv -> "$rawBase/${srv.key}/movie/$tmdbId"
-            else -> "$rawBase/${srv.key}/tv/$tmdbId/S$sNum.json"
+        val eNum = episode.coerceAtLeast(1)
+        val urlsToTry = when {
+            srv.directManifest && !isTv -> listOf(
+                "$rawBase/${srv.key}/movie/$tmdbId/master.m3u8",
+                "${rawCdnBase()}/movie/$tmdbId/master.m3u8"
+            )
+            srv.directManifest && isTv -> listOf(
+                "$rawBase/${srv.key}/tv/$tmdbId/S$sNum/master.m3u8",
+                "${rawCdnBase()}/$tmdbId/$sNum/$eNum/master.m3u8"
+            )
+            !isTv -> listOf("$rawBase/${srv.key}/movie/$tmdbId")
+            else -> listOf("$rawBase/${srv.key}/tv/$tmdbId/S$sNum.json")
         }
-        return runCatching {
-            val req = Request.Builder()
-                .url(url)
-                .header("User-Agent", ProviderCloudSupport.DESKTOP_USER_AGENT)
-                .build()
-            client.newCall(req).execute().use { resp ->
-                if (!resp.isSuccessful) return@use null
-                val body = resp.body?.string().orEmpty()
-                if (srv.directManifest) {
-                    if (body.contains("#EXTM3U")) srv to url else null
-                } else {
-                    extractWatchoutCandidateUrl(body, isTv, episode)?.let { srv to it }
+        for (url in urlsToTry) {
+            val found = runCatching {
+                val req = Request.Builder()
+                    .url(url)
+                    .header("User-Agent", ProviderCloudSupport.DESKTOP_USER_AGENT)
+                    .build()
+                client.newCall(req).execute().use { resp ->
+                    if (!resp.isSuccessful) return@use null
+                    val body = resp.body?.string().orEmpty()
+                    if (srv.directManifest) {
+                        if (body.contains("#EXTM3U")) srv to url else null
+                    } else {
+                        extractWatchoutCandidateUrl(body, isTv, episode)?.let { srv to it }
+                    }
                 }
-            }
-        }.getOrNull()
+            }.getOrNull()
+            if (found != null) return found
+        }
+        return null
     }
 
-    private fun verifyCandidateStream(
+    private suspend fun verifyCandidateStream(
         srv: WatchoutServer,
         rawUrl: String,
         evDomain: String,
@@ -352,24 +379,44 @@ object NetOutProvider {
         }.getOrDefault(emptyList())
     }
 
-    private fun fetchTextIfOk(url: String, headers: Map<String, String>): String? {
-        return runCatching {
+    private suspend fun fetchTextIfOk(url: String, headers: Map<String, String>): String? =
+        suspendCancellableCoroutine { cont ->
             val builder = Request.Builder().url(url)
             headers.forEach { (k, v) -> builder.header(k, v) }
-            client.newCall(builder.build()).execute().use { resp ->
-                if (!resp.isSuccessful) null else resp.body?.string()
-            }
-        }.getOrNull()
-    }
+            val call = client.newCall(builder.build())
+            cont.invokeOnCancellation { call.cancel() }
+            call.enqueue(object : Callback {
+                override fun onFailure(call: Call, e: IOException) {
+                    if (cont.isActive) cont.resume(null)
+                }
 
-    private fun isRangeReachable(url: String, headers: Map<String, String>): Boolean {
-        return runCatching {
+                override fun onResponse(call: Call, response: Response) {
+                    val body = response.use { resp ->
+                        if (!resp.isSuccessful) null else resp.body?.string()
+                    }
+                    if (cont.isActive) cont.resume(body)
+                }
+            })
+        }
+
+    private suspend fun isRangeReachable(url: String, headers: Map<String, String>): Boolean =
+        suspendCancellableCoroutine { cont ->
             val builder = Request.Builder().url(url).header("Range", "bytes=0-63")
             headers.forEach { (k, v) -> builder.header(k, v) }
-            client.newCall(builder.build()).execute().use { resp ->
-                (resp.isSuccessful || resp.code == 206) &&
-                    !resp.header("Content-Type").orEmpty().contains("text/html", true)
-            }
-        }.getOrDefault(false)
-    }
+            val call = client.newCall(builder.build())
+            cont.invokeOnCancellation { call.cancel() }
+            call.enqueue(object : Callback {
+                override fun onFailure(call: Call, e: IOException) {
+                    if (cont.isActive) cont.resume(false)
+                }
+
+                override fun onResponse(call: Call, response: Response) {
+                    val ok = response.use { resp ->
+                        (resp.isSuccessful || resp.code == 206) &&
+                            !resp.header("Content-Type").orEmpty().contains("text/html", true)
+                    }
+                    if (cont.isActive) cont.resume(ok)
+                }
+            })
+        }
 }

@@ -2,6 +2,9 @@ package com.oam.zenithmovies.data.provider
 
 import android.util.Log
 import androidx.media3.common.MimeTypes
+import com.google.gson.JsonArray
+import com.google.gson.JsonElement
+import com.google.gson.JsonObject
 import com.google.gson.JsonParser
 import com.oam.zenithmovies.streaming.model.StreamItem
 import com.oam.zenithmovies.streaming.model.StreamMediaType
@@ -13,12 +16,14 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.withContext
+import okhttp3.CookieJar
 import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
-import org.json.JSONObject
 import java.net.URLEncoder
 import java.security.MessageDigest
+import java.util.Collections
 import java.util.Locale
 import java.util.concurrent.TimeUnit
 import kotlin.math.abs
@@ -34,6 +39,12 @@ object FreekzProvider {
     private const val DEFAULT_API_BASE = "https://h5-api.aoneroom.com/wefeed-h5api-bff"
     private const val DEFAULT_HOST = "mzfi.me"
     private const val TOKEN_TTL_MS = 50L * 60L * 1000L
+    private val TOKEN_ENDPOINTS = listOf(
+        "/country-code",
+        "/vip/brief-info",
+        "/home?host=%s"
+    )
+    private val TOKEN_LOCK = Any()
 
     @Volatile
     private var cachedToken: String = ""
@@ -41,13 +52,19 @@ object FreekzProvider {
     private var tokenExpiresAtMs: Long = 0L
 
     @Volatile
+    internal var httpClientOverrideForTest: OkHttpClient? = null
+
+    @Volatile
     internal var extractionOverrideForTest:
         (suspend (title: String, year: String, isTv: Boolean, season: Int, episode: Int) -> List<StreamItem>)? = null
 
     internal fun resetForTest() {
         extractionOverrideForTest = null
-        cachedToken = ""
-        tokenExpiresAtMs = 0L
+        httpClientOverrideForTest = null
+        synchronized(TOKEN_LOCK) {
+            cachedToken = ""
+            tokenExpiresAtMs = 0L
+        }
     }
 
     private fun apiBase(): String =
@@ -59,12 +76,15 @@ object FreekzProvider {
             .removePrefix("http://")
             .trimEnd('/')
 
-    private val client by lazy {
+    private val defaultClient by lazy {
         ProviderCloudSupport.sharedProviderClient.newBuilder()
-            .connectTimeout(5, TimeUnit.SECONDS)
-            .readTimeout(6, TimeUnit.SECONDS)
+            .cookieJar(CookieJar.NO_COOKIES)
+            .connectTimeout(8, TimeUnit.SECONDS)
+            .readTimeout(10, TimeUnit.SECONDS)
             .build()
     }
+
+    private fun client(): OkHttpClient = httpClientOverrideForTest ?: defaultClient
 
     internal fun generateClientToken(epochSeconds: Long = System.currentTimeMillis() / 1000L): String {
         val reversed = epochSeconds.toString().reversed()
@@ -82,6 +102,42 @@ object FreekzProvider {
         val corner: String,
         val hasResource: Boolean
     )
+
+    internal fun parseTokenFromResponse(xUserHeader: String?, setCookieHeaders: List<String>): String {
+        if (!xUserHeader.isNullOrBlank()) {
+            val fromHeader = runCatching {
+                JsonParser.parseString(xUserHeader).asJsonObject
+                    .get("token")
+                    ?.takeIf { it.isJsonPrimitive }
+                    ?.asString
+                    ?.trim()
+            }.getOrNull().orEmpty()
+            if (fromHeader.isNotBlank()) return fromHeader
+        }
+        for (rawCookie in setCookieHeaders) {
+            val tokenPart = rawCookie.split(';')
+                .map { it.trim() }
+                .firstOrNull { it.startsWith("token=", ignoreCase = true) }
+                ?.substringAfter('=')
+                ?.trim()
+                .orEmpty()
+            if (tokenPart.isNotBlank()) return tokenPart
+        }
+        return ""
+    }
+
+    internal fun parseResolutionInt(elem: JsonElement?): Int {
+        if (elem == null || elem.isJsonNull || !elem.isJsonPrimitive) return 0
+        val prim = elem.asJsonPrimitive
+        if (prim.isNumber) {
+            return runCatching { prim.asInt }.getOrDefault(0)
+        }
+        val raw = runCatching { prim.asString.trim() }.getOrDefault("")
+        if (raw.isBlank()) return 0
+        if (raw.equals("4k", ignoreCase = true) || raw.equals("uhd", ignoreCase = true)) return 2160
+        val digits = Regex("""\d{3,4}""").find(raw)?.value ?: return 0
+        return digits.toIntOrNull() ?: 0
+    }
 
     internal fun parseSearchResponse(rawJson: String): List<SubjectCandidate> {
         val root = runCatching { JsonParser.parseString(rawJson).asJsonObject }.getOrNull() ?: return emptyList()
@@ -108,6 +164,20 @@ object FreekzProvider {
         return out
     }
 
+    internal fun buildSearchQueries(title: String): List<String> {
+        val trimmed = title.trim()
+        if (trimmed.isBlank()) return emptyList()
+        val out = LinkedHashSet<String>()
+        out.add(trimmed)
+        val noColon = trimmed.replace(Regex("""[:\-–]+"""), " ").replace(Regex("""\s+"""), " ").trim()
+        if (noColon.isNotBlank()) out.add(noColon)
+        val beforeColon = trimmed.substringBefore(':').trim()
+        if (beforeColon.length >= 3) out.add(beforeColon)
+        val noAmp = noColon.replace("&", "and").replace(Regex("""\s+"""), " ").trim()
+        if (noAmp.isNotBlank()) out.add(noAmp)
+        return out.toList()
+    }
+
     internal fun selectBestCandidates(
         items: List<SubjectCandidate>,
         targetTitle: String,
@@ -117,7 +187,11 @@ object FreekzProvider {
     ): List<SubjectCandidate> {
         if (items.isEmpty() || targetTitle.isBlank()) return emptyList()
         val cleanTarget = cleanWords(targetTitle)
-        val targetWords = cleanTarget.split(' ').filter { it.length > 1 }
+        val allTargetTokens = cleanTarget.split(' ').filter { it.isNotBlank() }
+        val significantTargetWords = allTargetTokens.filter {
+            (it.length > 1 && it !in STOPWORDS) || it.all(Char::isDigit)
+        }
+        val targetWords = significantTargetWords.ifEmpty { allTargetTokens }
         val targetSeq = extractSequelToken(cleanTarget)
         val metaYear = targetYear.trim().take(4).toIntOrNull() ?: 0
 
@@ -162,7 +236,7 @@ object FreekzProvider {
                 }
                 val itemYear = item.releaseDate.take(4).toIntOrNull()
                 if (metaYear > 0 && itemYear != null) {
-                    score += if (abs(itemYear - metaYear) <= 1) 250 else -650
+                    score += if (abs(itemYear - metaYear) <= 1) 250 else -350
                 }
             }
 
@@ -171,12 +245,14 @@ object FreekzProvider {
             } else if (candClean.startsWith(cleanTarget)) {
                 score += 320
             } else {
-                val matched = targetWords.count { w -> Regex("""\b${Regex.escape(w)}\b""", RegexOption.IGNORE_CASE).containsMatchIn(candClean) }
+                val matched = targetWords.count { w ->
+                    Regex("""\b${Regex.escape(w)}\b""", RegexOption.IGNORE_CASE).containsMatchIn(candClean)
+                }
                 if (targetWords.isNotEmpty() && matched.toDouble() / targetWords.size >= 0.6) {
-                    score += matched * 60
+                    score += matched * 80
                     val candCount = candClean.split(' ').count { it.isNotBlank() }
-                    if (candCount > targetWords.size + 1) {
-                        score -= ((candCount - targetWords.size) * 60).coerceAtMost(320)
+                    if (candCount > targetWords.size + 2) {
+                        score -= ((candCount - targetWords.size - 1) * 50).coerceAtMost(280)
                     }
                 } else {
                     continue
@@ -197,11 +273,13 @@ object FreekzProvider {
         originals.sortByDescending { it.second }
         dubs.sortByDescending { it.second }
 
-        val out = ArrayList<SubjectCandidate>(2)
-        originals.firstOrNull()?.let { out.add(it.first) }
-        dubs.firstOrNull()?.let { (dubItem, _) ->
+        val out = ArrayList<SubjectCandidate>(4)
+        originals.take(2).forEach { (item, _) ->
+            if (out.none { it.subjectId == item.subjectId }) out.add(item)
+        }
+        dubs.take(2).forEach { (dubItem, _) ->
             val dubClean = cleanWords(stripTags(dubItem.title))
-            if (out.isEmpty() || dubClean == cleanTarget || dubClean.startsWith(cleanTarget)) {
+            if (out.isEmpty() || dubClean == cleanTarget || dubClean.startsWith(cleanTarget) || targetWords.any { dubClean.contains(it) }) {
                 if (out.none { it.subjectId == dubItem.subjectId }) out.add(dubItem)
             }
         }
@@ -223,92 +301,152 @@ object FreekzProvider {
             return@withContext mocked
         }
 
-        val token = fetchSessionToken()
-        val items = searchSubjects(title, token)
-        val selected = selectBestCandidates(items, title, year, isTv, season)
-        if (selected.isEmpty()) return@withContext emptyList()
+        val token = fetchSessionToken(forceRefresh = false)
+        if (token.isBlank()) {
+            Log.w(TAG, "Unable to obtain Freekz StreamHub session token for '$title'")
+            return@withContext emptyList()
+        }
 
+        var selected: List<SubjectCandidate> = emptyList()
+        for (query in buildSearchQueries(title)) {
+            val items = searchSubjects(query, token)
+            selected = selectBestCandidates(items, title, year, isTv, season)
+            if (selected.isNotEmpty()) break
+        }
+        if (selected.isEmpty()) {
+            Log.d(TAG, "No matching candidates found on Freekz StreamHub for '$title'")
+            return@withContext emptyList()
+        }
+
+        val activeToken = cachedToken.ifBlank { token }
+        val emittedUrls = Collections.synchronizedSet(HashSet<String>())
         val allStreams = coroutineScope {
             selected.map { cand ->
                 async {
-                    fetchCandidateStreams(cand, token, title, year, isTv, season, episode)
+                    val found = fetchCandidateStreams(cand, activeToken, title, year, isTv, season, episode)
+                    found.forEach { item ->
+                        if (emittedUrls.add(item.url)) {
+                            onStreamFound(item)
+                        }
+                    }
+                    found
                 }
             }.awaitAll().flatten()
         }.distinctBy { it.url }
 
-        allStreams.forEach(onStreamFound)
         allStreams
     }
 
-    private fun fetchSessionToken(): String {
+    private fun invalidateToken(staleToken: String) {
+        synchronized(TOKEN_LOCK) {
+            if (cachedToken == staleToken) {
+                cachedToken = ""
+                tokenExpiresAtMs = 0L
+            }
+        }
+    }
+
+    private fun fetchSessionToken(forceRefresh: Boolean): String {
         val now = System.currentTimeMillis()
-        if (cachedToken.isNotBlank() && tokenExpiresAtMs > now + 60_000L) {
+        if (!forceRefresh && cachedToken.isNotBlank() && tokenExpiresAtMs > now + 60_000L) {
             return cachedToken
         }
+        synchronized(TOKEN_LOCK) {
+            val lockedNow = System.currentTimeMillis()
+            if (!forceRefresh && cachedToken.isNotBlank() && tokenExpiresAtMs > lockedNow + 60_000L) {
+                return cachedToken
+            }
+            val host = nativeHost()
+            val clientToken = generateClientToken()
+            for (endpointPattern in TOKEN_ENDPOINTS) {
+                val path = if (endpointPattern.contains("%s")) {
+                    endpointPattern.format(Locale.US, host)
+                } else {
+                    endpointPattern
+                }
+                val token = runCatching {
+                    val req = Request.Builder()
+                        .url("${apiBase()}$path")
+                        .header("Accept", "application/json, text/plain, */*")
+                        .header("User-Agent", ProviderCloudSupport.DESKTOP_USER_AGENT)
+                        .header("Referer", "https://$host/")
+                        .header("Origin", "https://$host")
+                        .header("X-Client-Info", """{"timezone":"Asia/Manila"}""")
+                        .header("X-Request-Lang", "en")
+                        .header("X-Client-Token", clientToken)
+                        .header("X-No-High-Risk-Restrict", "0")
+                        .header("X-Vip-Restrict", "0")
+                        .build()
+                    client().newCall(req).execute().use { resp ->
+                        if (!resp.isSuccessful) {
+                            Log.w(TAG, "Token endpoint $path returned HTTP ${resp.code}")
+                            return@use ""
+                        }
+                        parseTokenFromResponse(resp.header("x-user"), resp.headers("Set-Cookie"))
+                    }
+                }.onFailure { err ->
+                    Log.w(TAG, "Token endpoint $path failed: ${err.message}")
+                }.getOrDefault("")
+                if (token.isNotBlank()) {
+                    cachedToken = token
+                    tokenExpiresAtMs = lockedNow + TOKEN_TTL_MS
+                    return token
+                }
+            }
+            return ""
+        }
+    }
+
+    private fun searchSubjects(query: String, initialToken: String): List<SubjectCandidate> {
         val host = nativeHost()
-        return runCatching {
+        val encoded = URLEncoder.encode(query, "UTF-8")
+        val payloadJson = JsonObject().apply {
+            addProperty("keyword", query)
+            addProperty("page", 1)
+            addProperty("perPage", 15)
+            addProperty("subjectType", 0)
+        }.toString()
+
+        var activeToken = initialToken
+        repeat(2) { attempt ->
+            val body = payloadJson.toRequestBody("application/json; charset=utf-8".toMediaType())
             val req = Request.Builder()
-                .url("${apiBase()}/home?host=$host")
+                .url("${apiBase()}/subject/search")
+                .post(body)
                 .header("Accept", "application/json, text/plain, */*")
                 .header("User-Agent", ProviderCloudSupport.DESKTOP_USER_AGENT)
-                .header("Referer", "https://$host/")
+                .header("Referer", "https://$host/search-result?keyword=$encoded")
                 .header("Origin", "https://$host")
                 .header("X-Client-Info", """{"timezone":"Asia/Manila"}""")
                 .header("X-Request-Lang", "en")
-                .header("X-Client-Token", generateClientToken())
                 .header("X-No-High-Risk-Restrict", "0")
                 .header("X-Vip-Restrict", "0")
+                .apply { if (activeToken.isNotBlank()) header("Authorization", "Bearer $activeToken") }
                 .build()
-            client.newCall(req).execute().use { resp ->
-                if (!resp.isSuccessful) return@use ""
-                val xUser = resp.header("x-user").orEmpty()
-                if (xUser.isBlank()) return@use ""
-                val parsed = JSONObject(xUser).optString("token")
-                if (parsed.isNotBlank()) {
-                    cachedToken = parsed
-                    tokenExpiresAtMs = now + TOKEN_TTL_MS
+
+            val retryWithFreshToken = runCatching {
+                client().newCall(req).execute().use { resp ->
+                    val raw = resp.body?.string().orEmpty()
+                    if (resp.isSuccessful) {
+                        return parseSearchResponse(raw)
+                    }
+                    Log.w(TAG, "Search HTTP ${resp.code} for '$query': ${raw.take(180)}")
+                    if ((resp.code == 400 || resp.code == 401) && attempt == 0) {
+                        invalidateToken(activeToken)
+                        activeToken = fetchSessionToken(forceRefresh = true)
+                        return@use activeToken.isNotBlank()
+                    }
+                    false
                 }
-                parsed
-            }
-        }.getOrDefault("")
-    }
-
-    private fun searchSubjects(query: String, token: String): List<SubjectCandidate> {
-        val host = nativeHost()
-        val encoded = URLEncoder.encode(query, "UTF-8")
-        val body = JSONObject()
-            .put("keyword", query)
-            .put("page", 1)
-            .put("perPage", 15)
-            .put("subjectType", 0)
-            .toString()
-            .toRequestBody("application/json; charset=utf-8".toMediaType())
-
-        val req = Request.Builder()
-            .url("${apiBase()}/subject/search")
-            .post(body)
-            .header("Accept", "application/json, text/plain, */*")
-            .header("User-Agent", ProviderCloudSupport.DESKTOP_USER_AGENT)
-            .header("Referer", "https://$host/search-result?keyword=$encoded")
-            .header("Origin", "https://$host")
-            .header("X-Client-Info", """{"timezone":"Asia/Manila"}""")
-            .header("X-Request-Lang", "en")
-            .header("X-No-High-Risk-Restrict", "0")
-            .header("X-Vip-Restrict", "0")
-            .apply { if (token.isNotBlank()) header("Authorization", "Bearer $token") }
-            .build()
-
-        return runCatching {
-            client.newCall(req).execute().use { resp ->
-                if (!resp.isSuccessful) return emptyList()
-                parseSearchResponse(resp.body?.string().orEmpty())
-            }
-        }.getOrDefault(emptyList())
+            }.getOrDefault(false)
+            if (!retryWithFreshToken) return emptyList()
+        }
+        return emptyList()
     }
 
     private suspend fun fetchCandidateStreams(
         cand: SubjectCandidate,
-        token: String,
+        initialToken: String,
         mediaTitle: String,
         releaseYear: String,
         isTv: Boolean,
@@ -324,23 +462,37 @@ object FreekzProvider {
         val referer = "https://$host/spa/videoPlayPage/movies/${cand.detailPath.ifBlank { "item" }}?id=${cand.subjectId}&type=/movie/detail"
 
         fun executeGet(url: String): String? {
-            val req = Request.Builder()
-                .url(url)
-                .header("Accept", "application/json, text/plain, */*")
-                .header("User-Agent", ProviderCloudSupport.DESKTOP_USER_AGENT)
-                .header("Referer", referer)
-                .header("Origin", "https://$host")
-                .header("X-Client-Info", """{"timezone":"Asia/Manila"}""")
-                .header("X-Request-Lang", "en")
-                .header("X-No-High-Risk-Restrict", "0")
-                .header("X-Vip-Restrict", "0")
-                .apply { if (token.isNotBlank()) header("Authorization", "Bearer $token") }
-                .build()
-            return runCatching {
-                client.newCall(req).execute().use { resp ->
-                    if (resp.isSuccessful) resp.body?.string() else null
-                }
-            }.getOrNull()
+            var activeToken = cachedToken.ifBlank { initialToken }
+            repeat(2) { attempt ->
+                val req = Request.Builder()
+                    .url(url)
+                    .header("Accept", "application/json, text/plain, */*")
+                    .header("User-Agent", ProviderCloudSupport.DESKTOP_USER_AGENT)
+                    .header("Referer", referer)
+                    .header("Origin", "https://$host")
+                    .header("X-Client-Info", """{"timezone":"Asia/Manila"}""")
+                    .header("X-Request-Lang", "en")
+                    .header("X-No-High-Risk-Restrict", "0")
+                    .header("X-Vip-Restrict", "0")
+                    .apply { if (activeToken.isNotBlank()) header("Authorization", "Bearer $activeToken") }
+                    .build()
+                val result = runCatching {
+                    client().newCall(req).execute().use { resp ->
+                        val raw = resp.body?.string()
+                        if (resp.isSuccessful) {
+                            return raw
+                        }
+                        if ((resp.code == 400 || resp.code == 401) && attempt == 0) {
+                            invalidateToken(activeToken)
+                            activeToken = fetchSessionToken(forceRefresh = true)
+                            return@use activeToken.isNotBlank()
+                        }
+                        false
+                    }
+                }.getOrDefault(false)
+                if (!result) return null
+            }
+            return null
         }
 
         val playDeferred = async { executeGet(playUrl) }
@@ -389,7 +541,13 @@ object FreekzProvider {
             audioSourceText.contains("dual", true)
         val audioBadge = AudioLanguageDetector.buildAudioBadge(detectedLangs, audioSourceText)
 
-        fun appendStream(url: String, resolution: Int, serverLabel: String) {
+        fun appendStream(
+            url: String,
+            resolution: Int,
+            serverLabel: String,
+            mediaType: StreamMediaType = StreamMediaType.PROGRESSIVE,
+            mimeType: String = MimeTypes.VIDEO_MP4
+        ) {
             if (!url.startsWith("http", true) || !seenUrls.add(url)) return
             val quality = when {
                 resolution >= 2160 -> "4K"
@@ -400,8 +558,8 @@ object FreekzProvider {
                 StreamItem(
                     url = url,
                     headers = playbackHeaders,
-                    mediaType = StreamMediaType.PROGRESSIVE,
-                    mimeType = MimeTypes.VIDEO_MP4,
+                    mediaType = mediaType,
+                    mimeType = mimeType,
                     title = "$labelBase ${cand.title} [$quality]",
                     subtitles = subtitles.distinctBy { it.url },
                     providerId = "freekz",
@@ -411,23 +569,27 @@ object FreekzProvider {
                     audioInfo = audioBadge,
                     audioLanguages = detectedLangs,
                     isMultiAudio = isMulti,
-                    isDirectFile = true
+                    isDirectFile = mediaType == StreamMediaType.PROGRESSIVE
                 )
             )
         }
 
         if (!playRaw.isNullOrBlank()) {
             runCatching {
-                val arr = JsonParser.parseString(playRaw).asJsonObject
-                    .getAsJsonObject("data")
-                    ?.getAsJsonArray("streams")
+                val playData = JsonParser.parseString(playRaw).asJsonObject.getAsJsonObject("data")
+                val arr = playData?.getAsJsonArray("streams")
                 arr?.mapNotNull { it.takeIf { e -> e.isJsonObject }?.asJsonObject }
-                    ?.sortedByDescending { it.get("resolutions")?.takeIf { r -> !r.isJsonNull }?.asInt ?: 0 }
+                    ?.sortedByDescending { parseResolutionInt(it.get("resolutions")) }
                     ?.forEach { obj ->
                         val url = obj.get("url")?.takeIf { !it.isJsonNull }?.asString?.trim().orEmpty()
-                        val res = obj.get("resolutions")?.takeIf { !it.isJsonNull }?.asInt ?: 0
+                        val res = parseResolutionInt(obj.get("resolutions"))
                         appendStream(url, res, "StreamHub")
                     }
+
+                if (streams.isEmpty()) {
+                    parseAdaptiveArray(playData?.getAsJsonArray("hls"), StreamMediaType.HLS, MimeTypes.APPLICATION_M3U8, ::appendStream)
+                    parseAdaptiveArray(playData?.getAsJsonArray("dash"), StreamMediaType.DASH, MimeTypes.APPLICATION_MPD, ::appendStream)
+                }
             }
         }
 
@@ -437,10 +599,10 @@ object FreekzProvider {
                     .getAsJsonObject("data")
                     ?.getAsJsonArray("downloads")
                 arr?.mapNotNull { it.takeIf { e -> e.isJsonObject }?.asJsonObject }
-                    ?.sortedByDescending { it.get("resolution")?.takeIf { r -> !r.isJsonNull }?.asInt ?: 0 }
+                    ?.sortedByDescending { parseResolutionInt(it.get("resolution")) }
                     ?.forEach { obj ->
                         val url = obj.get("url")?.takeIf { !it.isJsonNull }?.asString?.trim().orEmpty()
-                        val res = obj.get("resolution")?.takeIf { !it.isJsonNull }?.asInt ?: 0
+                        val res = parseResolutionInt(obj.get("resolution"))
                         appendStream(url, res, "Fast-DL")
                     }
             }
@@ -450,6 +612,21 @@ object FreekzProvider {
             Log.i(TAG, "Resolved ${streams.size} stream(s) for '$mediaTitle' from Freekz StreamHub")
         }
         streams
+    }
+
+    private fun parseAdaptiveArray(
+        arr: JsonArray?,
+        mediaType: StreamMediaType,
+        mimeType: String,
+        appendStream: (String, Int, String, StreamMediaType, String) -> Unit
+    ) {
+        arr?.mapNotNull { it.takeIf { e -> e.isJsonObject }?.asJsonObject }
+            ?.sortedByDescending { parseResolutionInt(it.get("resolutions") ?: it.get("resolution")) }
+            ?.forEach { obj ->
+                val url = obj.get("url")?.takeIf { !it.isJsonNull }?.asString?.trim().orEmpty()
+                val res = parseResolutionInt(obj.get("resolutions") ?: obj.get("resolution"))
+                appendStream(url, res, "StreamHub", mediaType, mimeType)
+            }
     }
 
     private fun cleanWords(input: String): String =
@@ -478,6 +655,8 @@ object FreekzProvider {
             else -> tok.removePrefix("part").removePrefix("chapter")
         }
     }
+
+    private val STOPWORDS = setOf("the", "and", "of", "in", "on", "at", "to", "for", "an")
 
     private val DUB_HINT_REGEX = Regex(
         """hindi|dub|tamil|telugu|malayalam|kannada|bengali|marathi|punjabi|multi|dual|latino|spanish|french|arabic|russian""",
