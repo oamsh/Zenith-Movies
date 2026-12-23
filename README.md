@@ -369,3 +369,7 @@ Pushing a bumped `VERSION_CODE` and `VERSION_NAME` in `version.properties` to `m
 3. Builds and signs `ZenithMovies.apk` via `./gradlew assembleRelease` and verifies the APK signature with `apksigner`.
 4. Computes `checksums.txt` (`sha256sum`) and publishes `ZenithMovies.apk`, checksums, and `RELEASE_NOTES.md` to the GitHub Release.
 5. `update.json` is then updated with the verified release SHA-256 so existing app installations receive the OTA prompt automatically.
+
+---
+
+<p align="center"><strong>Made with ❤️ from Oam</strong></p>
