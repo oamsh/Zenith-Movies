@@ -22,9 +22,9 @@
   - [Stream Arbitration & AI Feedback Flow](#stream-arbitration--ai-feedback-flow)
   - [OTA Update & Remote Config Pipeline](#ota-update--remote-config-pipeline)
 - [File System Hierarchy](#file-system-hierarchy)
-- [Tech Stack & Dependencies](#tech-stack--dependencies)
+- [Stack](#stack)
 - [Provider & Extractor Ecosystem](#provider--extractor-ecosystem)
-- [Build Setup, CI/CD & Testing](#build-setup-cicd--testing)
+- [Build and Dev](#build-and-dev)
 
 ---
 
@@ -281,7 +281,21 @@ ZenithMovies/
 
 ---
 
-## Tech Stack & Dependencies
+## Stack
+
+<p align="left">
+
+[![Kotlin](https://img.shields.io/badge/Kotlin-2.2.10-7F52FF?style=for-the-badge&logo=kotlin&logoColor=white)](https://kotlinlang.org/)
+[![Jetpack Compose](https://img.shields.io/badge/Jetpack_Compose-2026.02.01-4285F4?style=for-the-badge&logo=jetpackcompose&logoColor=white)](https://developer.android.com/compose)
+[![Material 3](https://img.shields.io/badge/Material_3-Material_You-E50914?style=for-the-badge&logo=materialdesign&logoColor=white)](https://m3.material.io/)
+[![Media3 ExoPlayer](https://img.shields.io/badge/Media3_ExoPlayer-1.5.1-3DDC84?style=for-the-badge&logo=android&logoColor=black)](https://developer.android.com/media/media3)
+[![OkHttp](https://img.shields.io/badge/OkHttp-4.12.0-111111?style=for-the-badge&logo=square&logoColor=white)](https://square.github.io/okhttp/)
+[![Retrofit](https://img.shields.io/badge/Retrofit-2.11.0-48B983?style=for-the-badge&logo=square&logoColor=white)](https://square.github.io/retrofit/)
+[![Coil](https://img.shields.io/badge/Coil-2.7.0-00A6E9?style=for-the-badge&logo=kotlin&logoColor=white)](https://coil-kt.github.io/coil/)
+[![ML Kit](https://img.shields.io/badge/ML_Kit-Translate-FF6F00?style=for-the-badge&logo=google&logoColor=white)](https://developers.google.com/ml-kit)
+[![WorkManager](https://img.shields.io/badge/WorkManager-2.10.0-0F9D58?style=for-the-badge&logo=android&logoColor=white)](https://developer.android.com/topic/libraries/architecture/workmanager)
+
+</p>
 
 | Layer | Technology | Version | Role |
 | :--- | :--- | :--- | :--- |
@@ -339,27 +353,41 @@ Zenith Movies separates **Metadata Discovery** (TMDB + curated OTT feeds) from *
 
 ---
 
-## Build Setup, CI/CD & Testing
+## Build and Dev
 
-### Local Configuration
+0. Set up **Android Studio**, **JDK 17**, and **Android SDK (API 36)** if you haven't already. [Guide](https://developer.android.com/studio/install)
 
-1. Copy the template files in the repository root:
+1. Clone
+   ```bash
+   git clone https://github.com/oamsh/Zenith-Movies.git
+   ```
+   ```bash
+   cd Zenith-Movies
+   ```
+
+2. Configure API & SDK paths
    ```bash
    cp local.properties.example local.properties
-   cp keystore.properties.example keystore.properties   # optional: for local signed release builds
    ```
-2. Set `sdk.dir` and your `TMDB_API_KEY` inside `local.properties` (or pass `-PTMDB_API_KEY=...` / `TMDB_API_KEY` environment variable).
-3. Run verification & builds:
+   Set `sdk.dir` and `TMDB_API_KEY` inside `local.properties` (or pass `-PTMDB_API_KEY=...` / `TMDB_API_KEY` env var). Optionally copy `keystore.properties.example` to `keystore.properties` for local signed release builds.
+
+3. Run Unit Tests (`255` tests)
    ```bash
-   # Run full JVM unit test suite (255 tests across AI, providers, player, DNS, OTA & UI)
    ./gradlew testDebugUnitTest
+   ```
+   *(On Windows PowerShell use `.\gradlew.bat testDebugUnitTest`.)*
 
-   # Build Debug APK
+4. Dev (install & launch Debug build on a connected device/emulator)
+   ```bash
+   ./gradlew installDebug
+   ```
+
+5. Build Debug / Signed Release APK
+   ```bash
    ./gradlew assembleDebug
-
-   # Build Release APK (signed if keystore env/properties are configured)
    ./gradlew assembleRelease
    ```
+   Official Android app signing docs: [Sign your app](https://developer.android.com/studio/publish/app-signing)
 
 ### Automated GitHub Actions Release Pipeline
 
