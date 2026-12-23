@@ -9,6 +9,8 @@
 ## Table of Contents
 
 - [Overview](#overview)
+- [Stack](#stack)
+- [Build and Dev](#build-and-dev)
 - [Key Capabilities](#key-capabilities)
   - [On-Device AI Suite (Zero External APIs)](#on-device-ai-suite-zero-external-apis)
   - [Dual Streaming Architecture](#dual-streaming-architecture)
@@ -22,15 +24,92 @@
   - [Stream Arbitration & AI Feedback Flow](#stream-arbitration--ai-feedback-flow)
   - [OTA Update & Remote Config Pipeline](#ota-update--remote-config-pipeline)
 - [File System Hierarchy](#file-system-hierarchy)
-- [Stack](#stack)
 - [Provider & Extractor Ecosystem](#provider--extractor-ecosystem)
-- [Build and Dev](#build-and-dev)
 
 ---
 
 ## Overview
 
 **Zenith Movies** combines TMDB metadata discovery, artist/genre search, multi-provider parallel stream extraction, and curated OTT platform feeds inside an AMOLED-first Jetpack Compose interface. Rather than relying on backend proxy servers or paid cloud AI APIs, Zenith runs stream arbitration, reinforcement-learning server ranking, personalized recommendations, GPU video sharpening, subtitle translation, and encrypted DNS-over-HTTPS resolution **directly on the user's device**.
+
+---
+
+## Stack
+
+<p align="left">
+
+[![Kotlin](https://img.shields.io/badge/Kotlin-2.2.10-7F52FF?style=for-the-badge&logo=kotlin&logoColor=white)](https://kotlinlang.org/)
+[![Jetpack Compose](https://img.shields.io/badge/Jetpack_Compose-2026.02.01-4285F4?style=for-the-badge&logo=jetpackcompose&logoColor=white)](https://developer.android.com/compose)
+[![Material 3](https://img.shields.io/badge/Material_3-Material_You-E50914?style=for-the-badge&logo=materialdesign&logoColor=white)](https://m3.material.io/)
+[![Media3 ExoPlayer](https://img.shields.io/badge/Media3_ExoPlayer-1.5.1-3DDC84?style=for-the-badge&logo=android&logoColor=black)](https://developer.android.com/media/media3)
+[![OkHttp](https://img.shields.io/badge/OkHttp-4.12.0-111111?style=for-the-badge&logo=square&logoColor=white)](https://square.github.io/okhttp/)
+[![Retrofit](https://img.shields.io/badge/Retrofit-2.11.0-48B983?style=for-the-badge&logo=square&logoColor=white)](https://square.github.io/retrofit/)
+[![Coil](https://img.shields.io/badge/Coil-2.7.0-00A6E9?style=for-the-badge&logo=kotlin&logoColor=white)](https://coil-kt.github.io/coil/)
+[![ML Kit](https://img.shields.io/badge/ML_Kit-Translate-FF6F00?style=for-the-badge&logo=google&logoColor=white)](https://developers.google.com/ml-kit)
+[![WorkManager](https://img.shields.io/badge/WorkManager-2.10.0-0F9D58?style=for-the-badge&logo=android&logoColor=white)](https://developer.android.com/topic/libraries/architecture/workmanager)
+
+</p>
+
+| Layer | Technology | Version | Role |
+| :--- | :--- | :--- | :--- |
+| **Language & Build** | Kotlin / Android Gradle Plugin | `2.2.10` / `9.2.1` | 100% Kotlin codebase, Java 11 bytecode target |
+| **UI Toolkit** | Jetpack Compose BOM & Material 3 | `2026.02.01` | Declarative UI, animated transitions & dynamic theming |
+| **Optical Glass** | `io.github.kyant0:backdrop` | `1.0.6` | Real-time Liquid Glass lens blur & backdrop refraction |
+| **Video Engine** | AndroidX Media3 (`ExoPlayer`, `HLS`, `DASH`, `Effect`) | `1.5.1` | Adaptive streaming, custom DataSources & GL video effects |
+| **Codec Extension** | Jellyfin Media3 FFmpeg Decoder | `1.5.0+1` | Software decoding fallback for AC3/EAC3/DTS/multi-audio |
+| **Networking** | OkHttp + Retrofit + Gson | `4.12.0` / `2.11.0` / `2.10.1` | Connection pooling, DoH interception, REST & JSON parsing |
+| **HTML & Web** | Jsoup & AndroidX WebKit | `1.18.3` / `1.12.1` | Server-side parsing, headless embed sniffing & cookie sync |
+| **Images** | Coil Compose | `2.7.0` | Disk/memory image pipeline tuned by Performance Mode |
+| **On-Device ML** | Google ML Kit Translate | `17.0.3` | Offline subtitle translation with downloaded language models |
+| **Concurrency & Jobs** | Kotlin Coroutines & WorkManager | `1.8.1` / `2.10.0` | Structured parallel resolution & periodic OTA/config sync |
+| **Testing** | JUnit 4 & AndroidX Test | `4.13.2` / `1.3.0` | Pure JVM unit test suites across all architecture layers |
+
+---
+
+## Build and Dev
+
+0. Set up **Android Studio**, **JDK 17**, and **Android SDK (API 36)** if you haven't already. [Guide](https://developer.android.com/studio/install)
+
+1. Clone
+   ```bash
+   git clone https://github.com/oamsh/Zenith-Movies.git
+   ```
+   ```bash
+   cd Zenith-Movies
+   ```
+
+2. Configure API & SDK paths
+   ```bash
+   cp local.properties.example local.properties
+   ```
+   Set `sdk.dir` and `TMDB_API_KEY` inside `local.properties` (or pass `-PTMDB_API_KEY=...` / `TMDB_API_KEY` env var). Optionally copy `keystore.properties.example` to `keystore.properties` for local signed release builds.
+
+3. Run Unit Tests (`255` tests)
+   ```bash
+   ./gradlew testDebugUnitTest
+   ```
+   *(On Windows PowerShell use `.\gradlew.bat testDebugUnitTest`.)*
+
+4. Dev (install & launch Debug build on a connected device/emulator)
+   ```bash
+   ./gradlew installDebug
+   ```
+
+5. Build Debug / Signed Release APK
+   ```bash
+   ./gradlew assembleDebug
+   ./gradlew assembleRelease
+   ```
+   Official Android app signing docs: [Sign your app](https://developer.android.com/studio/publish/app-signing)
+
+### Automated GitHub Actions Release Pipeline
+
+Pushing a bumped `VERSION_CODE` and `VERSION_NAME` in `version.properties` to `master` (or pushing a `v*` tag) triggers `.github/workflows/android-build.yml`:
+1. Validates version metadata and signing secrets (`ANDROID_KEYSTORE_BASE64`, `TMDB_API_KEY`, store/key credentials).
+2. Runs `./gradlew testDebugUnitTest`.
+3. Builds and signs `ZenithMovies.apk` via `./gradlew assembleRelease` and verifies the APK signature with `apksigner`.
+4. Computes `checksums.txt` (`sha256sum`) and publishes `ZenithMovies.apk`, checksums, and `RELEASE_NOTES.md` to the GitHub Release.
+5. `update.json` is then updated with the verified release SHA-256 so existing app installations receive the OTA prompt automatically.
 
 ---
 
@@ -281,38 +360,6 @@ ZenithMovies/
 
 ---
 
-## Stack
-
-<p align="left">
-
-[![Kotlin](https://img.shields.io/badge/Kotlin-2.2.10-7F52FF?style=for-the-badge&logo=kotlin&logoColor=white)](https://kotlinlang.org/)
-[![Jetpack Compose](https://img.shields.io/badge/Jetpack_Compose-2026.02.01-4285F4?style=for-the-badge&logo=jetpackcompose&logoColor=white)](https://developer.android.com/compose)
-[![Material 3](https://img.shields.io/badge/Material_3-Material_You-E50914?style=for-the-badge&logo=materialdesign&logoColor=white)](https://m3.material.io/)
-[![Media3 ExoPlayer](https://img.shields.io/badge/Media3_ExoPlayer-1.5.1-3DDC84?style=for-the-badge&logo=android&logoColor=black)](https://developer.android.com/media/media3)
-[![OkHttp](https://img.shields.io/badge/OkHttp-4.12.0-111111?style=for-the-badge&logo=square&logoColor=white)](https://square.github.io/okhttp/)
-[![Retrofit](https://img.shields.io/badge/Retrofit-2.11.0-48B983?style=for-the-badge&logo=square&logoColor=white)](https://square.github.io/retrofit/)
-[![Coil](https://img.shields.io/badge/Coil-2.7.0-00A6E9?style=for-the-badge&logo=kotlin&logoColor=white)](https://coil-kt.github.io/coil/)
-[![ML Kit](https://img.shields.io/badge/ML_Kit-Translate-FF6F00?style=for-the-badge&logo=google&logoColor=white)](https://developers.google.com/ml-kit)
-[![WorkManager](https://img.shields.io/badge/WorkManager-2.10.0-0F9D58?style=for-the-badge&logo=android&logoColor=white)](https://developer.android.com/topic/libraries/architecture/workmanager)
-
-</p>
-
-| Layer | Technology | Version | Role |
-| :--- | :--- | :--- | :--- |
-| **Language & Build** | Kotlin / Android Gradle Plugin | `2.2.10` / `9.2.1` | 100% Kotlin codebase, Java 11 bytecode target |
-| **UI Toolkit** | Jetpack Compose BOM & Material 3 | `2026.02.01` | Declarative UI, animated transitions & dynamic theming |
-| **Optical Glass** | `io.github.kyant0:backdrop` | `1.0.6` | Real-time Liquid Glass lens blur & backdrop refraction |
-| **Video Engine** | AndroidX Media3 (`ExoPlayer`, `HLS`, `DASH`, `Effect`) | `1.5.1` | Adaptive streaming, custom DataSources & GL video effects |
-| **Codec Extension** | Jellyfin Media3 FFmpeg Decoder | `1.5.0+1` | Software decoding fallback for AC3/EAC3/DTS/multi-audio |
-| **Networking** | OkHttp + Retrofit + Gson | `4.12.0` / `2.11.0` / `2.10.1` | Connection pooling, DoH interception, REST & JSON parsing |
-| **HTML & Web** | Jsoup & AndroidX WebKit | `1.18.3` / `1.12.1` | Server-side parsing, headless embed sniffing & cookie sync |
-| **Images** | Coil Compose | `2.7.0` | Disk/memory image pipeline tuned by Performance Mode |
-| **On-Device ML** | Google ML Kit Translate | `17.0.3` | Offline subtitle translation with downloaded language models |
-| **Concurrency & Jobs** | Kotlin Coroutines & WorkManager | `1.8.1` / `2.10.0` | Structured parallel resolution & periodic OTA/config sync |
-| **Testing** | JUnit 4 & AndroidX Test | `4.13.2` / `1.3.0` | Pure JVM unit test suites across all architecture layers |
-
----
-
 ## Provider & Extractor Ecosystem
 
 Zenith Movies separates **Metadata Discovery** (TMDB + curated OTT feeds) from **Stream Resolution**. Providers execute concurrently through `StreamFastArbiter` and are user-orderable or toggleable in *Settings -> Stream Providers & Priority*:
@@ -350,53 +397,6 @@ Zenith Movies separates **Metadata Discovery** (TMDB + curated OTT feeds) from *
 3. **DNS-over-HTTPS Hardening (`AntiCensorshipDns`):** Bypasses ISP DNS hijacking cleanly via encrypted DoH endpoints with per-resolver live latency benchmarking.
 
 </details>
-
----
-
-## Build and Dev
-
-0. Set up **Android Studio**, **JDK 17**, and **Android SDK (API 36)** if you haven't already. [Guide](https://developer.android.com/studio/install)
-
-1. Clone
-   ```bash
-   git clone https://github.com/oamsh/Zenith-Movies.git
-   ```
-   ```bash
-   cd Zenith-Movies
-   ```
-
-2. Configure API & SDK paths
-   ```bash
-   cp local.properties.example local.properties
-   ```
-   Set `sdk.dir` and `TMDB_API_KEY` inside `local.properties` (or pass `-PTMDB_API_KEY=...` / `TMDB_API_KEY` env var). Optionally copy `keystore.properties.example` to `keystore.properties` for local signed release builds.
-
-3. Run Unit Tests (`255` tests)
-   ```bash
-   ./gradlew testDebugUnitTest
-   ```
-   *(On Windows PowerShell use `.\gradlew.bat testDebugUnitTest`.)*
-
-4. Dev (install & launch Debug build on a connected device/emulator)
-   ```bash
-   ./gradlew installDebug
-   ```
-
-5. Build Debug / Signed Release APK
-   ```bash
-   ./gradlew assembleDebug
-   ./gradlew assembleRelease
-   ```
-   Official Android app signing docs: [Sign your app](https://developer.android.com/studio/publish/app-signing)
-
-### Automated GitHub Actions Release Pipeline
-
-Pushing a bumped `VERSION_CODE` and `VERSION_NAME` in `version.properties` to `master` (or pushing a `v*` tag) triggers `.github/workflows/android-build.yml`:
-1. Validates version metadata and signing secrets (`ANDROID_KEYSTORE_BASE64`, `TMDB_API_KEY`, store/key credentials).
-2. Runs `./gradlew testDebugUnitTest`.
-3. Builds and signs `ZenithMovies.apk` via `./gradlew assembleRelease` and verifies the APK signature with `apksigner`.
-4. Computes `checksums.txt` (`sha256sum`) and publishes `ZenithMovies.apk`, checksums, and `RELEASE_NOTES.md` to the GitHub Release.
-5. `update.json` is then updated with the verified release SHA-256 so existing app installations receive the OTA prompt automatically.
 
 ---
 
