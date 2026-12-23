@@ -2,6 +2,12 @@ package com.oam.zenithmovies.data.provider
 
 import androidx.media3.common.MimeTypes
 import com.oam.zenithmovies.streaming.model.StreamMediaType
+import kotlinx.coroutines.runBlocking
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.OkHttpClient
+import okhttp3.Protocol
+import okhttp3.Response
+import okhttp3.ResponseBody.Companion.toResponseBody
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
@@ -13,6 +19,7 @@ class NewFastProvidersTest {
     @After
     fun tearDown() {
         MultiProviderResolver.clearAllEmbedProbeStateForTest()
+        VidVaultProvider.resetForTest()
     }
 
     @Test
@@ -273,5 +280,74 @@ class NewFastProvidersTest {
         assertEquals(StreamMediaType.HLS, streams[0].mediaType)
         assertTrue(streams[0].isMultiAudio)
         assertEquals(1, streams[0].subtitles.size)
+    }
+
+    @Test
+    fun vidVaultBuildsEndpointsParsesMkvAndExtractsEndToEnd() = runBlocking {
+        assertEquals(
+            "https://vidvault.to/api/movie/27205",
+            VidVaultProvider.buildApiUrl(27205, isTv = false, season = 1, episode = 1, baseUrl = "https://vidvault.to")
+        )
+        assertEquals(
+            "https://vidvault.to/api/tv/66732/1/2",
+            VidVaultProvider.buildApiUrl(66732, isTv = true, season = 1, episode = 2, baseUrl = "https://vidvault.to")
+        )
+
+        val apiJson = """
+            {
+              "files": [
+                {
+                  "country": "US",
+                  "size": "1.40 GB",
+                  "url": "https://mkv.wt1zl0r2ox.workers.dev/file5/d/low720",
+                  "quality": "720p",
+                  "language": "English"
+                },
+                {
+                  "country": "US",
+                  "size": "3.41 GB",
+                  "url": "https://mkv.wt1zl0r2ox.workers.dev/file5/d/hi1080",
+                  "quality": "1080p",
+                  "language": "Hindi. English."
+                }
+              ]
+            }
+        """.trimIndent()
+        val parsed = VidVaultProvider.parseApiJson(apiJson, "Inception", "https://vidvault.to")
+        assertEquals(2, parsed.size)
+        // Highest quality sorted first
+        assertEquals("1080p", parsed[0].qualityBadge)
+        assertEquals("720p", parsed[1].qualityBadge)
+        assertEquals("vidvault", parsed[0].providerId)
+        assertEquals("VidVault 1080p (3.41 GB)", parsed[0].serverName)
+        assertEquals(MimeTypes.VIDEO_MATROSKA, parsed[0].mimeType)
+        assertEquals(StreamMediaType.PROGRESSIVE, parsed[0].mediaType)
+        assertTrue(parsed[0].isDirectFile)
+        assertTrue(parsed[0].isMultiAudio)
+
+        VidVaultProvider.httpClientOverrideForTest = OkHttpClient.Builder()
+            .addInterceptor { chain ->
+                Response.Builder()
+                    .request(chain.request())
+                    .protocol(Protocol.HTTP_1_1)
+                    .code(200)
+                    .message("OK")
+                    .body(apiJson.toResponseBody("application/json; charset=utf-8".toMediaType()))
+                    .build()
+            }
+            .build()
+
+        val emitted = mutableListOf<String>()
+        val extracted = VidVaultProvider.extractStreams(
+            tmdbId = 27205,
+            title = "Inception",
+            isTv = false,
+            season = 1,
+            episode = 1,
+            onStreamFound = { emitted.add(it.url) }
+        )
+        assertEquals(2, extracted.size)
+        assertEquals(2, emitted.size)
+        assertEquals("https://mkv.wt1zl0r2ox.workers.dev/file5/d/hi1080", extracted.first().url)
     }
 }

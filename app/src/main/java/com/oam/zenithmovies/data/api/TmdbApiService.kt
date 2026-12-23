@@ -159,6 +159,20 @@ interface TmdbApiService {
         @Query("api_key") apiKey: String = TMDB_API_KEY
     ): TmdbExternalIdsDto
 
+    @GET("movie/{movie_id}/images")
+    suspend fun getMovieImages(
+        @Path("movie_id") movieId: Int,
+        @Query("api_key") apiKey: String = TMDB_API_KEY,
+        @Query("include_image_language") includeImageLanguage: String = "en,hi,null"
+    ): TmdbImagesDto
+
+    @GET("tv/{tv_id}/images")
+    suspend fun getTvImages(
+        @Path("tv_id") tvId: Int,
+        @Query("api_key") apiKey: String = TMDB_API_KEY,
+        @Query("include_image_language") includeImageLanguage: String = "en,hi,null"
+    ): TmdbImagesDto
+
     companion object {
         val TMDB_API_KEY: String get() = BuildConfig.TMDB_API_KEY
         const val BASE_URL = "https://api.themoviedb.org/3/"

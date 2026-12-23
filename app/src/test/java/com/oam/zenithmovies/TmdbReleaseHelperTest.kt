@@ -1,9 +1,12 @@
 package com.oam.zenithmovies
 
 import com.oam.zenithmovies.data.api.MovieDetailsDto
+import com.oam.zenithmovies.data.api.TmdbImageItemDto
+import com.oam.zenithmovies.data.api.TmdbImagesDto
 import com.oam.zenithmovies.data.api.TmdbReleaseHelper
 import com.oam.zenithmovies.data.api.TvDetailsDto
 import com.oam.zenithmovies.data.api.TvEpisodeDto
+import com.oam.zenithmovies.data.api.selectDetailsPosterUrls
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -140,5 +143,89 @@ class TmdbReleaseHelperTest {
         assertEquals("2027", TmdbReleaseHelper.formatDisplayDate("2027"))
         assertFalse(TmdbReleaseHelper.isFutureDate("2026-12-05", fixedToday))
         assertFalse(TmdbReleaseHelper.isFutureDate("invalid-date", fixedToday))
+    }
+
+    @Test
+    fun galleryPosterUrlsDeduplicatesRanksAndStaysSingleWhenNoExtraPostersExist() {
+        val movieWithMultiple = MovieDetailsDto(
+            id = 27205,
+            title = "Inception",
+            overview = null,
+            posterPath = "/primary.jpg",
+            backdropPath = "/backdrop.jpg",
+            releaseDate = "2010-07-15",
+            voteAverage = 8.4,
+            runtime = 148,
+            tagline = null,
+            originalLanguage = "en",
+            images = TmdbImagesDto(
+                posters = listOf(
+                    // Duplicate of primary poster should be skipped
+                    TmdbImageItemDto("/primary.jpg", iso6391 = "en", aspectRatio = 0.667, voteAverage = 9.0, voteCount = 200),
+                    // SVG or landscape ratio should be ignored
+                    TmdbImageItemDto("/vector.svg", iso6391 = "en", aspectRatio = 0.667, voteAverage = 8.0, voteCount = 50),
+                    TmdbImageItemDto("/wide.jpg", iso6391 = "en", aspectRatio = 1.778, voteAverage = 9.0, voteCount = 50),
+                    // Lower-ranked foreign vs higher-ranked English/textless
+                    TmdbImageItemDto("/alt_fr.jpg", iso6391 = "fr", aspectRatio = 0.667, voteAverage = 8.5, voteCount = 100),
+                    TmdbImageItemDto("/alt_textless.jpg", iso6391 = null, aspectRatio = 0.667, voteAverage = 7.5, voteCount = 40),
+                    TmdbImageItemDto("/alt_en.jpg", iso6391 = "en", aspectRatio = 0.667, voteAverage = 8.2, voteCount = 90)
+                ),
+                backdrops = listOf(
+                    TmdbImageItemDto("/bd2.jpg", iso6391 = null, aspectRatio = 1.778, voteAverage = 8.0, voteCount = 10)
+                )
+            )
+        )
+
+        val movieGallery = movieWithMultiple.galleryPosterUrls
+        assertEquals(
+            listOf(
+                "https://image.tmdb.org/t/p/w780/primary.jpg",
+                "https://image.tmdb.org/t/p/w780/alt_en.jpg",
+                "https://image.tmdb.org/t/p/w780/alt_textless.jpg",
+                "https://image.tmdb.org/t/p/w780/alt_fr.jpg"
+            ),
+            movieGallery
+        )
+
+        // Single poster without extras remains size == 1 (does NOT cycle into backdrops)
+        val tvSinglePoster = TvDetailsDto(
+            id = 103516,
+            name = "Panchayat",
+            overview = null,
+            posterPath = "/only.jpg",
+            backdropPath = "/bd.jpg",
+            firstAirDate = "2020-04-03",
+            voteAverage = 8.9,
+            images = TmdbImagesDto(
+                posters = listOf(
+                    TmdbImageItemDto("/only.jpg", iso6391 = "hi", aspectRatio = 0.667)
+                ),
+                backdrops = listOf(
+                    TmdbImageItemDto("/bd_extra.jpg", iso6391 = null, aspectRatio = 1.778)
+                )
+            )
+        )
+        assertEquals(listOf("https://image.tmdb.org/t/p/w780/only.jpg"), tvSinglePoster.galleryPosterUrls)
+
+        // Respects maxCount cap and full URL inputs
+        val capped = selectDetailsPosterUrls(
+            primaryPosterPath = "https://image.tmdb.org/t/p/w500/primary.jpg",
+            fallbackBackdropPath = null,
+            images = TmdbImagesDto(
+                posters = listOf(
+                    TmdbImageItemDto("/primary.jpg", iso6391 = "en", aspectRatio = 0.667),
+                    TmdbImageItemDto("/p2.jpg", iso6391 = "en", aspectRatio = 0.667),
+                    TmdbImageItemDto("/p3.jpg", iso6391 = "en", aspectRatio = 0.667)
+                )
+            ),
+            maxCount = 2
+        )
+        assertEquals(
+            listOf(
+                "https://image.tmdb.org/t/p/w500/primary.jpg",
+                "https://image.tmdb.org/t/p/w780/p2.jpg"
+            ),
+            capped
+        )
     }
 }

@@ -66,7 +66,11 @@ import com.oam.zenithmovies.data.provider.vega.VegaProviderRepository
 import com.oam.zenithmovies.data.repository.AmbientBackdropPreferenceManager
 import com.oam.zenithmovies.data.repository.CatalogProviderManager
 import com.oam.zenithmovies.streaming.model.StreamItem
+import com.oam.zenithmovies.data.api.TmdbApiService
+import com.oam.zenithmovies.data.api.TmdbImagesDto
+import com.oam.zenithmovies.data.api.selectDetailsPosterUrls
 import com.oam.zenithmovies.ui.common.AmbientPosterBackdropContainer
+import com.oam.zenithmovies.ui.common.DetailsPosterSlideshow
 import com.oam.zenithmovies.ui.common.DetailsScreenSkeleton
 import com.oam.zenithmovies.ui.common.HeroBottomAmbientScrim
 import com.oam.zenithmovies.ui.common.LiquidGlassIconButton
@@ -357,9 +361,39 @@ fun ProviderDetailsScreen(
     val resolvedTitle = info?.title?.ifBlank { initialTitle } ?: initialTitle
     val resolvedPoster = info?.posterUrl?.ifBlank { initialPosterUrl } ?: initialPosterUrl
     val resolvedBackdrop = info?.backdropUrl?.ifBlank { resolvedPoster } ?: resolvedPoster
+    val tmdbIdForGallery = info?.tmdbId
+    val isTvForGallery = info?.isTv == true || info?.linkList?.any { !it.episodesLink.isNullOrBlank() } == true
+    var tmdbGalleryImages by remember(tmdbIdForGallery, isTvForGallery) { mutableStateOf<TmdbImagesDto?>(null) }
+
+    LaunchedEffect(tmdbIdForGallery, isTvForGallery) {
+        val tid = tmdbIdForGallery ?: return@LaunchedEffect
+        if (tid <= 0) return@LaunchedEffect
+        tmdbGalleryImages = withContext(Dispatchers.IO) {
+            runCatching {
+                if (isTvForGallery) TmdbApiService.instance.getTvImages(tid)
+                else TmdbApiService.instance.getMovieImages(tid)
+            }.getOrNull()
+        }
+    }
+
+    val providerGalleryUrls = remember(resolvedPoster, resolvedBackdrop, tmdbGalleryImages) {
+        val selected = selectDetailsPosterUrls(
+            primaryPosterPath = resolvedPoster.takeIf { it.isNotBlank() },
+            fallbackBackdropPath = resolvedBackdrop.takeIf { it.isNotBlank() },
+            images = tmdbGalleryImages
+        )
+        if (selected.size > 1) {
+            selected
+        } else {
+            listOfNotNull(resolvedBackdrop.takeIf { it.isNotBlank() } ?: resolvedPoster.takeIf { it.isNotBlank() })
+        }
+    }
+    var activeHeroImage by remember(providerGalleryUrls) {
+        mutableStateOf(providerGalleryUrls.firstOrNull() ?: resolvedBackdrop.takeIf { it.isNotBlank() } ?: resolvedPoster.takeIf { it.isNotBlank() })
+    }
 
     AmbientPosterBackdropContainer(
-        imageUrl = resolvedBackdrop.takeIf { it.isNotBlank() } ?: resolvedPoster.takeIf { it.isNotBlank() },
+        imageUrl = activeHeroImage,
         config = ambientConfig,
         heroHeight = 430.dp,
         scrollOffsetPx = { scrollState.value },
@@ -405,18 +439,18 @@ fun ProviderDetailsScreen(
                         .height(430.dp)
                         .layerBackdrop(heroBackdrop)
                 ) {
-                    AsyncImage(
-                        model = resolvedBackdrop.takeIf { it.isNotBlank() },
+                    DetailsPosterSlideshow(
+                        posterUrls = providerGalleryUrls,
                         contentDescription = resolvedTitle,
-                        contentScale = ContentScale.Crop,
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .detailsPosterScrollEffect(
-                                scrollState = scrollState,
-                                heroHeight = 430.dp,
-                                performanceMode = zenithColors.performanceMode
-                            )
-                            .heroAmbientEdgeFade(ambientConfig.enabled)
+                        scrollState = scrollState,
+                        heroHeight = 430.dp,
+                        ambientEnabled = ambientConfig.enabled,
+                        performanceMode = zenithColors.performanceMode,
+                        onActivePosterChanged = { nextUrl ->
+                            if (!nextUrl.isNullOrBlank()) {
+                                activeHeroImage = nextUrl
+                            }
+                        }
                     )
                     Box(
                         modifier = Modifier

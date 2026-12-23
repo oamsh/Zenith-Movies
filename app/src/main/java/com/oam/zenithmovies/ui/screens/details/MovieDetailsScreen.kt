@@ -75,6 +75,7 @@ import com.oam.zenithmovies.data.repository.AmbientBackdropPreferenceManager
 import com.oam.zenithmovies.data.repository.WatchProgressItem
 import com.oam.zenithmovies.data.repository.WatchProgressRepository
 import com.oam.zenithmovies.ui.common.AmbientPosterBackdropContainer
+import com.oam.zenithmovies.ui.common.DetailsPosterSlideshow
 import com.oam.zenithmovies.ui.common.DetailsScreenSkeleton
 import com.oam.zenithmovies.ui.common.HeroBottomAmbientScrim
 import com.oam.zenithmovies.ui.common.LiquidGlassIconButton
@@ -410,10 +411,15 @@ fun MovieDetailsScreen(
     }
     val currentRelease = availableReleases.getOrNull(selectedReleaseIndex) ?: availableReleases.firstOrNull()
 
+    val galleryPosterUrls = remember(details) { details.galleryPosterUrls }
+    var activePosterUrl by remember(details.id, galleryPosterUrls) {
+        mutableStateOf(galleryPosterUrls.firstOrNull() ?: details.fullPosterUrl ?: details.fullBackdropUrl)
+    }
+
     val modalBackdrop = rememberLayerBackdrop()
     Box(modifier = Modifier.fillMaxSize()) {
         AmbientPosterBackdropContainer(
-            imageUrl = details.fullPosterUrl ?: details.fullBackdropUrl,
+            imageUrl = activePosterUrl ?: details.fullPosterUrl ?: details.fullBackdropUrl,
             config = ambientConfig,
             heroHeight = 450.dp,
             scrollOffsetPx = { scrollState.value },
@@ -440,19 +446,18 @@ fun MovieDetailsScreen(
                     .fillMaxSize()
                     .layerBackdrop(posterBackdrop)
             ) {
-                AsyncImage(
-                    model = details.fullPosterUrl ?: details.fullBackdropUrl,
+                DetailsPosterSlideshow(
+                    posterUrls = galleryPosterUrls,
                     contentDescription = details.title,
-                    contentScale = ContentScale.Crop,
-                    alignment = Alignment.TopCenter,
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .detailsPosterScrollEffect(
-                            scrollState = scrollState,
-                            heroHeight = 450.dp,
-                            performanceMode = ZenithTheme.colors.performanceMode
-                        )
-                        .heroAmbientEdgeFade(ambientConfig.enabled)
+                    scrollState = scrollState,
+                    heroHeight = 450.dp,
+                    ambientEnabled = ambientConfig.enabled,
+                    performanceMode = ZenithTheme.colors.performanceMode,
+                    onActivePosterChanged = { nextUrl ->
+                        if (!nextUrl.isNullOrBlank()) {
+                            activePosterUrl = nextUrl
+                        }
+                    }
                 )
 
                 // Top status bar gradient scrim for clear Back button visibility

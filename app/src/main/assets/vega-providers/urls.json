@@ -210,5 +210,9 @@
   "ExtraFlix": {
     "name": "ExtraFlix",
     "url": "https://e15.extraflix.mobi"
+  },
+  "vidvault": {
+    "name": "VidVault",
+    "url": "https://vidvault.to"
   }
 }

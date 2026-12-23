@@ -169,6 +169,7 @@ class VegaParityEnhancementsTest {
                 "hdhub4u",
                 "moviesmod",
                 "freekz",
+                "vidvault",
                 "castle",
                 "cinejoy",
                 "movy",

@@ -9,6 +9,7 @@ import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -35,7 +36,6 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.OndemandVideo
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.Text
@@ -58,6 +58,8 @@ import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.positionInParent
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.res.painterResource
+import com.oam.zenithmovies.R
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -1033,11 +1035,10 @@ fun WatchTrailerPillButton(
             .padding(horizontal = 18.dp)
             .height(48.dp)
     ) {
-        Icon(
-            imageVector = Icons.Default.OndemandVideo,
+        Image(
+            painter = painterResource(id = R.drawable.ic_youtube_red),
             contentDescription = label,
-            tint = contentTint,
-            modifier = Modifier.size(20.dp)
+            modifier = Modifier.size(width = 24.dp, height = 17.dp)
         )
         Spacer(modifier = Modifier.width(8.dp))
         Text(

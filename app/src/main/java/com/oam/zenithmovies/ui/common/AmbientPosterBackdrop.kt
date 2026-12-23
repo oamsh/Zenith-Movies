@@ -2,11 +2,21 @@ package com.oam.zenithmovies.ui.common
 
 import android.graphics.drawable.BitmapDrawable
 import android.os.Build
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.ContentTransform
+import androidx.compose.animation.EnterTransition
+import androidx.compose.animation.ExitTransition
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
@@ -16,9 +26,11 @@ import androidx.compose.foundation.layout.offset
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.BlurredEdgeTreatment
 import androidx.compose.ui.draw.alpha
@@ -38,12 +50,14 @@ import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import coil.Coil
 import coil.compose.AsyncImage
+import coil.imageLoader
 import coil.request.ImageRequest
 import coil.request.SuccessResult
 import com.kyant.backdrop.backdrops.LayerBackdrop
 import com.kyant.backdrop.backdrops.layerBackdrop
 import com.kyant.backdrop.backdrops.rememberLayerBackdrop
 import com.oam.zenithmovies.data.repository.AmbientBackdropConfig
+import kotlinx.coroutines.delay
 import java.util.Collections
 import java.util.LinkedHashMap
 import kotlin.math.PI
@@ -571,5 +585,105 @@ fun AmbientPosterBackdropContainer(
                 .layerBackdrop(backdrop)
         )
         content(backdrop)
+    }
+}
+
+private fun detailsPosterTransition(performanceMode: Boolean): ContentTransform {
+    if (performanceMode) {
+        return EnterTransition.None togetherWith ExitTransition.None
+    }
+    val enter = scaleIn(
+        initialScale = 1.06f,
+        animationSpec = tween(durationMillis = 820, easing = FastOutSlowInEasing)
+    ) + fadeIn(animationSpec = tween(durationMillis = 780, easing = FastOutSlowInEasing))
+    val exit = scaleOut(
+        targetScale = 1.015f,
+        animationSpec = tween(durationMillis = 600, easing = FastOutSlowInEasing)
+    ) + fadeOut(animationSpec = tween(durationMillis = 580))
+    return enter.togetherWith(exit)
+}
+
+/**
+ * Displays a movie or TV show detail poster that cycles automatically every [intervalMs] (default 5s)
+ * with a smooth cross-zoom/fade transition whenever multiple distinct posters exist.
+ * Renders statically with no page indicators/dots when only a single poster is available.
+ */
+@Composable
+fun DetailsPosterSlideshow(
+    posterUrls: List<String>,
+    contentDescription: String,
+    scrollState: ScrollState,
+    heroHeight: Dp,
+    ambientEnabled: Boolean,
+    performanceMode: Boolean,
+    intervalMs: Long = 5_000L,
+    onActivePosterChanged: (String?) -> Unit = {},
+    modifier: Modifier = Modifier
+) {
+    val context = LocalContext.current
+    val safeUrls = remember(posterUrls) { posterUrls.filter { it.isNotBlank() }.distinct() }
+    var activeIndex by remember(safeUrls) { mutableIntStateOf(0) }
+    val safeIndex = if (safeUrls.isNotEmpty()) activeIndex.coerceIn(0, safeUrls.lastIndex) else 0
+    val activeUrl = safeUrls.getOrNull(safeIndex)
+
+    LaunchedEffect(activeUrl) {
+        onActivePosterChanged(activeUrl)
+    }
+
+    LaunchedEffect(safeUrls, safeIndex) {
+        if (safeUrls.size > 1) {
+            val nextUrl = safeUrls[(safeIndex + 1) % safeUrls.size]
+            context.imageLoader.enqueue(
+                ImageRequest.Builder(context)
+                    .data(nextUrl)
+                    .allowHardware(true)
+                    .build()
+            )
+        }
+    }
+
+    LaunchedEffect(safeUrls, intervalMs) {
+        if (safeUrls.size > 1) {
+            while (true) {
+                delay(intervalMs)
+                activeIndex = (activeIndex + 1) % safeUrls.size
+            }
+        }
+    }
+
+    Box(
+        modifier = modifier
+            .fillMaxSize()
+            .detailsPosterScrollEffect(
+                scrollState = scrollState,
+                heroHeight = heroHeight,
+                performanceMode = performanceMode
+            )
+            .heroAmbientEdgeFade(ambientEnabled)
+    ) {
+        if (safeUrls.size <= 1) {
+            AsyncImage(
+                model = activeUrl,
+                contentDescription = contentDescription,
+                contentScale = ContentScale.Crop,
+                alignment = Alignment.TopCenter,
+                modifier = Modifier.fillMaxSize()
+            )
+        } else {
+            AnimatedContent(
+                targetState = safeIndex,
+                transitionSpec = { detailsPosterTransition(performanceMode) },
+                label = "DetailsPosterSlideshow",
+                modifier = Modifier.fillMaxSize()
+            ) { page ->
+                AsyncImage(
+                    model = safeUrls[page],
+                    contentDescription = contentDescription,
+                    contentScale = ContentScale.Crop,
+                    alignment = Alignment.TopCenter,
+                    modifier = Modifier.fillMaxSize()
+                )
+            }
+        }
     }
 }

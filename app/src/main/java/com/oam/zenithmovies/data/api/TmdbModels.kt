@@ -168,6 +168,14 @@ data class MovieDetailsDto(
     val fullLogoUrl: String?
         get() = selectBestLogoUrl(images?.logos)
 
+    val galleryPosterUrls: List<String>
+        get() = selectDetailsPosterUrls(
+            primaryPosterPath = posterPath,
+            fallbackBackdropPath = backdropPath,
+            images = images,
+            originalLanguage = originalLanguage
+        )
+
     val certification: String
         get() {
             val results = releaseDates?.results.orEmpty()
@@ -234,6 +242,83 @@ internal fun selectBestLogoUrl(logos: List<TmdbImageItemDto>?): String? {
     ).firstOrNull()
 
     return best?.filePath?.let { "https://image.tmdb.org/t/p/w500$it" }
+}
+
+private fun normalizeTmdbImageKey(pathOrUrl: String): String {
+    val clean = pathOrUrl.trim().substringBefore("?")
+    val tmdbIdx = clean.indexOf("/t/p/")
+    if (tmdbIdx >= 0) {
+        val afterSize = clean.substring(tmdbIdx + 5).substringAfter("/", clean)
+        return afterSize.trimStart('/').lowercase()
+    }
+    return clean.trimStart('/').lowercase()
+}
+
+private fun toFullTmdbImageUrl(pathOrUrl: String, sizeSegment: String): String {
+    val clean = pathOrUrl.trim()
+    return if (clean.startsWith("http://", ignoreCase = true) || clean.startsWith("https://", ignoreCase = true)) {
+        clean
+    } else {
+        "https://image.tmdb.org/t/p/$sizeSegment$clean"
+    }
+}
+
+/**
+ * Builds an ordered, deduplicated list of official portrait poster URLs for a movie or TV series
+ * detail hero. Always places [primaryPosterPath] first (if available) and appends additional
+ * high-voted official posters from [images]. Returns <= 1 URL when no extra posters exist.
+ */
+internal fun selectDetailsPosterUrls(
+    primaryPosterPath: String?,
+    fallbackBackdropPath: String?,
+    images: TmdbImagesDto?,
+    originalLanguage: String? = null,
+    maxCount: Int = 8
+): List<String> {
+    val out = ArrayList<String>(maxCount)
+    val seenKeys = HashSet<String>()
+
+    primaryPosterPath?.takeIf { it.isNotBlank() }?.let { raw ->
+        if (seenKeys.add(normalizeTmdbImageKey(raw))) {
+            out.add(toFullTmdbImageUrl(raw, "w780"))
+        }
+    }
+
+    val rawPosters = images?.posters.orEmpty()
+        .filter { item ->
+            val fp = item.filePath?.trim().orEmpty()
+            fp.isNotBlank() &&
+                !fp.endsWith(".svg", ignoreCase = true) &&
+                (item.aspectRatio == null || item.aspectRatio in 0.5..0.95)
+        }
+        .sortedWith(
+            compareBy<TmdbImageItemDto> { item ->
+                when (item.iso6391) {
+                    "en" -> 0
+                    null, "" -> 1
+                    originalLanguage -> 2
+                    "hi" -> 3
+                    else -> 4
+                }
+            }.thenByDescending { it.voteAverage ?: 0.0 }
+                .thenByDescending { it.voteCount ?: 0 }
+        )
+
+    for (poster in rawPosters) {
+        if (out.size >= maxCount) break
+        val fp = poster.filePath?.trim().orEmpty()
+        if (fp.isBlank()) continue
+        if (seenKeys.add(normalizeTmdbImageKey(fp))) {
+            out.add(toFullTmdbImageUrl(fp, "w780"))
+        }
+    }
+
+    if (out.isEmpty()) {
+        fallbackBackdropPath?.takeIf { it.isNotBlank() }?.let { raw ->
+            out.add(toFullTmdbImageUrl(raw, "w1280"))
+        }
+    }
+    return out
 }
 
 data class GenreDto(
@@ -347,6 +432,14 @@ data class TvDetailsDto(
 
     val fullLogoUrl: String?
         get() = selectBestLogoUrl(images?.logos)
+
+    val galleryPosterUrls: List<String>
+        get() = selectDetailsPosterUrls(
+            primaryPosterPath = posterPath,
+            fallbackBackdropPath = backdropPath,
+            images = images,
+            originalLanguage = originalLanguage
+        )
 
     val certification: String
         get() {
