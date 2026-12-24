@@ -54,6 +54,11 @@ object MovieBoxWebProvider {
     private val playV2SessionRef = AtomicReference<MovieBoxPlayV2Crypto.DerivedSession?>(null)
     private val sessionLock = Any()
 
+    private const val H5_FORBIDDEN_COOLDOWN_MS = 15 * 60 * 1000L
+
+    @Volatile
+    private var h5BlockedUntilMs: Long = 0L
+
     @Volatile
     internal var httpClientOverrideForTest: OkHttpClient? = null
 
@@ -63,7 +68,9 @@ object MovieBoxWebProvider {
     internal fun resetForTest() {
         httpClientOverrideForTest = null
         baseUrlOverrideForTest = null
+        h5BlockedUntilMs = 0L
         playV2SessionRef.set(null)
+        MovieBoxMobileBff.resetForTest()
     }
 
     private fun activeClient(): OkHttpClient = httpClientOverrideForTest ?: httpClient
@@ -84,6 +91,7 @@ object MovieBoxWebProvider {
     private sealed class PlayResponse {
         data class Success(val root: JsonObject) : PlayResponse()
         data object RateLimited : PlayResponse()
+        data object Forbidden : PlayResponse()
         data object Empty : PlayResponse()
     }
 
@@ -145,35 +153,61 @@ object MovieBoxWebProvider {
     ): List<StreamItem> = withContext(Dispatchers.IO) {
         try {
             Log.i(TAG, "Searching MovieBox Web for '$title' (isTv=$isTv, S${season}E${episode})...")
-            val candidates = searchCandidates(title, isTv, season)
-            println("[MovieBoxWebProvider] Found ${candidates.size} matching candidates for '$title': ${candidates.map { "${it.title} (se=${it.season})" }}")
-            if (candidates.isEmpty()) {
-                Log.d(TAG, "No matching candidates found on MovieBox Web for '$title'")
-                return@withContext emptyList()
-            }
+            val canUseMobileFallback = httpClientOverrideForTest == null || MovieBoxMobileBff.httpClientOverrideForTest != null
+            val skipBlockedH5 = httpClientOverrideForTest == null &&
+                baseUrlOverrideForTest == null &&
+                System.currentTimeMillis() < h5BlockedUntilMs
 
             val collected = mutableListOf<StreamItem>()
             val seenUrls = mutableSetOf<String>()
 
-            // Try the best matching candidate first
-            for (candidate in candidates.take(3)) {
-                println("[MovieBoxWebProvider] Fetching streams for candidate: ${candidate.title}")
-                val (streams, rateLimited) = fetchStreamsForCandidate(candidate, isTv, season, episode)
-                println("[MovieBoxWebProvider] Candidate ${candidate.title} yielded ${streams.size} streams")
-                for (stream in streams) {
+            if (!skipBlockedH5) {
+                val candidates = searchCandidates(title, isTv, season)
+                println("[MovieBoxWebProvider] Found ${candidates.size} matching candidates for '$title': ${candidates.map { "${it.title} (se=${it.season})" }}")
+
+                // Try the best matching candidate first
+                for (candidate in candidates.take(3)) {
+                    println("[MovieBoxWebProvider] Fetching streams for candidate: ${candidate.title}")
+                    val (streams, stopH5) = fetchStreamsForCandidate(candidate, isTv, season, episode)
+                    println("[MovieBoxWebProvider] Candidate ${candidate.title} yielded ${streams.size} streams")
+                    for (stream in streams) {
+                        if (seenUrls.add(stream.url)) {
+                            collected.add(stream)
+                            onStreamFound(stream)
+                        }
+                    }
+                    if (collected.isNotEmpty() || stopH5) {
+                        break
+                    }
+                }
+            }
+
+            if (collected.isEmpty() && canUseMobileFallback) {
+                Log.i(TAG, "Falling back to MovieBox Mobile BFF for '$title'...")
+                val mobileStreams = MovieBoxMobileBff.extractStreams(
+                    title = title,
+                    isTv = isTv,
+                    season = season,
+                    episode = episode,
+                    onStreamFound = { stream ->
+                        if (seenUrls.add(stream.url)) {
+                            collected.add(stream)
+                            onStreamFound(stream)
+                        }
+                    }
+                )
+                for (stream in mobileStreams) {
                     if (seenUrls.add(stream.url)) {
                         collected.add(stream)
                         onStreamFound(stream)
                     }
-                }
-                if (collected.isNotEmpty() || rateLimited) {
-                    break
                 }
             }
 
             Log.i(TAG, "MovieBox Web extraction finished: found ${collected.size} streams for '$title'")
             collected
         } catch (e: Exception) {
+            if (e is kotlinx.coroutines.CancellationException) throw e
             Log.w(TAG, "Error resolving MovieBox Web streams for '$title': ${e.message}")
             emptyList()
         }
@@ -430,6 +464,11 @@ object MovieBoxWebProvider {
                     Log.w(TAG, "MovieBox play/v2 API rate-limited (HTTP 429)")
                     return PlayResponse.RateLimited to false
                 }
+                if (resp.code == 403) {
+                    Log.w(TAG, "MovieBox H5 play/v2 returned HTTP 403 Forbidden; switching to Mobile BFF")
+                    h5BlockedUntilMs = System.currentTimeMillis() + H5_FORBIDDEN_COOLDOWN_MS
+                    return PlayResponse.Forbidden to false
+                }
                 val body = resp.body?.string().orEmpty()
                 if (body.isBlank()) return PlayResponse.Empty to false
                 val root = runCatching { JsonParser.parseString(body).asJsonObject }.getOrNull()
@@ -510,6 +549,11 @@ object MovieBoxWebProvider {
                     Log.w(TAG, "MovieBox play API rate-limited (HTTP 429)")
                     return PlayResponse.RateLimited
                 }
+                if (resp.code == 403) {
+                    Log.w(TAG, "MovieBox H5 play API returned HTTP 403 Forbidden")
+                    h5BlockedUntilMs = System.currentTimeMillis() + H5_FORBIDDEN_COOLDOWN_MS
+                    return PlayResponse.Forbidden
+                }
                 if (resp.code == 406 || !resp.isSuccessful) {
                     return PlayResponse.Empty
                 }
@@ -560,7 +604,7 @@ object MovieBoxWebProvider {
             episode = if (isTv) targetEpisode else null
         )
 
-        if (result is PlayResponse.RateLimited) {
+        if (result is PlayResponse.RateLimited || result is PlayResponse.Forbidden) {
             return@withContext emptyList<StreamItem>() to true
         }
 
@@ -668,15 +712,22 @@ object MovieBoxWebProvider {
                     )
                     val signHeaderKey = source.get("signHeaderKey")?.takeIf { it.isJsonPrimitive }?.asString.orEmpty()
                     val signCookie = source.get("signCookie")?.takeIf { it.isJsonPrimitive }?.asString.orEmpty()
-                    if (signHeaderKey.isNotBlank() && signCookie.isNotBlank() &&
+                    val resolvedCookie = if (signHeaderKey.isNotBlank() && signCookie.isNotBlank() &&
                         HEADER_TOKEN_REGEX.matches(signHeaderKey)
                     ) {
                         streamHeaders[signHeaderKey] = signCookie
+                        null
+                    } else if (signCookie.isNotBlank()) {
+                        streamHeaders["Cookie"] = signCookie
+                        signCookie
+                    } else {
+                        null
                     }
 
                     StreamItem(
                         url = rawUrl,
                         headers = streamHeaders,
+                        cookie = resolvedCookie,
                         mediaType = mediaType,
                         mimeType = mimeType,
                         title = candidate.title,

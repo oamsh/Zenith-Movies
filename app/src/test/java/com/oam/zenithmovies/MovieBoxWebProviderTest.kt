@@ -416,4 +416,122 @@ class MovieBoxWebProviderTest {
         assertFalse("Tier-3 VidLink should not run when MovieBox Web resolved streams", vidLinkCalled)
         assertFalse("Tier-4 VidFast should not run when MovieBox Web resolved streams", vidFastCalled)
     }
+
+    @Test
+    fun testH5Forbidden403FallsBackToMobileBffAndFiltersPreviews() = runBlocking {
+        // 1. Mock H5 client returning HTTP 403 Forbidden on play/v2 and play
+        val h5ForbiddenClient = OkHttpClient.Builder()
+            .addInterceptor { chain ->
+                val url = chain.request().url.toString()
+                when {
+                    url.contains("/newWeb/searchResult") -> {
+                        val html = """
+                            <html><body>
+                            <script type="application/json" id="__NUXT_DATA__">[
+                              {"subjectId": 1, "detailPath": 2, "title": 3, "season": 4, "subjectType": 5},
+                              "3729187177100706864", "mirzapur-hindi-E0KUPvrItr4", "Mirzapur [Hindi] S1", 1, 2
+                            ]</script>
+                            </body></html>
+                        """.trimIndent()
+                        Response.Builder().request(chain.request()).protocol(Protocol.HTTP_1_1)
+                            .code(200).message("OK")
+                            .body(html.toResponseBody("text/html".toMediaType()))
+                            .build()
+                    }
+                    url.contains("/play/crypto/session") -> {
+                        val emptySession = """{"code":403,"reason":"Forbidden"}"""
+                        Response.Builder().request(chain.request()).protocol(Protocol.HTTP_1_1)
+                            .code(403).message("Forbidden")
+                            .body(emptySession.toResponseBody("application/json".toMediaType()))
+                            .build()
+                    }
+                    url.contains("/wefeed-h5api-bff/subject/play") -> {
+                        Response.Builder().request(chain.request()).protocol(Protocol.HTTP_1_1)
+                            .code(403).message("Forbidden")
+                            .body("""{"code":403,"reason":"Forbidden","message":"invalid request"}""".toResponseBody("application/json".toMediaType()))
+                            .build()
+                    }
+                    else -> Response.Builder().request(chain.request()).protocol(Protocol.HTTP_1_1)
+                        .code(404).message("Not Found").body("".toResponseBody(null)).build()
+                }
+            }
+            .build()
+
+        // 2. Mock Mobile BFF returning visitor token, search results, full MP4 + DASH + trap/preview + captions
+        val mobileMockClient = OkHttpClient.Builder()
+            .addInterceptor { chain ->
+                val url = chain.request().url.toString()
+                val json = when {
+                    url.contains("/wefeed-mobile-bff/user-api/visitor-login") ->
+                        """{"code":0,"message":"ok","data":{"token":"guest-jwt-123"}}"""
+                    url.contains("/wefeed-mobile-bff/subject-api/search/v2") ->
+                        """{"code":0,"message":"ok","data":{"results":[{"topicType":"SUBJECT","subjects":[{"subjectId":"3729187177100706864","subjectType":2,"title":"Mirzapur [Hindi] S1","season":1,"durationSeconds":2500,"hasResource":true}]}]}}"""
+                    url.contains("/wefeed-mobile-bff/subject-api/resource/v2") ->
+                        """{"code":0,"message":"ok","data":{"list":[{"resourceId":"4907148445732979648","resourceLink":"https://bcdn6.hakunaymatata.com/resource/h265/mirzapur.mp4?sign=ok","resolution":720,"duration":2500,"extCaptions":[]}]}}"""
+                    url.contains("/wefeed-mobile-bff/subject-api/play-info/v2") ->
+                        """{"code":0,"message":"ok","data":{"streams":[{"format":"DASH","url":"https://sbcdn5.hakunaymatata.com/preview/trap/index.mpd","resolutions":"1080","duration":900,"signCookie":""},{"format":"DASH","url":"https://sbcdn5.hakunaymatata.com/dash/mirzapur/index_web.mpd","resolutions":"1080,720,480","duration":2500,"signCookie":"Edge-Cache-Cookie=abc"}]}}"""
+                    url.contains("/wefeed-mobile-bff/subject-api/get-ext-captions") ->
+                        """{"code":0,"message":"ok","data":{"extCaptions":[{"lan":"en","lanName":"English","url":"https://pacdn.aoneroom.com/sub/en.srt"}]}}"""
+                    else -> """{"code":404}"""
+                }
+                Response.Builder().request(chain.request()).protocol(Protocol.HTTP_1_1)
+                    .code(200).message("OK")
+                    .body(json.toResponseBody("application/json".toMediaType()))
+                    .build()
+            }
+            .build()
+
+        MovieBoxWebProvider.httpClientOverrideForTest = h5ForbiddenClient
+        MovieBoxWebProvider.baseUrlOverrideForTest = "https://officialmoviebox.com"
+        com.oam.zenithmovies.data.provider.MovieBoxMobileBff.httpClientOverrideForTest = mobileMockClient
+        com.oam.zenithmovies.data.provider.MovieBoxMobileBff.hostOverrideForTest = "https://apig.inmoviebox.com"
+
+        val streams = MovieBoxWebProvider.extractStreams(
+            imdbId = "tt6473300",
+            title = "Mirzapur",
+            year = "2018",
+            isTv = true,
+            season = 1,
+            episode = 1
+        )
+
+        assertEquals(2, streams.size)
+        // Highest quality (1080p DASH) comes first, preview URL was filtered out
+        assertTrue(streams.none { it.url.contains("/preview/") })
+        assertEquals("https://sbcdn5.hakunaymatata.com/dash/mirzapur/index_web.mpd", streams[0].url)
+        assertEquals("1080p", streams[0].qualityBadge)
+        assertEquals("Edge-Cache-Cookie=abc", streams[0].cookie)
+        assertEquals("https://bcdn6.hakunaymatata.com/resource/h265/mirzapur.mp4?sign=ok", streams[1].url)
+        assertEquals("720p", streams[1].qualityBadge)
+        assertEquals(1, streams[0].subtitles.size)
+        assertEquals("English", streams[0].subtitles.first().label)
+    }
+
+    @Test
+    fun testMobileDirectCdnSkipsOfficialMovieBoxRefererInProbeRequest() {
+        val mobileMp4 = com.oam.zenithmovies.streaming.model.StreamItem(
+            url = "https://bcdn6.hakunaymatata.com/resource/h265/sample.mp4?sign=1",
+            headers = mapOf("User-Agent" to "ExoPlayerLib/2.18.7"),
+            providerId = "moviebox_web",
+            providerName = "MovieBox Web",
+            mediaType = com.oam.zenithmovies.streaming.model.StreamMediaType.PROGRESSIVE,
+            isDirectFile = true
+        )
+        val probeReq = com.oam.zenithmovies.streaming.engine.StreamFastArbiter.buildProbeRequest(mobileMp4, "bytes=0-65535")
+        assertTrue("bcdn6 mobile CDN must not receive officialmoviebox Referer", probeReq.header("Referer") == null)
+        assertTrue("bcdn6 mobile CDN must not receive officialmoviebox Origin", probeReq.header("Origin") == null)
+
+        val h5Stream = com.oam.zenithmovies.streaming.model.StreamItem(
+            url = "https://sbcdn5.hakunaymatata.com/dash/sample/index.mpd",
+            headers = mapOf(
+                "User-Agent" to "Mozilla/5.0",
+                "Referer" to "https://officialmoviebox.com/"
+            ),
+            providerId = "moviebox_web",
+            providerName = "MovieBox Web",
+            mediaType = com.oam.zenithmovies.streaming.model.StreamMediaType.DASH
+        )
+        val h5ProbeReq = com.oam.zenithmovies.streaming.engine.StreamFastArbiter.buildProbeRequest(h5Stream, null)
+        assertEquals("https://officialmoviebox.com/", h5ProbeReq.header("Referer"))
+    }
 }

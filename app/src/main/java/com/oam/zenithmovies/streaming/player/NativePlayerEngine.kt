@@ -1325,12 +1325,17 @@ class NativePlayerEngine(
         // 3. Ensure Referer/Origin headers (required for MovieBox & provider CDN authorization)
         val targetHost = runCatching { Uri.parse(stream.url).host?.lowercase() }.getOrNull().orEmpty()
         val streamReferer = stream.headers.entries.firstOrNull { it.key.equals("Referer", ignoreCase = true) }?.value.orEmpty()
-        val isMovieBoxInfra = stream.providerId == "moviebox_web" ||
-            (stream.providerId != "freekz" && (
-                targetHost.contains("hakunaymatata") ||
-                    targetHost.contains("moviebox") ||
-                    streamReferer.contains("moviebox")
-                ))
+        val isMobileDirectCdn = targetHost.startsWith("bcdn") ||
+            (streamReferer.isBlank() &&
+                stream.headers["User-Agent"]?.startsWith("ExoPlayerLib", ignoreCase = true) == true)
+        val isMovieBoxInfra = !isMobileDirectCdn && (
+            stream.providerId == "moviebox_web" ||
+                (stream.providerId != "freekz" && (
+                    targetHost.contains("hakunaymatata") ||
+                        targetHost.contains("moviebox") ||
+                        streamReferer.contains("moviebox")
+                    ))
+            )
 
         if (isMovieBoxInfra) {
             val mbOrigin = com.oam.zenithmovies.data.provider.ProviderCloudSupport

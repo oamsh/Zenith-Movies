@@ -136,4 +136,14 @@ class ProviderHealthInspectorTest {
         assertEquals(ProviderHealthStatus.DEGRADED, report?.status)
         assertTrue(report?.detail?.contains("Cloudflare", ignoreCase = true) == true)
     }
+
+    @Test
+    fun movieBoxMobileBffRejectsPreviewAndTrapUrls() {
+        assertTrue(MovieBoxMobileBff.isPreviewOrTrapClip("https://sbcdn5.hakunaymatata.com/preview/199/index.mpd", 900, 8888))
+        assertTrue(MovieBoxMobileBff.isPreviewOrTrapClip("https://macdn.aoneroom.com/other/promo.mp4", 23, 8888))
+        assertEquals(
+            false,
+            MovieBoxMobileBff.isPreviewOrTrapClip("https://bcdn6.hakunaymatata.com/resource/h265/full.mp4?sign=1", 2500, 2500)
+        )
+    }
 }

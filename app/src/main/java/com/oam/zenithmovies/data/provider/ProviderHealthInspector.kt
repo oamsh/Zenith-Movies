@@ -155,15 +155,7 @@ object ProviderHealthInspector {
                 startNs = startNs
             ) { onFound ->
                 when (normalizedId) {
-                    "moviebox_web" -> MovieBoxWebProvider.extractStreams(
-                        imdbId = REFERENCE_IMDB_ID,
-                        title = REFERENCE_TITLE,
-                        year = REFERENCE_YEAR,
-                        isTv = false,
-                        season = 1,
-                        episode = 1,
-                        onStreamFound = onFound
-                    )
+                    "moviebox_web" -> inspectMovieBoxWithSeriesFallback(onFound)
                     "freekz" -> FreekzProvider.extractStreams(
                         title = REFERENCE_TITLE,
                         year = REFERENCE_YEAR,
@@ -327,6 +319,30 @@ object ProviderHealthInspector {
                 detail = "${streams.size} stream(s) • $cdnReason"
             )
         }
+    }
+
+    private suspend fun inspectMovieBoxWithSeriesFallback(
+        onFound: (StreamItem) -> Unit
+    ): List<StreamItem> {
+        val primary = MovieBoxWebProvider.extractStreams(
+            imdbId = REFERENCE_IMDB_ID,
+            title = REFERENCE_TITLE,
+            year = REFERENCE_YEAR,
+            isTv = false,
+            season = 1,
+            episode = 1,
+            onStreamFound = onFound
+        )
+        if (primary.isNotEmpty()) return primary
+        return MovieBoxWebProvider.extractStreams(
+            imdbId = "tt6473300",
+            title = "Mirzapur",
+            year = "2018",
+            isTv = true,
+            season = 1,
+            episode = 1,
+            onStreamFound = onFound
+        )
     }
 
     private suspend fun inspectNetOutWithCatalogFallback(
