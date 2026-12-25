@@ -1,20 +1,35 @@
 package com.oam.zenithmovies.data.provider
 
+import android.Manifest
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.PendingIntent
 import android.content.Context
+import android.content.Intent
 import android.content.SharedPreferences
+import android.content.pm.PackageManager
+import android.os.Build
 import android.util.Log
+import androidx.core.app.NotificationCompat
+import androidx.core.content.ContextCompat
 import com.google.gson.Gson
 import com.google.gson.JsonArray
 import com.google.gson.JsonObject
 import com.google.gson.JsonParser
 import com.oam.zenithmovies.BuildConfig
+import com.oam.zenithmovies.MainActivity
+import com.oam.zenithmovies.R
 import com.oam.zenithmovies.core.network.NetworkClient
 import com.oam.zenithmovies.data.provider.vega.VegaProviderSandbox
 import com.oam.zenithmovies.data.update.UpdateManifestParser
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.SharedFlow
+import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import okhttp3.CacheControl
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import java.io.ByteArrayOutputStream
@@ -57,7 +72,8 @@ sealed class RemoteProvidersParseResult {
 data class RemoteProviderSyncSummary(
     val updatedProviders: List<String> = emptyList(),
     val removedProviders: List<String> = emptyList(),
-    val failedProviders: List<String> = emptyList()
+    val failedProviders: List<String> = emptyList(),
+    val updatedDisplayNames: List<String> = emptyList()
 )
 
 internal object RemoteProviderManifestParser {
@@ -228,7 +244,8 @@ class RemoteProviderSyncManager internal constructor(
     private val manifestUrlProvider: () -> String = { BuildConfig.REMOTE_PROVIDERS_MANIFEST_URL },
     private val installedVersionCode: Int = BuildConfig.VERSION_CODE,
     private val signingPublicKeySpkiBase64: String = PINNED_ECDSA_SPKI_BASE64,
-    private val requireSignature: Boolean = false
+    private val requireSignature: Boolean = false,
+    private val notificationContext: Context? = null
 ) {
 
     private data class StoredProviderMeta(
@@ -304,6 +321,7 @@ class RemoteProviderSyncManager internal constructor(
             rootDir.mkdirs()
 
             val updated = mutableListOf<String>()
+            val updatedNames = mutableListOf<String>()
             val removed = mutableListOf<String>()
             val failed = mutableListOf<String>()
 
@@ -333,17 +351,27 @@ class RemoteProviderSyncManager internal constructor(
                 val ok = downloadAndCommitAtomically(entry, targetDir)
                 if (ok) {
                     updated.add(entry.id)
+                    updatedNames.add(
+                        entry.displayName.ifBlank { RemoteJsProviderRunner.displayNameForProvider(entry.id) }
+                    )
                     runCatching { VegaProviderSandbox.invalidateProviderCache(entry.id) }
                 } else {
                     failed.add(entry.id)
                 }
             }
 
+            if (updated.isNotEmpty() || removed.isNotEmpty()) {
+                runCatching { StreamCacheManager.clear() }
+            }
+            if (updatedNames.isNotEmpty() && notificationContext != null) {
+                notifyProvidersUpdated(notificationContext, updatedNames)
+            }
             prefs?.edit()?.putLong(KEY_LAST_SYNC_AT_MS, System.currentTimeMillis())?.apply()
             RemoteProviderSyncSummary(
                 updatedProviders = updated,
                 removedProviders = removed,
-                failedProviders = failed
+                failedProviders = failed,
+                updatedDisplayNames = updatedNames
             )
         }
     }
@@ -416,8 +444,10 @@ class RemoteProviderSyncManager internal constructor(
             try {
                 val req = Request.Builder()
                     .url(url)
+                    .cacheControl(CacheControl.FORCE_NETWORK)
                     .header("Accept", "*/*")
                     .header("Cache-Control", "no-cache")
+                    .header("Pragma", "no-cache")
                     .build()
                 httpClient.newCall(req).execute().use { resp ->
                     if (!resp.isSuccessful) {
@@ -449,16 +479,99 @@ class RemoteProviderSyncManager internal constructor(
         return null
     }
 
+    private fun notifyProvidersUpdated(context: Context, updatedNames: List<String>) {
+        if (updatedNames.isEmpty()) return
+        val bannerText = formatUpdatedBannerText(updatedNames)
+        recordPendingUiBanner(updatedNames)
+        runCatching {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                val granted = ContextCompat.checkSelfPermission(
+                    context,
+                    Manifest.permission.POST_NOTIFICATIONS
+                ) == PackageManager.PERMISSION_GRANTED
+                if (!granted) return@runCatching
+            }
+            val nm = context.getSystemService(NotificationManager::class.java) ?: return@runCatching
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                val channel = NotificationChannel(
+                    NOTIFICATION_CHANNEL_ID,
+                    "Provider Updates",
+                    NotificationManager.IMPORTANCE_DEFAULT
+                ).apply {
+                    description = "Notifies when streaming providers are updated remotely"
+                }
+                nm.createNotificationChannel(channel)
+            }
+            val launchIntent = Intent(context, MainActivity::class.java).apply {
+                flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP
+            }
+            val pi = PendingIntent.getActivity(
+                context,
+                NOTIFICATION_ID,
+                launchIntent,
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+            )
+            val contentText = if (updatedNames.size == 1) {
+                "Remote provider patch applied and active."
+            } else {
+                "${updatedNames.joinToString(", ")} updated remotely."
+            }
+            val notification = NotificationCompat.Builder(context, NOTIFICATION_CHANNEL_ID)
+                .setSmallIcon(R.mipmap.ic_launcher)
+                .setContentTitle(bannerText)
+                .setContentText(contentText)
+                .setAutoCancel(true)
+                .setContentIntent(pi)
+                .build()
+            nm.notify(NOTIFICATION_ID, notification)
+        }
+    }
+
     companion object {
         private const val TAG = "RemoteProviderSync"
         private const val PREFS_NAME = "zenith_remote_providers_prefs"
         private const val KEY_LAST_SYNC_AT_MS = "last_sync_at_ms"
         private const val ROOT_DIR_NAME = "remote_providers"
         private const val META_FILE_NAME = ".meta.json"
-        private const val REFRESH_COOLDOWN_MS = 6L * 60L * 60L * 1000L
+        private const val REFRESH_COOLDOWN_MS = 60L * 1000L
         private const val MAX_MANIFEST_BYTES = 512 * 1024
         private const val MAX_MODULE_BYTES = 2 * 1024 * 1024
         private const val PINNED_ECDSA_SPKI_BASE64 = ""
+        internal const val NOTIFICATION_CHANNEL_ID = "zenith_provider_updates"
+        private const val NOTIFICATION_ID = 44092
+
+        private val pendingBannerLock = Any()
+        private val pendingUiBannerNames = LinkedHashSet<String>()
+        private val _providerUpdatedEvents = MutableSharedFlow<List<String>>(
+            replay = 0,
+            extraBufferCapacity = 8
+        )
+        val providerUpdatedEvents: SharedFlow<List<String>> = _providerUpdatedEvents.asSharedFlow()
+
+        internal fun formatUpdatedBannerText(updatedNames: List<String>): String {
+            return when (updatedNames.size) {
+                0 -> ""
+                1 -> "${updatedNames.first()} Updated"
+                else -> "${updatedNames.joinToString(", ")} Updated"
+            }
+        }
+
+        internal fun recordPendingUiBanner(names: List<String>) {
+            if (names.isEmpty()) return
+            synchronized(pendingBannerLock) {
+                pendingUiBannerNames.addAll(names)
+            }
+            _providerUpdatedEvents.tryEmit(names)
+        }
+
+        internal fun consumePendingUiBannerNames(): List<String> {
+            synchronized(pendingBannerLock) {
+                if (pendingUiBannerNames.isEmpty()) return emptyList()
+                val copy = pendingUiBannerNames.toList()
+                pendingUiBannerNames.clear()
+                return copy
+            }
+        }
 
         @Volatile
         private var instance: RemoteProviderSyncManager? = null
@@ -473,7 +586,8 @@ class RemoteProviderSyncManager internal constructor(
             return instance ?: synchronized(this) {
                 instance ?: RemoteProviderSyncManager(
                     filesRoot = context.applicationContext.filesDir,
-                    prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+                    prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE),
+                    notificationContext = context.applicationContext
                 ).also { instance = it }
             }
         }

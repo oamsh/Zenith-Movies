@@ -54,7 +54,7 @@ class ZenithApp : Application(), ImageLoaderFactory {
         CoroutineScope(SupervisorJob() + Dispatchers.IO).launch {
             launch { runCatching { com.oam.zenithmovies.data.provider.ProviderCloudSupport.prefetchDynamicUrls() } }
             launch { runCatching { com.oam.zenithmovies.data.provider.OttMirrorStreamResolver.preWarmSessionIfNeeded(this@ZenithApp) } }
-            launch { runCatching { remoteProviderSyncMgr.syncProviders(force = false) } }
+            launch { runCatching { remoteProviderSyncMgr.syncProviders(force = true) } }
             launch {
                 appearanceMgr.configFlow
                     .map { it.performanceModeEnabled }
@@ -119,6 +119,15 @@ class ZenithApp : Application(), ImageLoaderFactory {
             }
 
             notificationManager.createNotificationChannel(downloadChannel)
+
+            val providerUpdatesChannel = NotificationChannel(
+                com.oam.zenithmovies.data.provider.RemoteProviderSyncManager.NOTIFICATION_CHANNEL_ID,
+                "Provider Updates",
+                NotificationManager.IMPORTANCE_DEFAULT
+            ).apply {
+                description = "Notifies when streaming providers are updated remotely"
+            }
+            notificationManager.createNotificationChannel(providerUpdatesChannel)
         }
     }
 

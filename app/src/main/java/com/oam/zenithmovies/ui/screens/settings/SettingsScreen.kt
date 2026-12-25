@@ -3223,6 +3223,11 @@ private fun StreamProvidersPreferenceDialog(
                                 healthReports = emptyMap()
                                 coroutineScope.launch {
                                     try {
+                                        runCatching {
+                                            com.oam.zenithmovies.data.provider.RemoteProviderSyncManager
+                                                .getInstance(context)
+                                                .syncProviders(force = true)
+                                        }
                                         com.oam.zenithmovies.data.provider.ProviderHealthInspector.inspectAllProviders(
                                             providerIds = sanitizedOrder
                                         ) { report ->

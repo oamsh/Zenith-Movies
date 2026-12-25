@@ -226,6 +226,15 @@ class RemoteProviderSyncAndOverrideTest {
         // 1. Initial sync commits v1 cleanly
         val firstSummary = mgr.syncProviders(force = true)
         assertEquals(listOf("freekz"), firstSummary.updatedProviders)
+        assertEquals(listOf("Freekz StreamHub"), firstSummary.updatedDisplayNames)
+        assertEquals(
+            "MovieBox Web Updated",
+            RemoteProviderSyncManager.formatUpdatedBannerText(listOf("MovieBox Web"))
+        )
+        assertEquals(
+            "MovieBox Web, Freekz StreamHub Updated",
+            RemoteProviderSyncManager.formatUpdatedBannerText(listOf("MovieBox Web", "Freekz StreamHub"))
+        )
         assertTrue(firstSummary.failedProviders.isEmpty())
         assertTrue(RemoteProviderSyncManager.hasOverrideModule("freekz", "extract"))
         assertEquals(jsV1, RemoteProviderSyncManager.readOverrideModule("freekz", "extract"))

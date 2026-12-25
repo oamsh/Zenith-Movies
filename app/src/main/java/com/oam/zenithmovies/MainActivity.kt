@@ -19,6 +19,9 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
+import androidx.lifecycle.lifecycleScope
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import com.kyant.backdrop.backdrops.layerBackdrop
 import com.kyant.backdrop.backdrops.rememberLayerBackdrop
 import com.oam.zenithmovies.core.network.CookieSyncManager
@@ -72,27 +75,51 @@ class MainActivity : ComponentActivity() {
 
                 LaunchedEffect(Unit) {
                     val activeState = otaManager.uiState.value
-                    if (activeState is OtaUiState.Downloading ||
-                        activeState is OtaUiState.Verifying ||
-                        activeState is OtaUiState.ReadyToInstall
+                    var startupToastShown = false
+                    if (activeState !is OtaUiState.Downloading &&
+                        activeState !is OtaUiState.Verifying &&
+                        activeState !is OtaUiState.ReadyToInstall
                     ) {
-                        return@LaunchedEffect
+                        val result = runCatching {
+                            otaManager.checkForUpdates(
+                                force = true,
+                                silent = true,
+                                allowCachedFallbackOnError = false
+                            )
+                        }.getOrNull()
+                        when (result) {
+                            is ManifestValidationResult.UpToDate -> {
+                                ZenithToastManager.show(this@MainActivity, "No update available")
+                                startupToastShown = true
+                            }
+                            is ManifestValidationResult.UpdateAvailable -> Unit
+                            is ManifestValidationResult.Invalid, null -> {
+                                ZenithToastManager.show(this@MainActivity, "Check for update failed")
+                                startupToastShown = true
+                            }
+                        }
                     }
-                    val result = runCatching {
-                        otaManager.checkForUpdates(
-                            force = true,
-                            silent = true,
-                            allowCachedFallbackOnError = false
-                        )
-                    }.getOrNull()
-                    when (result) {
-                        is ManifestValidationResult.UpToDate -> {
-                            ZenithToastManager.show(this@MainActivity, "No update available")
-                        }
-                        is ManifestValidationResult.UpdateAvailable -> Unit
-                        is ManifestValidationResult.Invalid, null -> {
-                            ZenithToastManager.show(this@MainActivity, "Check for update failed")
-                        }
+
+                    val pendingProviders = com.oam.zenithmovies.data.provider.RemoteProviderSyncManager
+                        .consumePendingUiBannerNames()
+                    if (pendingProviders.isNotEmpty()) {
+                        if (startupToastShown) delay(2400L)
+                        val msg = com.oam.zenithmovies.data.provider.RemoteProviderSyncManager
+                            .formatUpdatedBannerText(pendingProviders)
+                        ZenithToastManager.show(this@MainActivity, msg, isLong = true)
+                    }
+                    launch {
+                        com.oam.zenithmovies.data.provider.RemoteProviderSyncManager.providerUpdatedEvents
+                            .collect { names ->
+                                val drained = com.oam.zenithmovies.data.provider.RemoteProviderSyncManager
+                                    .consumePendingUiBannerNames()
+                                val finalNames = if (drained.isNotEmpty()) drained else names
+                                val msg = com.oam.zenithmovies.data.provider.RemoteProviderSyncManager
+                                    .formatUpdatedBannerText(finalNames)
+                                if (msg.isNotBlank()) {
+                                    ZenithToastManager.show(this@MainActivity, msg, isLong = true)
+                                }
+                            }
                     }
                 }
 
@@ -123,6 +150,13 @@ class MainActivity : ComponentActivity() {
         super.onResume()
         isMainForeground = true
         restorePlayerIfMinimizedFromPip()
+        lifecycleScope.launch {
+            runCatching {
+                com.oam.zenithmovies.data.provider.RemoteProviderSyncManager
+                    .getInstance(this@MainActivity)
+                    .syncProviders(force = false)
+            }
+        }
     }
 
     override fun onPause() {
