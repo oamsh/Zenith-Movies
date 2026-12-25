@@ -1,14 +1,13 @@
-### What's New (v1.1.0)
-- **On-Device AI Suite (Zero External APIs)**:
-  - **"For You" Recommendation & Mood Engine**: Instant on-device mood pills, regional/language & media-type affinity, and smart **"Because You Watched"** rows across both Movies and TV Series (with a Settings toggle).
-  - **Self-Learning Server Auto-Picker**: Multi-armed bandit RL (`StreamBanditPicker`) silently learns server latency, reliability, and buffering per network (Wi-Fi vs. Mobile Data) to prioritize the fastest stream automatically.
-  - **Real-Time GPU Video Sharpening & Cinema Ambilight Glow**: Adaptive CAS-style GPU sharpening and live border-sampled Cinema Ambilight glow in the player, with dedicated **AI Enhance** controls.
-- **New High-Speed Streaming Providers**: Added **VidVault** (direct MKV/MP4 Cloudflare Workers CDN), **Freekz StreamHub**, **Castle**, **Cinejoy**, **Movy**, **Bingr**, **SevenMovies**, **ArrowTV**, **DahmerTV**, and **NetOut**, plus restored multi-resolution **Vidy** (4K/1080p/720p/480p).
-- **Provider Health Inspector & Live DoH Speed Test**: Added a **Test** diagnostics tool inside *Settings → Stream Providers & Priority* (`HEALTHY` / `DEGRADED` / `OFFLINE` badges + CDN latency probes) and a live **Test Speed** benchmark inside the DNS-over-HTTPS (DoH) selector.
-- **Artist & Genre Search**: Search by actor, director, artist name, or genre in Default Mode.
-- **Hero, Scroll & Details Visual Upgrades**: Fixed-frame Hero crossfades with elastic indicator dots, GPU-accelerated selectable scroll animations (disabled automatically in Performance Mode), scroll-driven Details poster fade/parallax, 5-second dynamic multi-poster cycling on Details screens, and the official red YouTube icon on **Watch Trailer**.
+### What's New (v1.1.1)
+- **OTA-Free Remote Provider Hotfix Engine (`RemoteProviderSyncManager`)**:
+  - Syncs verified `<providerId>/*.js` extractor overrides from `providers-manifest.json` on GitHub into internal app storage (`filesDir/remote_providers/<providerId>/`) via startup sync and periodic background WorkManager jobs.
+  - Validates HTTPS manifest/module URLs, safe provider/module IDs, SHA-256 checksums, and optional `SHA256withECDSA` signatures with atomic staging-to-active directory swaps and runtime tamper re-verification.
+- **Universal Remote JS Provider Overrides & Sandbox Crypto (`VegaProviderSandbox` + `RemoteJsProviderRunner`)**:
+  - Updated `MultiProviderResolver` and Settings **Provider Health Inspector** (`Test`) to execute verified remote `extract.js` (`extractStreams`) overrides for any provider ID (with automatic fallback to built-in Kotlin extractors if a remote script errors out).
+  - Expanded sandbox `hostCrypto` (`md5`, `sha256`, `hmacMd5`, `hmacSha256`, `aesGcmDecrypt`, `aesCbcDecrypt`, `ecdhP256`, `hkdfSha256`) plus per-stream `cookie`, custom `headers`, and `stripDefaultReferer` flags across CDN probing and ExoPlayer playback.
+- **MovieBox Mobile BFF Failover (`MovieBoxMobileBff`)**:
+  - Added signed mobile BFF extraction (`/wefeed-mobile-bff/` visitor-login, search, resource, play-info, and captions) with preview/VIP-clip filtering across failover hosts.
 
 ### What's Fixed
-- **Smart Hybrid Subtitles & Selection Sync**: Defaults to original server/local subtitles with on-demand online subtitle lookup, fixes track selection persistence (no longer resetting to Disabled), keeps Subtitle Sync controls accessible, and filters thumbnail VTT tracks.
-- **Player Resize & Upgrade Crash Fixes**: Fixed Fit/Fill/Zoom screen size modes when Cinema Ambilight is active, and resolved an app startup crash when updating over an existing installation.
-- **Provider Reliability & DNS Fixes**: Fixed Freekz StreamHub extraction & DNS reachability ranking, MoviesMod canonical redirect + sitemap fallback, ArrowTV active endpoints, NetOut fallback probes, Vidy 403/DNS alignment, and AdGuard DoH endpoint; removed obsolete VixSrc, CineSrc, VidSrc, and Kurage providers.
+- **MovieBox Web & CDN HTTP 403 / 429 Issues**: Automatically detects MovieBox H5 `403 Forbidden` blocks (with a 15-minute cooldown), switches seamlessly to MovieBox Mobile BFF streams forwarding `signCookie`, and stops forcing `officialmoviebox.com` `Referer`/`Origin` headers on mobile CDN (`bcdn*`/`ExoPlayerLib`) or `stripDefaultReferer` streams that triggered HTTP 429 failures.
+- **MovieBox Health Check Accuracy**: Added a TV series probe fallback (`Mirzapur` S1E1) in `ProviderHealthInspector` when movie-only lookups return preview-only entries.

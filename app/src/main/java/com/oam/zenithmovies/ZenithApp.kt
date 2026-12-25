@@ -48,11 +48,13 @@ class ZenithApp : Application(), ImageLoaderFactory {
         com.oam.zenithmovies.data.repository.UserDataSyncManager.getInstance(this)
         com.oam.zenithmovies.ui.common.ZenithToastManager.init(this)
         val remoteConfigMgr = RemoteConfigManager.getInstance(this)
+        val remoteProviderSyncMgr = com.oam.zenithmovies.data.provider.RemoteProviderSyncManager.getInstance(this)
         OtaAndConfigSyncWorker.schedule(this)
         val appearanceMgr = AppearancePreferencesManager.getInstance(this)
         CoroutineScope(SupervisorJob() + Dispatchers.IO).launch {
             launch { runCatching { com.oam.zenithmovies.data.provider.ProviderCloudSupport.prefetchDynamicUrls() } }
             launch { runCatching { com.oam.zenithmovies.data.provider.OttMirrorStreamResolver.preWarmSessionIfNeeded(this@ZenithApp) } }
+            launch { runCatching { remoteProviderSyncMgr.syncProviders(force = false) } }
             launch {
                 appearanceMgr.configFlow
                     .map { it.performanceModeEnabled }

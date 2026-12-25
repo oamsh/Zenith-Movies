@@ -36,6 +36,11 @@ class OtaAndConfigSyncWorker(
         return try {
             val remoteConfigMgr = RemoteConfigManager.getInstance(applicationContext)
             val cfg = remoteConfigMgr.fetchAndApply(force = true)
+            runCatching {
+                com.oam.zenithmovies.data.provider.RemoteProviderSyncManager
+                    .getInstance(applicationContext)
+                    .syncProviders(force = true)
+            }
 
             if (cfg.features.enableAutoUpdateCheck) {
                 val otaMgr = OtaUpdateManager.getInstance(applicationContext)

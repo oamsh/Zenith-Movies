@@ -104,6 +104,39 @@ object ProviderHealthInspector {
             )
         }
 
+        if (RemoteJsProviderRunner.hasExtractOverride(normalizedId)) {
+            val timeoutMs = if (normalizedId in setOf("vegamovies", "hdhub4u", "moviesmod")) {
+                SCRAPER_TIMEOUT_MS
+            } else {
+                DIRECT_TIMEOUT_MS
+            }
+            var fellBackToKotlin = false
+            val overrideReport = inspectStreamProvider(
+                providerId = providerId,
+                timeoutMs = timeoutMs,
+                startNs = startNs
+            ) { onFound ->
+                val result = RemoteJsProviderRunner.extractStreamsOrNull(
+                    providerId = normalizedId,
+                    tmdbId = REFERENCE_TMDB_ID,
+                    imdbId = REFERENCE_IMDB_ID,
+                    title = REFERENCE_TITLE,
+                    year = REFERENCE_YEAR,
+                    isTv = false,
+                    season = 1,
+                    episode = 1,
+                    onStreamFound = onFound
+                )
+                if (result == null) {
+                    fellBackToKotlin = true
+                    emptyList()
+                } else {
+                    result
+                }
+            }
+            if (!fellBackToKotlin) return overrideReport
+        }
+
         return when (normalizedId) {
             "vidy", "vidlink", "vidfast" -> inspectEmbedProvider(providerId, normalizedId, startNs)
             "vegamovies", "hdhub4u", "moviesmod" -> {

@@ -131,6 +131,12 @@ object VegaProviderSandbox {
         providerStateMap.remove(providerValue)
     }
 
+    fun invalidateProviderCache(providerValue: String) {
+        val prefix = "${providerValue.trim().lowercase()}/"
+        moduleCodeCache.keys.removeAll { it.lowercase().startsWith(prefix) }
+        providerStateMap.remove(providerValue.trim())
+    }
+
     internal fun hasModule(providerValue: String, moduleName: String): Boolean {
         return loadModuleCode(providerValue, moduleName) != null
     }
@@ -141,6 +147,15 @@ object VegaProviderSandbox {
         if (safeProvider.isBlank() || safeModule.isBlank()) return null
         val cacheKey = "$safeProvider/$safeModule"
         moduleCodeCache[cacheKey]?.let { return it }
+
+        // Priority 1: Check verified remote override in <filesDir>/remote_providers/<id>/<module>.js
+        val remoteCode = com.oam.zenithmovies.data.provider.RemoteProviderSyncManager.readOverrideModule(safeProvider, safeModule)
+        if (remoteCode != null) {
+            moduleCodeCache[cacheKey] = remoteCode
+            return remoteCode
+        }
+
+        // Priority 2: Built-in read-only APK assets fallback
         val ctx = appContext ?: return null
         val code = runCatching {
             ctx.assets.open("vega-providers/modules/$safeProvider/$safeModule.js")
@@ -576,39 +591,260 @@ object VegaProviderSandbox {
         return obj
     }
 
-    private fun handleCrypto(args: JsonObject): com.google.gson.JsonPrimitive {
+    internal fun executeCryptoRpcForTest(args: JsonObject): JsonElement = handleCrypto(args)
+
+    private fun handleCrypto(args: JsonObject): JsonElement {
         val method = args.get("method")?.takeIf { it.isJsonPrimitive }?.asString.orEmpty()
         return when (method) {
             "digestStringAsync" -> {
                 val rawAlg = args.get("algorithm")?.takeIf { it.isJsonPrimitive }?.asString ?: "SHA-256"
-                val javaAlg = when (rawAlg.uppercase()) {
-                    "MD5" -> "MD5"
-                    "SHA-1", "SHA1" -> "SHA-1"
-                    "SHA-256", "SHA256" -> "SHA-256"
-                    "SHA-384", "SHA384" -> "SHA-384"
-                    "SHA-512", "SHA512" -> "SHA-512"
-                    else -> throw IllegalArgumentException("Unsupported digest algorithm: $rawAlg")
-                }
+                val javaAlg = resolveJavaDigestAlg(rawAlg)
                 val data = args.get("data")?.takeIf { it.isJsonPrimitive }?.asString.orEmpty()
                 val encoding = args.get("options")?.takeIf { it.isJsonObject }?.asJsonObject
                     ?.get("encoding")?.takeIf { it.isJsonPrimitive }?.asString?.lowercase() ?: "hex"
                 val digest = MessageDigest.getInstance(javaAlg).digest(data.toByteArray(StandardCharsets.UTF_8))
-                val formatted = if (encoding == "base64") {
-                    Base64.encodeToString(digest, Base64.NO_WRAP)
-                } else {
-                    digest.joinToString("") { "%02x".format(it) }
-                }
-                com.google.gson.JsonPrimitive(formatted)
+                com.google.gson.JsonPrimitive(formatCryptoOutput(digest, encoding))
             }
             "getRandomBytesAsync" -> {
                 val count = args.get("byteCount")?.takeIf { it.isJsonPrimitive }?.asInt ?: 16
                 val bounded = count.coerceIn(1, 1024)
                 val bytes = ByteArray(bounded)
                 secureRandom.nextBytes(bytes)
-                com.google.gson.JsonPrimitive(Base64.encodeToString(bytes, Base64.NO_WRAP))
+                com.google.gson.JsonPrimitive(encodeStdBase64(bytes))
             }
+            "md5" -> {
+                val data = decodeCryptoInput(
+                    args.get("data")?.takeIf { it.isJsonPrimitive }?.asString.orEmpty(),
+                    args.get("inputEncoding")?.takeIf { it.isJsonPrimitive }?.asString ?: "utf8"
+                )
+                val outEnc = args.get("outputEncoding")?.takeIf { it.isJsonPrimitive }?.asString ?: "hex"
+                val digest = MessageDigest.getInstance("MD5").digest(data)
+                com.google.gson.JsonPrimitive(formatCryptoOutput(digest, outEnc))
+            }
+            "sha256" -> {
+                val data = decodeCryptoInput(
+                    args.get("data")?.takeIf { it.isJsonPrimitive }?.asString.orEmpty(),
+                    args.get("inputEncoding")?.takeIf { it.isJsonPrimitive }?.asString ?: "utf8"
+                )
+                val outEnc = args.get("outputEncoding")?.takeIf { it.isJsonPrimitive }?.asString ?: "hex"
+                val digest = MessageDigest.getInstance("SHA-256").digest(data)
+                com.google.gson.JsonPrimitive(formatCryptoOutput(digest, outEnc))
+            }
+            "hmacMd5" -> handleHmacCrypto("HmacMD5", args)
+            "hmacSha256" -> handleHmacCrypto("HmacSHA256", args)
+            "aesGcmDecrypt" -> handleAesGcmDecrypt(args)
+            "aesCbcDecrypt" -> handleAesCbcDecrypt(args)
+            "ecdhP256" -> handleEcdhP256(args)
+            "hkdfSha256" -> handleHkdfSha256(args)
             else -> throw UnsupportedOperationException("Unsupported crypto method: $method")
         }
+    }
+
+    private fun resolveJavaDigestAlg(rawAlg: String): String = when (rawAlg.uppercase()) {
+        "MD5" -> "MD5"
+        "SHA-1", "SHA1" -> "SHA-1"
+        "SHA-256", "SHA256" -> "SHA-256"
+        "SHA-384", "SHA384" -> "SHA-384"
+        "SHA-512", "SHA512" -> "SHA-512"
+        else -> throw IllegalArgumentException("Unsupported digest algorithm: $rawAlg")
+    }
+
+    private fun handleHmacCrypto(javaAlg: String, args: JsonObject): com.google.gson.JsonPrimitive {
+        val data = decodeCryptoInput(
+            args.get("data")?.takeIf { it.isJsonPrimitive }?.asString.orEmpty(),
+            args.get("inputEncoding")?.takeIf { it.isJsonPrimitive }?.asString ?: "utf8"
+        )
+        val keyBytes = decodeCryptoInput(
+            args.get("key")?.takeIf { it.isJsonPrimitive }?.asString.orEmpty(),
+            args.get("keyEncoding")?.takeIf { it.isJsonPrimitive }?.asString ?: "utf8"
+        )
+        val outEnc = args.get("outputEncoding")?.takeIf { it.isJsonPrimitive }?.asString ?: "hex"
+        val mac = javax.crypto.Mac.getInstance(javaAlg).apply {
+            init(javax.crypto.spec.SecretKeySpec(keyBytes, javaAlg))
+        }
+        return com.google.gson.JsonPrimitive(formatCryptoOutput(mac.doFinal(data), outEnc))
+    }
+
+    private fun handleAesGcmDecrypt(args: JsonObject): com.google.gson.JsonPrimitive {
+        val ctBytes = decodeCryptoInput(
+            args.get("ciphertext")?.takeIf { it.isJsonPrimitive }?.asString.orEmpty(),
+            args.get("ciphertextEncoding")?.takeIf { it.isJsonPrimitive }?.asString ?: "base64"
+        )
+        val keyBytes = decodeCryptoInput(
+            args.get("key")?.takeIf { it.isJsonPrimitive }?.asString.orEmpty(),
+            args.get("keyEncoding")?.takeIf { it.isJsonPrimitive }?.asString ?: "base64"
+        )
+        val ivBytes = decodeCryptoInput(
+            args.get("iv")?.takeIf { it.isJsonPrimitive }?.asString.orEmpty(),
+            args.get("ivEncoding")?.takeIf { it.isJsonPrimitive }?.asString ?: "base64"
+        )
+        val aadStr = args.get("aad")?.takeIf { it.isJsonPrimitive }?.asString
+        val aadEnc = args.get("aadEncoding")?.takeIf { it.isJsonPrimitive }?.asString ?: "utf8"
+        val outEnc = args.get("outputEncoding")?.takeIf { it.isJsonPrimitive }?.asString ?: "utf8"
+
+        val cipher = javax.crypto.Cipher.getInstance("AES/GCM/NoPadding")
+        cipher.init(
+            javax.crypto.Cipher.DECRYPT_MODE,
+            javax.crypto.spec.SecretKeySpec(keyBytes, "AES"),
+            javax.crypto.spec.GCMParameterSpec(128, ivBytes)
+        )
+        if (!aadStr.isNullOrEmpty()) {
+            cipher.updateAAD(decodeCryptoInput(aadStr, aadEnc))
+        }
+        val plain = cipher.doFinal(ctBytes)
+        return com.google.gson.JsonPrimitive(formatCryptoOutput(plain, outEnc))
+    }
+
+    private fun handleAesCbcDecrypt(args: JsonObject): com.google.gson.JsonPrimitive {
+        val ctBytes = decodeCryptoInput(
+            args.get("ciphertext")?.takeIf { it.isJsonPrimitive }?.asString.orEmpty(),
+            args.get("ciphertextEncoding")?.takeIf { it.isJsonPrimitive }?.asString ?: "base64"
+        )
+        val keyBytes = decodeCryptoInput(
+            args.get("key")?.takeIf { it.isJsonPrimitive }?.asString.orEmpty(),
+            args.get("keyEncoding")?.takeIf { it.isJsonPrimitive }?.asString ?: "utf8"
+        )
+        val ivBytes = decodeCryptoInput(
+            args.get("iv")?.takeIf { it.isJsonPrimitive }?.asString.orEmpty(),
+            args.get("ivEncoding")?.takeIf { it.isJsonPrimitive }?.asString ?: "utf8"
+        )
+        val outEnc = args.get("outputEncoding")?.takeIf { it.isJsonPrimitive }?.asString ?: "utf8"
+
+        val cipher = javax.crypto.Cipher.getInstance("AES/CBC/PKCS5Padding")
+        cipher.init(
+            javax.crypto.Cipher.DECRYPT_MODE,
+            javax.crypto.spec.SecretKeySpec(keyBytes, "AES"),
+            javax.crypto.spec.IvParameterSpec(ivBytes)
+        )
+        val plain = cipher.doFinal(ctBytes)
+        return com.google.gson.JsonPrimitive(formatCryptoOutput(plain, outEnc))
+    }
+
+    private fun handleEcdhP256(args: JsonObject): JsonObject {
+        val action = args.get("action")?.takeIf { it.isJsonPrimitive }?.asString ?: "generateKeyPair"
+        return when (action) {
+            "generateKeyPair" -> {
+                val kp = com.oam.zenithmovies.data.provider.MovieBoxPlayV2Crypto.generateClientKeyPair()
+                JsonObject().apply {
+                    addProperty("privateKeyBase64", encodeStdBase64(kp.keyPair.private.encoded))
+                    addProperty("publicKeyBase64Url", kp.publicKeyBase64Url)
+                }
+            }
+            "deriveSecret" -> {
+                val privB64 = args.get("privateKeyBase64")?.takeIf { it.isJsonPrimitive }?.asString.orEmpty()
+                val peerPubB64 = args.get("serverPublicKeyBase64Url")?.takeIf { it.isJsonPrimitive }?.asString.orEmpty()
+                val outEnc = args.get("outputEncoding")?.takeIf { it.isJsonPrimitive }?.asString ?: "base64"
+                val kf = java.security.KeyFactory.getInstance("EC")
+                val privKey = kf.generatePrivate(java.security.spec.PKCS8EncodedKeySpec(decodeFlexibleBase64(privB64)))
+                val pubBytes = decodeFlexibleBase64(peerPubB64)
+                require(pubBytes.size == 65 && pubBytes[0] == 0x04.toByte()) {
+                    "Expected 65-byte uncompressed P-256 public key"
+                }
+                val x = java.math.BigInteger(1, pubBytes.copyOfRange(1, 33))
+                val y = java.math.BigInteger(1, pubBytes.copyOfRange(33, 65))
+                val ecSpec = (privKey as java.security.interfaces.ECPrivateKey).params
+                val peerPub = kf.generatePublic(java.security.spec.ECPublicKeySpec(java.security.spec.ECPoint(x, y), ecSpec))
+                val ka = javax.crypto.KeyAgreement.getInstance("ECDH")
+                ka.init(privKey)
+                ka.doPhase(peerPub, true)
+                val rawSecret = ka.generateSecret()
+                val normalized = ByteArray(32).apply {
+                    if (rawSecret.size >= 32) {
+                        System.arraycopy(rawSecret, rawSecret.size - 32, this, 0, 32)
+                    } else {
+                        System.arraycopy(rawSecret, 0, this, 32 - rawSecret.size, rawSecret.size)
+                    }
+                }
+                JsonObject().apply {
+                    addProperty("sharedSecret", formatCryptoOutput(normalized, outEnc))
+                }
+            }
+            else -> throw IllegalArgumentException("Unsupported ecdhP256 action: $action")
+        }
+    }
+
+    private fun handleHkdfSha256(args: JsonObject): com.google.gson.JsonPrimitive {
+        val ikm = decodeCryptoInput(
+            args.get("ikm")?.takeIf { it.isJsonPrimitive }?.asString.orEmpty(),
+            args.get("ikmEncoding")?.takeIf { it.isJsonPrimitive }?.asString ?: "base64"
+        )
+        val salt = decodeCryptoInput(
+            args.get("salt")?.takeIf { it.isJsonPrimitive }?.asString.orEmpty(),
+            args.get("saltEncoding")?.takeIf { it.isJsonPrimitive }?.asString ?: "base64"
+        )
+        val info = decodeCryptoInput(
+            args.get("info")?.takeIf { it.isJsonPrimitive }?.asString.orEmpty(),
+            args.get("infoEncoding")?.takeIf { it.isJsonPrimitive }?.asString ?: "utf8"
+        )
+        val length = (args.get("length")?.takeIf { it.isJsonPrimitive }?.asInt ?: 32).coerceIn(1, 256)
+        val outEnc = args.get("outputEncoding")?.takeIf { it.isJsonPrimitive }?.asString ?: "base64"
+        val okm = com.oam.zenithmovies.data.provider.MovieBoxPlayV2Crypto.hkdfSha256(ikm, salt, info, length)
+        return com.google.gson.JsonPrimitive(formatCryptoOutput(okm, outEnc))
+    }
+
+    private fun decodeCryptoInput(value: String, encoding: String): ByteArray {
+        return when (encoding.trim().lowercase()) {
+            "hex" -> {
+                val clean = value.trim()
+                ByteArray(clean.length / 2) { idx ->
+                    clean.substring(idx * 2, idx * 2 + 2).toInt(16).toByte()
+                }
+            }
+            "base64", "base64url", "b64" -> decodeFlexibleBase64(value)
+            else -> value.toByteArray(StandardCharsets.UTF_8)
+        }
+    }
+
+    private fun formatCryptoOutput(bytes: ByteArray, encoding: String): String {
+        return when (encoding.trim().lowercase()) {
+            "base64", "b64" -> encodeStdBase64(bytes)
+            "base64url" -> com.oam.zenithmovies.data.provider.MovieBoxPlayV2Crypto.b64UrlEncode(bytes)
+            "utf8", "utf-8", "text" -> String(bytes, StandardCharsets.UTF_8)
+            else -> bytes.joinToString("") { "%02x".format(it) }
+        }
+    }
+
+    private fun encodeStdBase64(input: ByteArray): String {
+        val alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
+        val sb = StringBuilder(((input.size + 2) / 3) * 4)
+        var i = 0
+        while (i < input.size) {
+            val b0 = input[i++].toInt() and 0xFF
+            val hasB1 = i < input.size
+            val b1 = if (hasB1) input[i++].toInt() and 0xFF else 0
+            val hasB2 = i < input.size
+            val b2 = if (hasB2) input[i++].toInt() and 0xFF else 0
+            val triple = (b0 shl 16) or (b1 shl 8) or b2
+            sb.append(alphabet[(triple ushr 18) and 0x3F])
+            sb.append(alphabet[(triple ushr 12) and 0x3F])
+            sb.append(if (hasB1) alphabet[(triple ushr 6) and 0x3F] else '=')
+            sb.append(if (hasB2) alphabet[triple and 0x3F] else '=')
+        }
+        return sb.toString()
+    }
+
+    private fun decodeFlexibleBase64(input: String): ByteArray {
+        val clean = input.trim().replace("=", "")
+        val out = ByteArrayOutputStream((clean.length * 3) / 4)
+        var acc = 0
+        var bits = 0
+        for (ch in clean) {
+            val v = when (ch) {
+                in 'A'..'Z' -> ch - 'A'
+                in 'a'..'z' -> ch - 'a' + 26
+                in '0'..'9' -> ch - '0' + 52
+                '-', '+' -> 62
+                '_', '/' -> 63
+                else -> continue
+            }
+            acc = (acc shl 6) or v
+            bits += 6
+            if (bits >= 8) {
+                bits -= 8
+                out.write((acc ushr bits) and 0xFF)
+            }
+        }
+        return out.toByteArray()
     }
 
     private fun kvKey(providerValue: String, rawKey: String): String =

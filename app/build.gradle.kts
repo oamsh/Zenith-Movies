@@ -55,6 +55,10 @@ val remoteConfigUrl = resolveConfigValue(
     "REMOTE_CONFIG_URL",
     "https://raw.githubusercontent.com/oamsh/Zenith-Movies/master/remote-config.json"
 )
+val remoteProvidersManifestUrl = resolveConfigValue(
+    "REMOTE_PROVIDERS_MANIFEST_URL",
+    "https://raw.githubusercontent.com/oamsh/Zenith-Movies/master/providers-manifest.json"
+)
 
 val releaseStorePath = resolveConfigValue(
     "ANDROID_KEYSTORE_PATH",
@@ -98,6 +102,7 @@ android {
         buildConfigField("String", "TMDB_API_KEY", quoteForBuildConfig(tmdbApiKey))
         buildConfigField("String", "OTA_MANIFEST_URL", quoteForBuildConfig(otaManifestUrl))
         buildConfigField("String", "REMOTE_CONFIG_URL", quoteForBuildConfig(remoteConfigUrl))
+        buildConfigField("String", "REMOTE_PROVIDERS_MANIFEST_URL", quoteForBuildConfig(remoteProvidersManifestUrl))
         buildConfigField("String", "GITHUB_REPO_URL", quoteForBuildConfig("https://github.com/oamsh/Zenith-Movies"))
 
         ndk {

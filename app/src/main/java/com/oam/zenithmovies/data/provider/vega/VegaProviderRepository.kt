@@ -565,6 +565,8 @@ object VegaProviderRepository {
                     headersMap[k] = v.asString
                 }
             }
+            val streamCookie = obj.get("cookie")?.takeIf { it.isJsonPrimitive }?.asString?.trim()?.takeIf { it.isNotBlank() }
+            val stripDefaultReferer = obj.get("stripDefaultReferer")?.takeIf { it.isJsonPrimitive }?.asBoolean == true
 
             val subtitles = mutableListOf<SubtitleItem>()
             obj.get("subtitles")?.takeIf { it.isJsonArray }?.asJsonArray?.forEach { subElem ->
@@ -631,6 +633,7 @@ object VegaProviderRepository {
                 StreamItem(
                     url = rawLink,
                     headers = headersMap,
+                    cookie = streamCookie,
                     mediaType = mediaType,
                     mimeType = mimeType,
                     title = fallbackTitle,
@@ -642,7 +645,8 @@ object VegaProviderRepository {
                     audioInfo = audioLabel,
                     audioLanguages = audioLanguages,
                     isMultiAudio = isMulti,
-                    isDirectFile = mediaType == StreamMediaType.PROGRESSIVE
+                    isDirectFile = mediaType == StreamMediaType.PROGRESSIVE,
+                    stripDefaultReferer = stripDefaultReferer
                 )
             )
         }

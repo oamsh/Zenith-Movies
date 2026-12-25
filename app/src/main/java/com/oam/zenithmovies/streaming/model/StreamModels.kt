@@ -47,7 +47,8 @@ data class StreamItem(
     val audioInfo: String = "",
     val audioLanguages: List<String> = emptyList(),
     val isMultiAudio: Boolean = false,
-    val isDirectFile: Boolean = false
+    val isDirectFile: Boolean = false,
+    val stripDefaultReferer: Boolean = false
 ) {
     /**
      * Returns a human-friendly audio badge for UI pills and server cards.

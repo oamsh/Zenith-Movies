@@ -519,6 +519,29 @@ object MultiProviderResolver {
 
         suspend fun runExtractor(providerId: String) {
             try {
+                val hasTestOverride = when (providerId) {
+                    "vegamovies" -> primaryExtractorOverrideForTest != null
+                    "hdhub4u" -> hdHubExtractorOverrideForTest != null
+                    "moviesmod" -> moviesModExtractorOverrideForTest != null
+                    else -> false
+                }
+                if (!hasTestOverride && RemoteJsProviderRunner.hasExtractOverride(providerId)) {
+                    onStatusUpdate("Searching ${RemoteJsProviderRunner.displayNameForProvider(providerId)}...")
+                    val remoteStreams = RemoteJsProviderRunner.extractStreamsOrNull(
+                        providerId = providerId,
+                        tmdbId = meta.tmdbId,
+                        imdbId = meta.imdbId,
+                        title = meta.title,
+                        year = meta.year,
+                        isTv = meta.isTv,
+                        season = meta.season,
+                        episode = meta.episode,
+                        onStreamFound = handleFound
+                    )
+                    if (remoteStreams != null) {
+                        return
+                    }
+                }
                 when (providerId) {
                     "vegamovies" -> {
                         onStatusUpdate("Searching VegaMovies & MoviesDrive clouds...")
