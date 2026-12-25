@@ -50,7 +50,7 @@ object MultiProviderResolver {
     private const val MOVIEBOX_HEDGE_DELAY_MS = 1_500L
     private const val MAX_BACKGROUND_EMBED_PROBES = 3
     private val DEFERRED_DIRECT_IDS = setOf(
-        "moviebox_web", "freekz", "vidvault", "fmovies", "vegaplay", "dulo", "zxcstream", "castle", "cinejoy", "movy", "netout", "bingr", "seven_movies", "arrow_tv", "dahmer_tv"
+        "moviebox_web", "freekz", "vidvault", "fmovies", "vegaplay", "dulo", "zxcstream", "zenox", "castle", "cinejoy", "movy", "netout", "bingr", "seven_movies", "arrow_tv", "dahmer_tv"
     )
 
     private data class EmbedProviderSpec(
@@ -678,6 +678,18 @@ object MultiProviderResolver {
                             onStreamFound = handleFound
                         )
                     }
+                    "zenox" -> {
+                        onStatusUpdate("Searching Zenox 4K & Multi-Audio servers...")
+                        ZenoxProvider.extractStreams(
+                            tmdbId = meta.tmdbId,
+                            title = meta.title,
+                            isTv = meta.isTv,
+                            season = meta.season,
+                            episode = meta.episode,
+                            year = meta.year,
+                            onStreamFound = handleFound
+                        )
+                    }
                     "castle" -> {
                         onStatusUpdate("Searching Castle fast streams...")
                         CastleProvider.extractStreams(
@@ -1079,6 +1091,7 @@ object MultiProviderResolver {
         VegaPlayProvider.resetForTest()
         DuloProvider.resetForTest()
         ZxcStreamProvider.resetForTest()
+        ZenoxProvider.resetForTest()
         CastleProvider.resetForTest()
         CinejoyProvider.resetForTest()
         MovyProvider.resetForTest()

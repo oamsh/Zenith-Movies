@@ -285,6 +285,7 @@ object RemoteJsProviderRunner {
             "vegaplay" -> "VegaPlay"
             "dulo" -> "Dulo"
             "zxcstream" -> "ZxcStream"
+            "zenox" -> "Zenox"
             "castle" -> "Castle"
             "cinejoy" -> "Cinejoy"
             "movy" -> "Movy"

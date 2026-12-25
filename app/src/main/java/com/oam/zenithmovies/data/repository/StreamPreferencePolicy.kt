@@ -26,6 +26,7 @@ object StreamPreferencePolicy {
         ProviderDescriptor("vegaplay", "VegaPlay", "Sub-second adaptive 1080p/720p/480p HLS (Hindi & Multi-Audio + VTT)"),
         ProviderDescriptor("dulo", "Dulo", "Fast direct 1080p/720p/360p HLS mirrors with rich multi-language VTT captions"),
         ProviderDescriptor("zxcstream", "ZxcStream", "Multi-server 4K/1080p/480p MP4, HLS & DASH with Hindi/Regional dubs & subtitles"),
+        ProviderDescriptor("zenox", "Zenox", "4K & 1080p Multi-Audio (Hindi/English/Regional) HLS & MP4 with synced captions"),
         ProviderDescriptor("castle", "Castle", "Sub-second 1080p/720p/480p with Hindi/Regional audio & subs"),
         ProviderDescriptor("cinejoy", "Cinejoy", "Sub-second sealed 4K & 1080p HLS with native captions"),
         ProviderDescriptor("movy", "Movy", "17 regional CDN servers with Hindi/Multi dubs & adaptive HLS"),

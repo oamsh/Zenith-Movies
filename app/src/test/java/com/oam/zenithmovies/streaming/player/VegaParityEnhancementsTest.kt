@@ -174,6 +174,7 @@ class VegaParityEnhancementsTest {
                 "vegaplay",
                 "dulo",
                 "zxcstream",
+                "zenox",
                 "castle",
                 "cinejoy",
                 "movy",

@@ -15,7 +15,7 @@ import java.util.Locale
 
 /**
  * Shared HTTP fetch, HLS master/variant manifest parser, and subtitle deduplication helper used by
- * direct API providers ([DuloProvider], [ZxcStreamProvider]).
+ * direct API providers ([DuloProvider], [ZxcStreamProvider], [ZenoxProvider]).
  */
 internal object HlsManifestInspectHelper {
 
@@ -111,7 +111,9 @@ internal object HlsManifestInspectHelper {
                     audioLangs.add(AudioLanguageDetector.normalizeLanguageCode(rawLang))
                 }
                 "SUBTITLES" -> {
-                    if (uri.startsWith("http", ignoreCase = true)) {
+                    val isSubtitlePlaylist = uri.contains(".m3u8", ignoreCase = true) ||
+                        uri.contains("/Cffi-stream/m", ignoreCase = true)
+                    if (uri.startsWith("http", ignoreCase = true) && !isSubtitlePlaylist) {
                         val label = attrs["NAME"]?.takeIf { it.isNotBlank() } ?: rawLang
                         subs.add(
                             SubtitleItem(
@@ -232,24 +234,92 @@ internal object HlsManifestInspectHelper {
             childPlaylistBaseUrl = effectiveFirstUrl
         }
 
+        val aesKeyUri = extractAes128KeyUri(childPlaylistBody, childPlaylistBaseUrl)
+        if (aesKeyUri != null) {
+            val keyRes = executeHttp(client, aesKeyUri, headers, timeoutMs = 4_000L, maxBodyBytes = 128)
+                ?: return null
+            if (keyRes.code !in 200..299 || keyRes.rawBytes.size < 16) return null
+        }
+
         val probeTarget = extractFirstProbeTarget(childPlaylistBody, childPlaylistBaseUrl) ?: return null
         val probeHeaders = LinkedHashMap(headers).apply {
             put("Range", probeTarget.rangeHeader)
         }
         val segRes = executeHttp(client, probeTarget.url, probeHeaders, timeoutMs = 4_500L, maxBodyBytes = 2048)
             ?: return null
-        if (segRes.code !in 200..399) return null
+        if (segRes.code !in 200..399 || segRes.rawBytes.isEmpty()) return null
         val ct = segRes.contentType.lowercase(Locale.US)
         if (ct.contains("application/json") || ct.contains("text/html")) return null
-        if (!allowWrappedImageContentType && (ct.contains("image/png") || ct.contains("image/jpeg"))) {
-            // Note: still allow image/* ONLY if bytes start with MPEG-TS sync 0x47
-            if (segRes.rawBytes.firstOrNull() != 0x47.toByte()) return null
-        }
         val headText = segRes.body.take(64).trimStart()
         if (headText.startsWith("{") || HTML_ERROR_REGEX.containsMatchIn(headText)) {
             return null
         }
+
+        if (aesKeyUri == null && !allowWrappedImageContentType) {
+            val isRealVideoBytes = isMpegTsOrIsobmffHeader(segRes.rawBytes)
+            val isImageMagic = isImageMagicHeader(segRes.rawBytes)
+            if (!isRealVideoBytes && (isImageMagic || ct.startsWith("image/"))) {
+                return null
+            }
+        }
         return manifest
+    }
+
+    private fun extractAes128KeyUri(playlistBody: String, baseUrl: String): String? {
+        for (rawLine in playlistBody.lineSequence()) {
+            val line = rawLine.trim()
+            if (!line.startsWith("#EXT-X-KEY:", ignoreCase = true)) continue
+            val attrs = parseAttributes(line.substringAfter(':'))
+            if (attrs["METHOD"].equals("AES-128", ignoreCase = true)) {
+                val rawUri = attrs["URI"] ?: return null
+                val resolved = resolveRelativeUri(rawUri, baseUrl)
+                if (resolved.startsWith("http", ignoreCase = true)) return resolved
+            }
+        }
+        return null
+    }
+
+    internal fun isMpegTsOrIsobmffHeader(bytes: ByteArray): Boolean {
+        if (bytes.isEmpty()) return false
+        if (bytes[0] == 0x47.toByte()) return true
+        if (bytes.size >= 8) {
+            val box = String(bytes, 4, 4, Charsets.US_ASCII)
+            if (box == "ftyp" || box == "styp" || box == "moof" || box == "moov" || box == "sidx") {
+                return true
+            }
+        }
+        return false
+    }
+
+    internal fun isImageMagicHeader(bytes: ByteArray): Boolean {
+        if (bytes.size >= 8 &&
+            bytes[0] == 0x89.toByte() &&
+            bytes[1] == 0x50.toByte() &&
+            bytes[2] == 0x4E.toByte() &&
+            bytes[3] == 0x47.toByte()
+        ) {
+            return true
+        }
+        if (bytes.size >= 3 &&
+            bytes[0] == 0xFF.toByte() &&
+            bytes[1] == 0xD8.toByte() &&
+            bytes[2] == 0xFF.toByte()
+        ) {
+            return true
+        }
+        if (bytes.size >= 12 &&
+            bytes[0] == 'R'.code.toByte() &&
+            bytes[1] == 'I'.code.toByte() &&
+            bytes[2] == 'F'.code.toByte() &&
+            bytes[3] == 'F'.code.toByte() &&
+            bytes[8] == 'W'.code.toByte() &&
+            bytes[9] == 'E'.code.toByte() &&
+            bytes[10] == 'B'.code.toByte() &&
+            bytes[11] == 'P'.code.toByte()
+        ) {
+            return true
+        }
+        return false
     }
 
     suspend fun probeProgressivePlayable(

@@ -5,6 +5,8 @@ import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -51,7 +53,6 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -195,18 +196,18 @@ fun NativePlayerControls(
             lastInteractionTime = System.currentTimeMillis()
         }
     ) {
-        // Standalone buffering spinner when controls are hidden
-        if (uiState.isBuffering && !controlsVisible) {
-            Box(
-                modifier = Modifier.fillMaxSize(),
-                contentAlignment = Alignment.Center
-            ) {
-                CircularProgressIndicator(
-                    modifier = Modifier.size(50.dp),
-                    color = playerAccent,
-                    strokeWidth = 3.5.dp
-                )
-            }
+        // Standalone cinema orbital prism buffering animation when controls are hidden
+        AnimatedVisibility(
+            visible = uiState.isBuffering && !controlsVisible,
+            enter = fadeIn(animationSpec = spring(stiffness = 450f)) + scaleIn(initialScale = 0.86f),
+            exit = fadeOut(animationSpec = spring(stiffness = 500f)) + scaleOut(targetScale = 0.92f),
+            modifier = Modifier.align(Alignment.Center)
+        ) {
+            ZenithBufferingIndicator(
+                accentColor = playerAccent,
+                size = 78.dp,
+                compact = false
+            )
         }
 
         AnimatedVisibility(
@@ -956,10 +957,10 @@ private fun PlayerCenterPlayGlassButton(
             contentAlignment = Alignment.Center
         ) {
             if (isBuffering) {
-                CircularProgressIndicator(
-                    color = Color.White,
-                    strokeWidth = 2.5.dp,
-                    modifier = Modifier.size(28.dp)
+                ZenithBufferingIndicator(
+                    accentColor = Color.White,
+                    size = 38.dp,
+                    compact = true
                 )
             } else {
                 Icon(

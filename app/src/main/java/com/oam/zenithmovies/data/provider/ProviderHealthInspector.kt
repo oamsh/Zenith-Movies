@@ -278,6 +278,15 @@ object ProviderHealthInspector {
                         episode = 1,
                         onStreamFound = onFound
                     )
+                    "zenox" -> ZenoxProvider.extractStreams(
+                        tmdbId = REFERENCE_TMDB_ID,
+                        title = REFERENCE_TITLE,
+                        isTv = false,
+                        season = 1,
+                        episode = 1,
+                        year = REFERENCE_YEAR,
+                        onStreamFound = onFound
+                    )
                     "seven_movies" -> SevenMoviesProvider.extractStreams(
                         tmdbId = REFERENCE_TMDB_ID,
                         title = REFERENCE_TITLE,

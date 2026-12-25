@@ -3209,10 +3209,10 @@ private fun NativePlayerScreen(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        CircularProgressIndicator(
-                            color = Color.White,
-                            strokeWidth = 2.dp,
-                            modifier = Modifier.size(12.dp)
+                        ZenithBufferingIndicator(
+                            accentColor = Color.White,
+                            size = 16.dp,
+                            compact = true
                         )
                         Text(
                             text = switchStatusLabel,
@@ -3482,10 +3482,10 @@ private fun NextEpisodeLoadingOverlay(
         contentAlignment = Alignment.Center
     ) {
         Column(horizontalAlignment = Alignment.CenterHorizontally) {
-            CircularProgressIndicator(
-                color = com.oam.zenithmovies.ui.theme.ZenithTheme.colors.accent,
-                strokeWidth = 3.dp,
-                modifier = Modifier.size(42.dp)
+            ZenithBufferingIndicator(
+                accentColor = com.oam.zenithmovies.ui.theme.ZenithTheme.colors.accent,
+                size = 68.dp,
+                compact = false
             )
             Spacer(modifier = Modifier.height(16.dp))
             Text(
