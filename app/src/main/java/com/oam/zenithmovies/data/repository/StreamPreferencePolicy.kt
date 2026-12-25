@@ -23,6 +23,7 @@ object StreamPreferencePolicy {
         ProviderDescriptor("freekz", "Freekz StreamHub", "Ultra-fast direct MP4 CDN (4K/1080p/Hindi)"),
         ProviderDescriptor("vidvault", "VidVault", "Ultra-fast direct MKV/MP4 CDN (1080p/720p · Cloudflare Workers)"),
         ProviderDescriptor("fmovies", "FMovies", "Dual Vidnest & Vidrock 4K/1080p HLS & MP4 (Hindi & Multi)"),
+        ProviderDescriptor("vegaplay", "VegaPlay", "Sub-second adaptive 1080p/720p/480p HLS (Hindi & Multi-Audio + VTT)"),
         ProviderDescriptor("castle", "Castle", "Sub-second 1080p/720p/480p with Hindi/Regional audio & subs"),
         ProviderDescriptor("cinejoy", "Cinejoy", "Sub-second sealed 4K & 1080p HLS with native captions"),
         ProviderDescriptor("movy", "Movy", "17 regional CDN servers with Hindi/Multi dubs & adaptive HLS"),

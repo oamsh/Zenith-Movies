@@ -21,6 +21,7 @@ class NewFastProvidersTest {
         MultiProviderResolver.clearAllEmbedProbeStateForTest()
         VidVaultProvider.resetForTest()
         FMoviesProvider.resetForTest()
+        VegaPlayProvider.resetForTest()
     }
 
     @Test
@@ -512,5 +513,167 @@ class NewFastProvidersTest {
         assertTrue(extracted.any { it.url == "https://direct.cdn.example/inception_1080p.mp4" && it.mediaType == StreamMediaType.PROGRESSIVE })
         assertTrue(extracted.any { it.url == "https://cdn.vidrock.example/1080/master.m3u8" && it.audioLanguages == listOf("hi") })
         assertEquals(2, extracted.first().subtitles.size)
+    }
+
+    @Test
+    fun vegaPlay_unsealsPowCtrAndXorAndExtractsAllQualitiesAudioAndSubtitles() = runBlocking {
+        // 1. Verify XOR pa!~ unsealing directly
+        val sealKey = "pa4u-stream-seal-v1"
+        val plainSealedUrl = "https://cdn.example.com/range/alt.m3u8"
+        val xorBytes = ByteArray(plainSealedUrl.length) { i ->
+            (plainSealedUrl[i].code xor sealKey[i % sealKey.length].code).toByte()
+        }
+        val xorSealed = "pa!~" + String(
+            java.util.Base64.getUrlEncoder().withoutPadding().encode(xorBytes),
+            Charsets.US_ASCII
+        )
+        assertEquals(plainSealedUrl, VegaPlayProvider.decodeSealedUrl(xorSealed, sealKey))
+
+        // 2. Build live-spec PoW + SHA-256 CTR patch envelope
+        val salt = "testSalt1234"
+        val nonce = 42
+        val md = java.security.MessageDigest.getInstance("SHA-256")
+        val targetHex = md.digest("$salt$nonce".toByteArray(Charsets.UTF_8))
+            .joinToString("") { "%02x".format(it) }
+        val secretSuffix = "f7329be5140bfa12d1865b74cb5b39a310bf83344e86a977dce89065d549f926"
+        val seed = md.digest("$salt:$nonce:$secretSuffix".toByteArray(Charsets.UTF_8))
+
+        val masterUrl = "https://gothamnet.vip/range/master.jpg"
+        val patchPlain = """[[["p","streams",0,"m3u8_url"],"$masterUrl"]]"""
+            .toByteArray(Charsets.UTF_8)
+        val cipherBytes = ByteArray(patchPlain.size)
+        var off = 0
+        var blk = 0
+        while (off < patchPlain.size) {
+            val ctr = byteArrayOf(
+                ((blk ushr 24) and 0xFF).toByte(),
+                ((blk ushr 16) and 0xFF).toByte(),
+                ((blk ushr 8) and 0xFF).toByte(),
+                (blk and 0xFF).toByte()
+            )
+            md.reset()
+            md.update(seed)
+            md.update(ctr)
+            val ks = md.digest()
+            val chunk = minOf(32, patchPlain.size - off)
+            for (j in 0 until chunk) {
+                cipherBytes[off + j] = (patchPlain[off + j].toInt() xor ks[j].toInt()).toByte()
+            }
+            off += chunk
+            blk++
+        }
+        val b64Cipher = java.util.Base64.getEncoder().encodeToString(cipherBytes)
+
+        val searchJson = """{"ok":true,"items":[{"title":"Inception","imdb_id":"tt1375666","tmdb_id":27205,"key":"tt1375666","year":"2010","type_slug":"movie"}]}"""
+        val watchHtml = """
+            <script>
+            window.__PA_SEAL_KEY__ = "pa4u-stream-seal-v1";
+            window.__PA_PLAY__ = {"ok":true,"streams":[{"id":602,"m3u8_url":"","languages":[{"code":"hi","name":"Hindi"},{"code":"en","name":"English"}]}],"k":{"v":2,"s":"$salt","c":"$targetHex","m":500,"b":"$b64Cipher"}};
+            </script>
+        """.trimIndent()
+        val masterM3u8 = """
+            #EXTM3U
+            #EXT-X-VERSION:6
+            #EXT-X-MEDIA:TYPE=SUBTITLES,GROUP-ID="subs",NAME="English",LANGUAGE="en",DEFAULT=YES,URI="/range/sub_en.css"
+            #EXT-X-MEDIA:TYPE=SUBTITLES,GROUP-ID="subs",NAME="Hindi",LANGUAGE="hi",DEFAULT=NO,URI="/range/sub_hi.png"
+            #EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="audio",NAME="Hindi (5.1)",LANGUAGE="hi",DEFAULT=YES,CHANNELS="6",URI="/range/a_hi.css"
+            #EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="audio",NAME="English (5.1)",LANGUAGE="en",DEFAULT=NO,CHANNELS="6",URI="/range/a_en.png"
+            #EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="audio",NAME="Tamil",LANGUAGE="ta",DEFAULT=NO,CHANNELS="2",URI="/range/a_ta.html"
+            #EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="audio",NAME="Telugu",LANGUAGE="te",DEFAULT=NO,CHANNELS="2",URI="/range/a_te.js"
+            #EXT-X-STREAM-INF:BANDWIDTH=6000000,RESOLUTION=3840x2160,AUDIO="audio",SUBTITLES="subs",STABLE-VARIANT-ID="4k"
+            /range/v_2160.jpg
+            #EXT-X-STREAM-INF:BANDWIDTH=3500000,RESOLUTION=1920x1080,AUDIO="audio",SUBTITLES="subs",STABLE-VARIANT-ID="1080p"
+            /range/v_1080.html
+            #EXT-X-STREAM-INF:BANDWIDTH=1500000,RESOLUTION=1280x720,AUDIO="audio",SUBTITLES="subs",STABLE-VARIANT-ID="720p"
+            /range/v_720.js
+            #EXT-X-STREAM-INF:BANDWIDTH=800000,RESOLUTION=854x480,AUDIO="audio",SUBTITLES="subs",STABLE-VARIANT-ID="480p"
+            /range/v_480.css
+        """.trimIndent()
+        val videoVariantM3u = "#EXTM3U\n#EXT-X-VERSION:6\n#EXTINF:10.0,\n/range/seg_0.jpg\n#EXT-X-ENDLIST\n"
+        val subEnM3u = "#EXTM3U\n#EXTINF:8880.0,\n/range/sub_en.vtt.jpg\n#EXT-X-ENDLIST\n"
+        val subHiM3u = "#EXTM3U\n#EXTINF:8880.0,\n/range/sub_hi.vtt.css\n#EXT-X-ENDLIST\n"
+        val vdrkSubsJson = """
+            [
+              {"file":"https://sub.vdrk.site/en.vtt","label":"English Duplicate"},
+              {"file":"https://sub.vdrk.site/es.vtt","label":"Spanish Fallback"}
+            ]
+        """.trimIndent()
+
+        val recordedCdnHeaders = java.util.concurrent.CopyOnWriteArrayList<String>()
+        VegaPlayProvider.httpClientOverrideForTest = OkHttpClient.Builder()
+            .addInterceptor { chain ->
+                val req = chain.request()
+                val url = req.url.toString()
+                if (url.startsWith("https://gothamnet.vip/")) {
+                    recordedCdnHeaders.add("${req.header("Referer")}|${req.header("Origin")}")
+                }
+                fun resp(code: Int, body: String, ct: String) = Response.Builder()
+                    .request(req)
+                    .protocol(Protocol.HTTP_1_1)
+                    .code(code)
+                    .message("OK")
+                    .body(body.toResponseBody(ct.toMediaType()))
+                    .build()
+
+                when {
+                    url.startsWith("https://vegaplay.im/api/search.php") ->
+                        resp(200, searchJson, "application/json")
+                    url == "https://vegaplay.im/watch/tt1375666" ->
+                        resp(200, watchHtml, "text/html")
+                    url == masterUrl ->
+                        resp(200, masterM3u8, "image/jpeg")
+                    url.startsWith("https://gothamnet.vip/range/v_") ->
+                        resp(200, videoVariantM3u, "text/html")
+                    url == "https://gothamnet.vip/range/seg_0.jpg" ->
+                        resp(206, "G@FFmpeg-ts-chunk", "image/jpeg")
+                    url == "https://gothamnet.vip/range/sub_en.css" ->
+                        resp(200, subEnM3u, "text/css")
+                    url == "https://gothamnet.vip/range/sub_hi.png" ->
+                        resp(200, subHiM3u, "image/png")
+                    url.startsWith("https://sub.vdrk.site/") ->
+                        resp(200, vdrkSubsJson, "application/json")
+                    else -> resp(404, "", "text/plain")
+                }
+            }
+            .build()
+
+        // Deliberately pass imdbId=null to exercise /api/search.php -> /watch/tt1375666 flow
+        val emitted = mutableListOf<String>()
+        val streams = VegaPlayProvider.extractStreams(
+            tmdbId = 27205,
+            imdbId = null,
+            title = "Inception",
+            year = "2010",
+            isTv = false,
+            season = 1,
+            episode = 1,
+            onStreamFound = { emitted.add(it.url) }
+        )
+
+        assertEquals(1, streams.size)
+        assertEquals(1, emitted.size)
+        val stream = streams.first()
+        assertEquals("vegaplay", stream.providerId)
+        assertEquals("4K", stream.qualityBadge)
+        assertEquals(StreamMediaType.HLS, stream.mediaType)
+        assertEquals(MimeTypes.APPLICATION_M3U8, stream.mimeType)
+        assertTrue(stream.serverName.contains("4K/1080p/720p/480p"))
+        assertTrue(stream.isMultiAudio)
+        assertEquals(listOf("hi", "en", "ta", "te"), stream.audioLanguages)
+        assertTrue(stream.audioInfo.contains("Hindi (5.1)"))
+        assertTrue(stream.audioInfo.contains("Tamil"))
+        assertTrue(stream.audioInfo.contains("Telugu"))
+        assertTrue(stream.stripDefaultReferer)
+        assertEquals("https://vegaplay.im/", stream.headers["Referer"])
+        assertEquals("https://vegaplay.im", stream.headers["Origin"])
+        assertTrue(recordedCdnHeaders.isNotEmpty())
+        assertTrue(recordedCdnHeaders.all { it == "https://vegaplay.im/|https://vegaplay.im" })
+
+        // Native VegaPlay English & Hindi VTT tracks + Spanish VDRK fallback (English VDRK duplicate suppressed)
+        assertEquals(3, stream.subtitles.size)
+        assertEquals("https://gothamnet.vip/range/sub_en.vtt.jpg", stream.subtitles[0].url)
+        assertEquals(MimeTypes.TEXT_VTT, stream.subtitles[0].mimeType)
+        assertEquals("https://gothamnet.vip/range/sub_hi.vtt.css", stream.subtitles[1].url)
+        assertEquals("https://sub.vdrk.site/es.vtt", stream.subtitles[2].url)
     }
 }

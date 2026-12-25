@@ -213,6 +213,16 @@ object ProviderHealthInspector {
                         episode = 1,
                         onStreamFound = onFound
                     )
+                    "vegaplay" -> VegaPlayProvider.extractStreams(
+                        tmdbId = REFERENCE_TMDB_ID,
+                        imdbId = REFERENCE_IMDB_ID,
+                        title = REFERENCE_TITLE,
+                        year = REFERENCE_YEAR,
+                        isTv = false,
+                        season = 1,
+                        episode = 1,
+                        onStreamFound = onFound
+                    )
                     "castle" -> CastleProvider.extractStreams(
                         title = REFERENCE_TITLE,
                         year = REFERENCE_YEAR,

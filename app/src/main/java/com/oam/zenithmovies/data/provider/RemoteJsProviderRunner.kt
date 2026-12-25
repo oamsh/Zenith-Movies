@@ -282,6 +282,7 @@ object RemoteJsProviderRunner {
             "freekz" -> "Freekz StreamHub"
             "vidvault" -> "VidVault"
             "fmovies" -> "FMovies"
+            "vegaplay" -> "VegaPlay"
             "castle" -> "Castle"
             "cinejoy" -> "Cinejoy"
             "movy" -> "Movy"
