@@ -265,7 +265,7 @@ object MovieBoxWebProvider {
                 val candidates = searchCandidates(title, isTv, season)
                 println("[MovieBoxWebProvider] Found ${candidates.size} matching candidates for '$title': ${candidates.map { "${it.title} (se=${it.season})" }}")
 
-                // Try the best matching candidate first
+                // Fetch top distinct candidates (e.g. both Original & Hindi dub so 1080p isn't starved by a 480p-only dub)
                 for (candidate in candidates.take(3)) {
                     println("[MovieBoxWebProvider] Fetching streams for candidate: ${candidate.title}")
                     val (streams, stopH5) = fetchStreamsForCandidate(candidate, isTv, season, episode)
@@ -276,7 +276,13 @@ object MovieBoxWebProvider {
                             onStreamFound(stream)
                         }
                     }
-                    if (collected.isNotEmpty() || stopH5) {
+                    if (stopH5) {
+                        break
+                    }
+                    val hasHd = collected.any { qualityRank(it.qualityBadge) >= 4 }
+                    val hasHindiAndOriginal = collected.any { it.audioLanguages.contains("hi") } &&
+                        collected.any { !it.audioLanguages.contains("hi") }
+                    if (hasHd && (hasHindiAndOriginal || candidates.size == 1)) {
                         break
                     }
                 }
@@ -304,8 +310,12 @@ object MovieBoxWebProvider {
                 }
             }
 
-            Log.i(TAG, "MovieBox Web extraction finished: found ${collected.size} streams for '$title'")
-            collected
+            val finalSorted = collected.sortedWith(
+                compareByDescending<StreamItem> { qualityRank(it.qualityBadge) }
+                    .thenByDescending { it.isDirectFile }
+            )
+            Log.i(TAG, "MovieBox Web extraction finished: found ${finalSorted.size} streams for '$title'")
+            finalSorted
         } catch (e: Exception) {
             if (e is kotlinx.coroutines.CancellationException) throw e
             Log.w(TAG, "Error resolving MovieBox Web streams for '$title': ${e.message}")

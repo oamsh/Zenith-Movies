@@ -8,6 +8,13 @@ const DESKTOP_UA =
 const STOPWORDS = new Set(["the", "and", "of", "in", "on", "at", "to", "for", "an"]);
 const DUB_HINT_REGEX =
   /hindi|dub|tamil|telugu|malayalam|kannada|bengali|marathi|punjabi|multi|dual|latino|spanish|french|arabic|russian/i;
+const URL_RESOLUTION_REGEX = /\/(?:low\/)?(2160|1080|720|480|360)p(?:\/|$|[?#])/i;
+const HEADER_TOKEN_REGEX = /^[!#$%&'*+\-.^_`|~0-9A-Za-z]+$/;
+const PLAY_V2_RETRY_REASONS = new Set([
+  "KEY_MISSING",
+  "KEY_EXPIRED_OR_NOT_FOUND",
+  "IP_MISMATCH",
+]);
 
 function findHeaders(rawHeaders, headerName) {
   const target = headerName.toLowerCase();
@@ -292,6 +299,287 @@ function buildAudioBadge(langs, text) {
   }
 }
 
+function utf8Encode(str) {
+  if (typeof TextEncoder !== "undefined") return new TextEncoder().encode(str);
+  const s = unescape(encodeURIComponent(str));
+  const out = new Uint8Array(s.length);
+  for (let i = 0; i < s.length; i++) out[i] = s.charCodeAt(i);
+  return out;
+}
+
+const B64_CHARS = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+const B64U_CHARS = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
+
+function encodeBase64(bytes, urlSafe = false) {
+  const alpha = urlSafe ? B64U_CHARS : B64_CHARS;
+  let out = "";
+  for (let i = 0; i < bytes.length; i += 3) {
+    const b0 = bytes[i];
+    const hasB1 = i + 1 < bytes.length;
+    const hasB2 = i + 2 < bytes.length;
+    const b1 = hasB1 ? bytes[i + 1] : 0;
+    const b2 = hasB2 ? bytes[i + 2] : 0;
+    out += alpha[b0 >> 2];
+    out += alpha[((b0 & 3) << 4) | (b1 >> 4)];
+    if (hasB1) out += alpha[((b1 & 15) << 2) | (b2 >> 6)];
+    else if (!urlSafe) out += "=";
+    if (hasB2) out += alpha[b2 & 63];
+    else if (!urlSafe) out += "=";
+  }
+  return out;
+}
+
+function randomBase64Url(byteLen = 16) {
+  const out = new Uint8Array(byteLen);
+  if (typeof crypto !== "undefined" && typeof crypto.getRandomValues === "function") {
+    crypto.getRandomValues(out);
+  } else {
+    for (let i = 0; i < byteLen; i++) out[i] = Math.floor(Math.random() * 256);
+  }
+  return encodeBase64(out, true);
+}
+
+function concatBytes(parts) {
+  let total = 0;
+  for (const p of parts) total += p.length;
+  const out = new Uint8Array(total);
+  let off = 0;
+  for (const p of parts) {
+    out.set(p, off);
+    off += p.length;
+  }
+  return out;
+}
+
+function u32be(n) {
+  return new Uint8Array([(n >>> 24) & 255, (n >>> 16) & 255, (n >>> 8) & 255, n & 255]);
+}
+
+function lenPrefixed(str) {
+  const b = utf8Encode(String(str));
+  return concatBytes([u32be(b.length), b]);
+}
+
+function buildPlayFingerprint(pageUrl) {
+  const d = {};
+  const e = {};
+  const nav = typeof navigator !== "undefined" ? navigator : null;
+  const rec = (k, fn) => {
+    try {
+      const v = fn();
+      if (v === undefined || v === null || v === "") e[k] = "u";
+      else d[k] = v;
+    } catch {
+      e[k] = "e";
+    }
+  };
+  rec("c", () => undefined);
+  rec("g", () => undefined);
+  rec("h", () => (nav && nav.hardwareConcurrency) || 4);
+  rec("m", () => nav && nav.deviceMemory);
+  rec("s", () => (typeof screen !== "undefined" ? [screen.width, screen.height] : undefined));
+  rec("t", () => {
+    try {
+      return Intl.DateTimeFormat().resolvedOptions().timeZone || "Asia/Colombo";
+    } catch {
+      return "Asia/Colombo";
+    }
+  });
+  rec("l", () =>
+    nav && Array.isArray(nav.languages) && nav.languages.length
+      ? nav.languages.slice(0, 3)
+      : nav && nav.language
+        ? [nav.language]
+        : ["en-US"]
+  );
+  rec("a", () => undefined);
+  rec("p", () => nav && nav.platform);
+  rec("w", () => (nav ? Boolean(nav.webdriver) : undefined));
+  const payload = { v: 1, d };
+  if (Object.keys(e).length > 0) payload.e = e;
+  payload.url = pageUrl;
+  payload.pId = "ssr-movieboxId";
+  return encodeBase64(utf8Encode(JSON.stringify(payload)), true);
+}
+
+const playV2Sessions = new Map();
+
+async function getPlayV2Session(apiBase, host, hostCrypto, referer, forceRefresh = false) {
+  if (!hostCrypto || typeof hostCrypto.ecdhP256 !== "function") return null;
+  const cached = !forceRefresh ? playV2Sessions.get(apiBase) : null;
+  if (cached && cached.expiresAt * 1000 > Date.now() + cached.serverTimeOffsetMs + 15000) {
+    return cached;
+  }
+
+  try {
+    const kp = await hostCrypto.ecdhP256({ action: "generateKeyPair" });
+    if (!kp || !kp.publicKeyBase64Url || !kp.privateKeyBase64) return null;
+    const sessResp = await fetch(`${apiBase}/play/crypto/session`, {
+      method: "POST",
+      headers: {
+        Accept: "application/json",
+        "Content-Type": "application/json",
+        "User-Agent": DESKTOP_UA,
+        "X-Client-Info": '{"timezone":"Asia/Colombo"}',
+        "X-Source": "",
+        Origin: `https://${host}`,
+        Referer: referer || `https://${host}/`,
+        "X-Request-Lang": "en",
+        Cookie: "token=",
+      },
+      body: JSON.stringify({ v: 1, client_public_key: kp.publicKeyBase64Url }),
+    });
+    if (!sessResp.ok) return null;
+    const root = await sessResp.json();
+    const cr = root && root.code === 0 ? root.crypto : null;
+    if (!cr || cr.status !== "ok" || !cr.server_public_key || !cr.salt || !cr.kid) return null;
+
+    const derived = await hostCrypto.ecdhP256({
+      action: "deriveSecret",
+      privateKeyBase64: kp.privateKeyBase64,
+      serverPublicKeyBase64Url: cr.server_public_key,
+      outputEncoding: "base64",
+    });
+    if (!derived || !derived.sharedSecret) return null;
+
+    const aesInfo = JSON.stringify(["wefeed-play", 1, cr.kid, cr.site]);
+    const signInfo = JSON.stringify(["wefeed-play-sign", 1, cr.kid, cr.site]);
+    const [aesKeyB64, signKeyB64] = await Promise.all([
+      hostCrypto.hkdfSha256(derived.sharedSecret, cr.salt, aesInfo, 32, {
+        ikmEncoding: "base64",
+        saltEncoding: "base64",
+        infoEncoding: "utf8",
+        outputEncoding: "base64",
+      }),
+      hostCrypto.hkdfSha256(derived.sharedSecret, cr.salt, signInfo, 32, {
+        ikmEncoding: "base64",
+        saltEncoding: "base64",
+        infoEncoding: "utf8",
+        outputEncoding: "base64",
+      }),
+    ]);
+
+    const serverTime = Number(cr.server_time ?? root.server_time ?? Math.floor(Date.now() / 1000));
+    const session = {
+      kid: String(cr.kid),
+      site: String(cr.site || ""),
+      expiresAt: Number(cr.expires_at || 0),
+      serverTimeOffsetMs: serverTime * 1000 - Date.now(),
+      aesKeyB64,
+      signKeyB64,
+    };
+    playV2Sessions.set(apiBase, session);
+    return session;
+  } catch {
+    return null;
+  }
+}
+
+async function fetchPlayV2Json(apiBase, host, hostCrypto, cand, referer, se, ep) {
+  const entries = [
+    ["subjectId", String(cand.subjectId)],
+    ["streamSignType", "1"],
+  ];
+  if (cand.detailPath) {
+    entries.splice(1, 0, ["detailPath", String(cand.detailPath)]);
+  }
+  if (se != null && ep != null && se > 0 && ep > 0) {
+    entries.push(["se", String(se)], ["ep", String(ep)]);
+  }
+  const qs = entries.map(([k, v]) => `${encodeURIComponent(k)}=${encodeURIComponent(v)}`).join("&");
+  const url = `${apiBase}/subject/play/v2?${qs}`;
+
+  for (let attempt = 0; attempt < 2; attempt++) {
+    const session = await getPlayV2Session(apiBase, host, hostCrypto, referer, attempt > 0);
+    if (!session) return null;
+
+    const requestId = randomBase64Url(16);
+    const timestamp = String(Math.floor((Date.now() + session.serverTimeOffsetMs) / 1000));
+    const sorted = [...entries].sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
+    const signInput = concatBytes([
+      utf8Encode("wefeed-play-sign-v1"),
+      u32be(sorted.length),
+      ...sorted.flatMap(([k, v]) => [lenPrefixed(k), lenPrefixed(v)]),
+      lenPrefixed(session.kid),
+      lenPrefixed(requestId),
+      lenPrefixed("1"),
+      lenPrefixed(timestamp),
+    ]);
+
+    const signature = await hostCrypto.hmacSha256(
+      encodeBase64(signInput, false),
+      session.signKeyB64,
+      { inputEncoding: "base64", keyEncoding: "base64", outputEncoding: "base64url" }
+    );
+
+    try {
+      const resp = await fetch(url, {
+        method: "GET",
+        headers: {
+          Accept: "application/json",
+          "User-Agent": DESKTOP_UA,
+          Referer: referer,
+          Origin: `https://${host}`,
+          "X-Client-Info": '{"timezone":"Asia/Colombo"}',
+          "X-Source": "",
+          "X-Request-Lang": "en",
+          Cookie: "token=",
+          "X-Play-Fingerprint": buildPlayFingerprint(referer),
+          "X-Play-Key-Id": session.kid,
+          "X-Play-Request-Id": requestId,
+          "X-Play-Sign-Version": "1",
+          "X-Play-Timestamp": timestamp,
+          "X-Play-Signature": signature,
+        },
+      });
+      let root = null;
+      try {
+        root = await resp.json();
+      } catch {
+        root = null;
+      }
+      const reason = String((root && (root.reason || root.message)) || "");
+      if (attempt === 0 && PLAY_V2_RETRY_REASONS.has(reason)) {
+        playV2Sessions.delete(apiBase);
+        continue;
+      }
+      if (!resp.ok || !root || root.code !== 0 || !root.data) return null;
+      let dataObj = root.data;
+      if (dataObj.ciphertext && dataObj.iv) {
+        const aad = JSON.stringify([1, session.kid, session.site, requestId]);
+        const plainJson = await hostCrypto.aesGcmDecrypt(
+          dataObj.ciphertext,
+          session.aesKeyB64,
+          dataObj.iv,
+          {
+            ciphertextEncoding: "base64",
+            keyEncoding: "base64",
+            ivEncoding: "base64",
+            aad,
+            aadEncoding: "utf8",
+            outputEncoding: "utf8",
+          }
+        );
+        dataObj = JSON.parse(plainJson);
+      }
+      return dataObj;
+    } catch {
+      return null;
+    }
+  }
+  return null;
+}
+
+function hasAnyPlayableSource(dataObj, expectedDurationSec) {
+  if (!dataObj || dataObj.hasResource === false) return false;
+  for (const key of ["streams", "hls", "dash"]) {
+    const arr = dataObj[key];
+    if (!Array.isArray(arr)) continue;
+    if (arr.some((obj) => isPlayableJsonSource(obj, expectedDurationSec))) return true;
+  }
+  return false;
+}
+
 async function fetchSessionToken(apiBase, host, hostCrypto) {
   const epochSec = Math.floor(Date.now() / 1000);
   const rev = String(epochSec).split("").reverse().join("");
@@ -384,7 +672,11 @@ async function fetchCandidateStreams(apiBase, host, tokenState, cand, mediaTitle
   const dp = cand.detailPath ? `&detailPath=${encodeURIComponent(cand.detailPath)}` : "";
   const playUrl = `${apiBase}/subject/play?subjectId=${encodeURIComponent(cand.subjectId)}&se=${se}&ep=${ep}${dp}`;
   const dlUrl = `${apiBase}/subject/download?subjectId=${encodeURIComponent(cand.subjectId)}&se=${se}&ep=${ep}${dp}`;
-  const referer = `https://${host}/spa/videoPlayPage/movies/${cand.detailPath || "item"}?id=${encodeURIComponent(cand.subjectId)}&type=/movie/detail`;
+  const referer =
+    `https://${host}/movies/${cand.detailPath || "item"}?id=${encodeURIComponent(cand.subjectId)}` +
+    `&type=${encodeURIComponent("/movie/detail")}` +
+    (isTv ? `&detailSe=${se}&detailEp=${ep}` : "") +
+    "&lang=en";
 
   async function executeGet(url) {
     for (let attempt = 0; attempt < 2; attempt++) {
@@ -415,9 +707,21 @@ async function fetchCandidateStreams(apiBase, host, tokenState, cand, mediaTitle
     return null;
   }
 
+  let playV2Data = await fetchPlayV2Json(apiBase, host, hostCrypto, cand, referer, isTv ? se : null, isTv ? ep : null);
+  if (!hasAnyPlayableSource(playV2Data, cand.durationSeconds) && isTv) {
+    const cleanV2 = await fetchPlayV2Json(apiBase, host, hostCrypto, cand, referer, null, null);
+    if (hasAnyPlayableSource(cleanV2, cand.durationSeconds)) {
+      playV2Data = cleanV2;
+    }
+  }
+
   const [playRoot, dlRoot] = await Promise.all([executeGet(playUrl), executeGet(dlUrl)]);
 
-  const playbackHeaders = { "User-Agent": "libmpv", Referer: `https://${host}/` };
+  const basePlaybackHeaders = {
+    "User-Agent": DESKTOP_UA,
+    Referer: `https://${host}/`,
+    Origin: `https://${host}`,
+  };
   const subtitles = [];
   const dlCaptions = dlRoot && dlRoot.data && Array.isArray(dlRoot.data.captions) ? dlRoot.data.captions : [];
   for (const c of dlCaptions) {
@@ -427,6 +731,31 @@ async function fetchCandidateStreams(apiBase, host, tokenState, cand, mediaTitle
     const label = String(c.lanName || c.lan || "en").trim() || "en";
     const mimeType = subUrl.toLowerCase().includes(".vtt") ? "text/vtt" : "application/x-subrip";
     subtitles.push({ url: subUrl, language: label.toLowerCase(), label, mimeType });
+  }
+
+  if (subtitles.length === 0 && playV2Data && cand.detailPath) {
+    const capSrc = [
+      ...(Array.isArray(playV2Data.streams) ? playV2Data.streams : []),
+      ...(Array.isArray(playV2Data.dash) ? playV2Data.dash : []),
+      ...(Array.isArray(playV2Data.hls) ? playV2Data.hls : []),
+    ].find((s) => isPlayableJsonSource(s, cand.durationSeconds) && s.id && s.format);
+    if (capSrc) {
+      const capUrl =
+        `${apiBase}/subject/caption?format=${encodeURIComponent(String(capSrc.format))}` +
+        `&id=${encodeURIComponent(String(capSrc.id))}` +
+        `&subjectId=${encodeURIComponent(cand.subjectId)}` +
+        `&detailPath=${encodeURIComponent(cand.detailPath)}`;
+      const capRoot = await executeGet(capUrl);
+      const capArr = capRoot && capRoot.data && Array.isArray(capRoot.data.captions) ? capRoot.data.captions : [];
+      for (const c of capArr) {
+        if (!c || typeof c !== "object") continue;
+        const subUrl = String(c.url || "").trim();
+        if (!/^https?:\/\//i.test(subUrl)) continue;
+        const label = String(c.lanName || c.lan || "en").trim() || "en";
+        const mimeType = subUrl.toLowerCase().includes(".vtt") ? "text/vtt" : "application/x-subrip";
+        subtitles.push({ url: subUrl, language: label.toLowerCase(), label, mimeType });
+      }
+    }
   }
 
   const epTag = isTv ? `S${String(se).padStart(2, "0")}E${String(ep).padStart(2, "0")}` : "";
@@ -439,18 +768,37 @@ async function fetchCandidateStreams(apiBase, host, tokenState, cand, mediaTitle
   const streams = [];
   const seenUrls = new Set();
 
-  function appendStream(url, resolution, serverLabel, mediaType, mimeType) {
+  function appendStream(url, resolution, serverLabel, mediaType, mimeType, sourceObj = null, rawResolutions = "") {
     if (!/^https?:\/\//i.test(url) || seenUrls.has(url)) return;
     seenUrls.add(url);
-    const quality = resolution >= 2160 ? "4K" : resolution > 0 ? `${resolution}p` : "Auto";
+    const urlMatch = URL_RESOLUTION_REGEX.exec(url);
+    const effRes = urlMatch && urlMatch[1] ? Number(urlMatch[1]) : resolution;
+    const quality = effRes >= 2160 ? "4K" : effRes > 0 ? `${effRes}p` : "Auto";
+
+    const headers = Object.assign({}, basePlaybackHeaders);
+    let cookie = null;
+    const signKey = String((sourceObj && sourceObj.signHeaderKey) || "").trim();
+    const signVal = String((sourceObj && sourceObj.signCookie) || "").trim();
+    if (signKey && signVal && HEADER_TOKEN_REGEX.test(signKey)) {
+      headers[signKey] = signVal;
+    } else if (signVal) {
+      headers.Cookie = signVal;
+      cookie = signVal;
+    }
+
+    const cleanSrv = !urlMatch && rawResolutions.includes(",")
+      ? `${serverLabel} ${rawResolutions}`
+      : `${serverLabel} ${quality}`;
+
     streams.push({
       url,
-      headers: playbackHeaders,
+      headers,
+      cookie,
       mediaType,
       mimeType,
       title: `${labelBase} ${cand.title} [${quality}]`,
       subtitles,
-      serverName: `${serverLabel} ${quality}`,
+      serverName: cleanSrv,
       qualityBadge: quality,
       audioInfo: audioBadge,
       audioLanguages: langs,
@@ -460,57 +808,62 @@ async function fetchCandidateStreams(apiBase, host, tokenState, cand, mediaTitle
     });
   }
 
-  const playData = playRoot && playRoot.data ? playRoot.data : null;
-  if (playData) {
+  function consumePlayData(playData) {
+    if (!playData || typeof playData !== "object") return;
     const pStreams = Array.isArray(playData.streams) ? [...playData.streams] : [];
     pStreams.sort((a, b) => parseResolutionInt(b?.resolutions) - parseResolutionInt(a?.resolutions));
     for (const obj of pStreams) {
       if (!isPlayableJsonSource(obj, cand.durationSeconds)) continue;
+      const url = String(obj.url).trim();
+      const fmt = String(obj.format || "").toUpperCase();
+      const mt = fmt === "HLS" || url.toLowerCase().includes(".m3u8")
+        ? "HLS"
+        : fmt === "DASH" || url.toLowerCase().includes(".mpd")
+          ? "DASH"
+          : "PROGRESSIVE";
+      const mime = mt === "HLS"
+        ? "application/vnd.apple.mpegurl"
+        : mt === "DASH"
+          ? "application/dash+xml"
+          : "video/mp4";
+      appendStream(url, parseResolutionInt(obj.resolutions), "StreamHub", mt, mime, obj, String(obj.resolutions || ""));
+    }
+
+    const hls = Array.isArray(playData.hls) ? [...playData.hls] : [];
+    hls.sort((a, b) => parseResolutionInt(b?.resolutions ?? b?.resolution) - parseResolutionInt(a?.resolutions ?? a?.resolution));
+    for (const obj of hls) {
+      if (!isPlayableJsonSource(obj, cand.durationSeconds)) continue;
       appendStream(
         String(obj.url).trim(),
-        parseResolutionInt(obj.resolutions),
+        parseResolutionInt(obj.resolutions ?? obj.resolution),
         "StreamHub",
-        "PROGRESSIVE",
-        "video/mp4"
+        "HLS",
+        "application/vnd.apple.mpegurl",
+        obj,
+        String(obj.resolutions ?? obj.resolution ?? "")
       );
     }
 
-    if (streams.length === 0) {
-      const hls = Array.isArray(playData.hls) ? [...playData.hls] : [];
-      hls.sort(
-        (a, b) =>
-          parseResolutionInt(b?.resolutions ?? b?.resolution) -
-          parseResolutionInt(a?.resolutions ?? a?.resolution)
+    const dash = Array.isArray(playData.dash) ? [...playData.dash] : [];
+    dash.sort((a, b) => parseResolutionInt(b?.resolutions ?? b?.resolution) - parseResolutionInt(a?.resolutions ?? a?.resolution));
+    for (const obj of dash) {
+      if (!isPlayableJsonSource(obj, cand.durationSeconds)) continue;
+      appendStream(
+        String(obj.url).trim(),
+        parseResolutionInt(obj.resolutions ?? obj.resolution),
+        "StreamHub",
+        "DASH",
+        "application/dash+xml",
+        obj,
+        String(obj.resolutions ?? obj.resolution ?? "")
       );
-      for (const obj of hls) {
-        if (!isPlayableJsonSource(obj, cand.durationSeconds)) continue;
-        appendStream(
-          String(obj.url).trim(),
-          parseResolutionInt(obj.resolutions ?? obj.resolution),
-          "StreamHub",
-          "HLS",
-          "application/vnd.apple.mpegurl"
-        );
-      }
-
-      const dash = Array.isArray(playData.dash) ? [...playData.dash] : [];
-      dash.sort(
-        (a, b) =>
-          parseResolutionInt(b?.resolutions ?? b?.resolution) -
-          parseResolutionInt(a?.resolutions ?? a?.resolution)
-      );
-      for (const obj of dash) {
-        if (!isPlayableJsonSource(obj, cand.durationSeconds)) continue;
-        appendStream(
-          String(obj.url).trim(),
-          parseResolutionInt(obj.resolutions ?? obj.resolution),
-          "StreamHub",
-          "DASH",
-          "application/dash+xml"
-        );
-      }
     }
   }
+
+  if (playV2Data && hasAnyPlayableSource(playV2Data, cand.durationSeconds)) {
+    consumePlayData(playV2Data);
+  }
+  consumePlayData(playRoot && playRoot.data ? playRoot.data : null);
 
   const dls = dlRoot && dlRoot.data && Array.isArray(dlRoot.data.downloads) ? [...dlRoot.data.downloads] : [];
   dls.sort((a, b) => parseResolutionInt(b?.resolution) - parseResolutionInt(a?.resolution));
@@ -521,7 +874,8 @@ async function fetchCandidateStreams(apiBase, host, tokenState, cand, mediaTitle
       parseResolutionInt(obj.resolution),
       "Fast-DL",
       "PROGRESSIVE",
-      "video/mp4"
+      "video/mp4",
+      obj
     );
   }
 
@@ -576,5 +930,6 @@ exports.extractStreams = async function extractStreams(args) {
       }
     }
   }
+  out.sort((a, b) => parseResolutionInt(b.qualityBadge) - parseResolutionInt(a.qualityBadge));
   return out;
 };

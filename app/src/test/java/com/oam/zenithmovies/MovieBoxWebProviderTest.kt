@@ -668,4 +668,63 @@ class MovieBoxWebProviderTest {
         assertEquals("480p", streams[1].qualityBadge)
         assertEquals(1, streams[0].subtitles.size)
     }
+
+    @Test
+    fun testDoesNotShortCircuitOn480pHindiDubWhenOriginalHas1080p() = runBlocking {
+        val h5Client = OkHttpClient.Builder()
+            .addInterceptor { chain ->
+                val url = chain.request().url.toString()
+                when {
+                    url.contains("/newWeb/searchResult") ->
+                        Response.Builder().request(chain.request()).protocol(Protocol.HTTP_1_1)
+                            .code(200).message("OK")
+                            .body("""<html></html>""".toResponseBody("text/html".toMediaType()))
+                            .build()
+                    url.contains("/wefeed-h5api-bff/subject/search") ->
+                        Response.Builder().request(chain.request()).protocol(Protocol.HTTP_1_1)
+                            .code(200).message("OK")
+                            .body(
+                                """{"code":0,"message":"ok","data":{"items":[
+                                  {"subjectId":"977486567826752424","detailPath":"inception-hindi","title":"Inception [Hindi]","subjectType":1,"hasResource":true},
+                                  {"subjectId":"6391474290696802080","detailPath":"inception-orig","title":"Inception","subjectType":1,"hasResource":true}
+                                ]}}""".trimIndent().toResponseBody("application/json".toMediaType())
+                            )
+                            .build()
+                    url.contains("/wefeed-h5api-bff/subject/download") && url.contains("977486567826752424") ->
+                        Response.Builder().request(chain.request()).protocol(Protocol.HTTP_1_1)
+                            .code(200).message("OK")
+                            .body("""{"code":0,"message":"ok","data":{"downloads":[{"format":"MP4","resolution":480,"vipLocked":false,"url":"https://bcdnw.hakunaymatata.com/vegamovies/inc_hi_480.mp4"}],"captions":[]}}""".toResponseBody("application/json".toMediaType()))
+                            .build()
+                    url.contains("/wefeed-h5api-bff/subject/download") && url.contains("6391474290696802080") ->
+                        Response.Builder().request(chain.request()).protocol(Protocol.HTTP_1_1)
+                            .code(200).message("OK")
+                            .body("""{"code":0,"message":"ok","data":{"downloads":[{"format":"MP4","resolution":1080,"vipLocked":false,"url":"https://bcdnw.hakunaymatata.com/resource/inc_en_1080.mp4"}],"captions":[]}}""".toResponseBody("application/json".toMediaType()))
+                            .build()
+                    else ->
+                        Response.Builder().request(chain.request()).protocol(Protocol.HTTP_1_1)
+                            .code(404).message("Not Found")
+                            .body("{}".toResponseBody("application/json".toMediaType()))
+                            .build()
+                }
+            }
+            .build()
+
+        MovieBoxWebProvider.httpClientOverrideForTest = h5Client
+        MovieBoxWebProvider.baseUrlOverrideForTest = "https://officialmoviebox.com"
+
+        val streams = MovieBoxWebProvider.extractStreams(
+            imdbId = "tt1375666",
+            title = "Inception",
+            year = "2010",
+            isTv = false,
+            season = 1,
+            episode = 1
+        )
+
+        assertEquals(2, streams.size)
+        assertEquals("1080p", streams[0].qualityBadge)
+        assertEquals("Original Audio 1080p", streams[0].serverName)
+        assertEquals("480p", streams[1].qualityBadge)
+        assertEquals("Hindi 480p", streams[1].serverName)
+    }
 }

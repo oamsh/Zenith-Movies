@@ -26,6 +26,7 @@ import java.security.MessageDigest
 import java.util.Collections
 import java.util.Locale
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicReference
 import kotlin.math.abs
 
 /**
@@ -45,11 +46,15 @@ object FreekzProvider {
         "/home?host=%s"
     )
     private val TOKEN_LOCK = Any()
+    private val PLAY_V2_LOCK = Any()
+    private val HEADER_TOKEN_REGEX = Regex("""^[!#$%&'*+\-.^_`|~0-9A-Za-z]+$""")
+    private val URL_RESOLUTION_REGEX = Regex("""(?i)/(?:low/)?(2160|1080|720|480|360)p(?:/|$|[?#])""")
 
     @Volatile
     private var cachedToken: String = ""
     @Volatile
     private var tokenExpiresAtMs: Long = 0L
+    private val playV2SessionRef = AtomicReference<MovieBoxPlayV2Crypto.DerivedSession?>(null)
 
     @Volatile
     internal var httpClientOverrideForTest: OkHttpClient? = null
@@ -61,6 +66,7 @@ object FreekzProvider {
     internal fun resetForTest() {
         extractionOverrideForTest = null
         httpClientOverrideForTest = null
+        playV2SessionRef.set(null)
         synchronized(TOKEN_LOCK) {
             cachedToken = ""
             tokenExpiresAtMs = 0L
@@ -479,6 +485,196 @@ object FreekzProvider {
         return emptyList()
     }
 
+    private fun buildWatchReferer(
+        host: String,
+        cand: SubjectCandidate,
+        isTv: Boolean,
+        se: Int,
+        ep: Int
+    ): String {
+        val detailSe = if (isTv && se > 0) se.toString() else ""
+        val detailEp = if (isTv && ep > 0) ep.toString() else ""
+        val dp = cand.detailPath.ifBlank { "item" }
+        return "https://$host/movies/$dp?id=${URLEncoder.encode(cand.subjectId, "UTF-8")}&type=%2Fmovie%2Fdetail&detailSe=$detailSe&detailEp=$detailEp&lang=en"
+    }
+
+    private fun getOrCreatePlayV2Session(
+        forceRefresh: Boolean,
+        host: String,
+        referer: String
+    ): MovieBoxPlayV2Crypto.DerivedSession? {
+        val cached = playV2SessionRef.get()
+        if (!forceRefresh && cached != null && !cached.isExpired()) {
+            return cached
+        }
+        synchronized(PLAY_V2_LOCK) {
+            val rechecked = playV2SessionRef.get()
+            if (!forceRefresh && rechecked != null && !rechecked.isExpired()) {
+                return rechecked
+            }
+            if (forceRefresh) {
+                playV2SessionRef.set(null)
+            }
+            return runCatching {
+                val clientKp = MovieBoxPlayV2Crypto.generateClientKeyPair()
+                val reqJson = JsonObject().apply {
+                    addProperty("v", 1)
+                    addProperty("client_public_key", clientKp.publicKeyBase64Url)
+                }
+                val sessionReq = Request.Builder()
+                    .url("${apiBase()}/play/crypto/session")
+                    .post(reqJson.toString().toRequestBody("application/json; charset=utf-8".toMediaType()))
+                    .header("User-Agent", ProviderCloudSupport.DESKTOP_USER_AGENT)
+                    .header("X-Client-Info", """{"timezone":"Asia/Colombo"}""")
+                    .header("X-Source", "")
+                    .header("Accept", "application/json")
+                    .header("Cookie", "token=")
+                    .header("Origin", "https://$host")
+                    .header("X-Request-Lang", "en")
+                    .header("Referer", referer.ifBlank { "https://$host/" })
+                    .build()
+
+                client().newCall(sessionReq).execute().use { resp ->
+                    if (!resp.isSuccessful) {
+                        Log.w(TAG, "Freekz play/crypto/session returned HTTP ${resp.code}")
+                        return null
+                    }
+                    val root = JsonParser.parseString(resp.body?.string().orEmpty()).asJsonObject
+                    val cryptoObj = root.getAsJsonObject("crypto") ?: return null
+                    if (cryptoObj.get("status")?.takeIf { it.isJsonPrimitive }?.asString != "ok") {
+                        return null
+                    }
+                    val derived = MovieBoxPlayV2Crypto.deriveSession(clientKp, cryptoObj)
+                    playV2SessionRef.set(derived)
+                    derived
+                }
+            }.onFailure { err ->
+                Log.w(TAG, "Freekz crypto session error: ${err.message}")
+            }.getOrNull()
+        }
+    }
+
+    private fun executePlayV2Get(
+        cand: SubjectCandidate,
+        host: String,
+        referer: String,
+        se: Int?,
+        ep: Int?,
+        forceRefreshSession: Boolean = false
+    ): Pair<JsonObject?, Boolean> {
+        val session = getOrCreatePlayV2Session(forceRefreshSession, host, referer)
+            ?: return null to false
+
+        val params = linkedMapOf(
+            "subjectId" to cand.subjectId,
+            "streamSignType" to "1"
+        )
+        if (cand.detailPath.isNotBlank()) {
+            params["detailPath"] = cand.detailPath
+        }
+        if (se != null && ep != null && se > 0 && ep > 0) {
+            params["se"] = se.toString()
+            params["ep"] = ep.toString()
+        }
+
+        val query = params.entries.joinToString("&") { (k, v) ->
+            "${URLEncoder.encode(k, "UTF-8")}=${URLEncoder.encode(v, "UTF-8")}"
+        }
+        val requestId = MovieBoxPlayV2Crypto.generateRequestId()
+        val signHeaders = MovieBoxPlayV2Crypto.buildSignHeaders(
+            session = session,
+            queryParams = params,
+            requestId = requestId,
+            pageUrl = referer
+        )
+        val reqBuilder = Request.Builder()
+            .url("${apiBase()}/subject/play/v2?$query")
+            .get()
+            .header("Accept", "application/json")
+            .header("User-Agent", ProviderCloudSupport.DESKTOP_USER_AGENT)
+            .header("Referer", referer)
+            .header("Origin", "https://$host")
+            .header("X-Client-Info", """{"timezone":"Asia/Colombo"}""")
+            .header("X-Source", "")
+            .header("X-Request-Lang", "en")
+            .header("Cookie", "token=")
+        signHeaders.forEach { (k, v) -> reqBuilder.header(k, v) }
+
+        return runCatching {
+            client().newCall(reqBuilder.build()).execute().use { resp ->
+                val raw = resp.body?.string().orEmpty()
+                if (raw.isBlank()) return@use null to false
+                val root = JsonParser.parseString(raw).asJsonObject
+                val code = root.get("code")?.takeIf { it.isJsonPrimitive }?.asInt ?: resp.code
+                val reason = root.get("reason")?.takeIf { it.isJsonPrimitive }?.asString.orEmpty()
+                val msg = root.get("message")?.takeIf { it.isJsonPrimitive }?.asString.orEmpty()
+                if (!resp.isSuccessful || code != 0) {
+                    val tok = reason.ifBlank { msg }
+                    val retry = !forceRefreshSession && (
+                        tok.contains("KEY", true) || tok.contains("EXPIRED", true) ||
+                            tok.contains("SIGNATURE", true) || tok.contains("IP_MISMATCH", true) ||
+                            tok.contains("TIMESTAMP", true)
+                        )
+                    return@use null to retry
+                }
+                val dataObj = root.getAsJsonObject("data") ?: return@use null to false
+                val ct = dataObj.get("ciphertext")?.takeIf { it.isJsonPrimitive }?.asString.orEmpty()
+                val iv = dataObj.get("iv")?.takeIf { it.isJsonPrimitive }?.asString.orEmpty()
+                val resolved = if (ct.isNotBlank() && iv.isNotBlank()) {
+                    JsonParser.parseString(
+                        MovieBoxPlayV2Crypto.decryptPayload(session, requestId, iv, ct)
+                    ).asJsonObject
+                } else {
+                    dataObj
+                }
+                resolved to false
+            }
+        }.onFailure { err ->
+            Log.w(TAG, "Freekz play/v2 error for ${cand.subjectId}: ${err.message}")
+        }.getOrDefault(null to false)
+    }
+
+    private fun fetchPlayV2Data(
+        cand: SubjectCandidate,
+        host: String,
+        referer: String,
+        isTv: Boolean,
+        se: Int,
+        ep: Int
+    ): JsonObject? {
+        val seasonArg = if (isTv && se > 0) se else null
+        val epArg = if (isTv && ep > 0) ep else null
+        val (first, shouldRetry) = executePlayV2Get(cand, host, referer, seasonArg, epArg, false)
+        val primary = if (shouldRetry) {
+            executePlayV2Get(cand, host, referer, seasonArg, epArg, true).first
+        } else {
+            first
+        }
+        if (primary != null && hasAnyPlayableSourceInData(primary, cand.durationSeconds)) {
+            return primary
+        }
+        if (isTv) {
+            val clean = executePlayV2Get(cand, host, referer, null, null, false).first
+            if (clean != null && hasAnyPlayableSourceInData(clean, cand.durationSeconds)) {
+                return clean
+            }
+        }
+        return primary
+    }
+
+    private fun hasAnyPlayableSourceInData(dataObj: JsonObject, expectedDurationSeconds: Int): Boolean {
+        if (dataObj.get("hasResource")?.takeIf { it.isJsonPrimitive }?.asBoolean == false) return false
+        for (key in listOf("streams", "hls", "dash")) {
+            val arr = dataObj.getAsJsonArray(key) ?: continue
+            for (el in arr) {
+                if (el.isJsonObject && isPlayableJsonSource(el.asJsonObject, expectedDurationSeconds)) {
+                    return true
+                }
+            }
+        }
+        return false
+    }
+
     private suspend fun fetchCandidateStreams(
         cand: SubjectCandidate,
         initialToken: String,
@@ -494,7 +690,7 @@ object FreekzProvider {
         val dp = if (cand.detailPath.isNotBlank()) "&detailPath=${URLEncoder.encode(cand.detailPath, "UTF-8")}" else ""
         val playUrl = "${apiBase()}/subject/play?subjectId=${cand.subjectId}&se=$se&ep=$ep$dp"
         val dlUrl = "${apiBase()}/subject/download?subjectId=${cand.subjectId}&se=$se&ep=$ep$dp"
-        val referer = "https://$host/spa/videoPlayPage/movies/${cand.detailPath.ifBlank { "item" }}?id=${cand.subjectId}&type=/movie/detail"
+        val referer = buildWatchReferer(host, cand, isTv, se, ep)
 
         fun executeGet(url: String): String? {
             var activeToken = cachedToken.ifBlank { initialToken }
@@ -533,14 +729,17 @@ object FreekzProvider {
             return null
         }
 
+        val playV2Deferred = async { fetchPlayV2Data(cand, host, referer, isTv, se, ep) }
         val playDeferred = async { executeGet(playUrl) }
         val dlDeferred = async { executeGet(dlUrl) }
+        val playV2Data = playV2Deferred.await()
         val playRaw = playDeferred.await()
         val dlRaw = dlDeferred.await()
 
-        val playbackHeaders = mapOf(
-            "User-Agent" to "libmpv",
-            "Referer" to "https://$host/"
+        val basePlaybackHeaders = mapOf(
+            "User-Agent" to ProviderCloudSupport.DESKTOP_USER_AGENT,
+            "Referer" to "https://$host/",
+            "Origin" to "https://$host"
         )
         val subtitles = ArrayList<SubtitleItem>()
         val streams = ArrayList<StreamItem>()
@@ -570,6 +769,44 @@ object FreekzProvider {
             }
         }
 
+        // If Play V2 resolved sources and /subject/download had no captions, fetch via /subject/caption
+        if (subtitles.isEmpty() && playV2Data != null && cand.detailPath.isNotBlank()) {
+            val captionSource = listOf("streams", "dash", "hls")
+                .asSequence()
+                .mapNotNull { key -> playV2Data.getAsJsonArray(key) }
+                .flatMap { arr -> arr.asSequence().mapNotNull { it.takeIf { e -> e.isJsonObject }?.asJsonObject } }
+                .firstOrNull { isPlayableJsonSource(it, cand.durationSeconds) }
+            val sid = captionSource?.get("id")?.takeIf { it.isJsonPrimitive }?.asString.orEmpty()
+            val fmt = captionSource?.get("format")?.takeIf { it.isJsonPrimitive }?.asString.orEmpty()
+            if (sid.isNotBlank() && fmt.isNotBlank()) {
+                val capUrl = "${apiBase()}/subject/caption?format=${URLEncoder.encode(fmt, "UTF-8")}&id=${URLEncoder.encode(sid, "UTF-8")}&subjectId=${URLEncoder.encode(cand.subjectId, "UTF-8")}&detailPath=${URLEncoder.encode(cand.detailPath, "UTF-8")}"
+                executeGet(capUrl)?.let { capRaw ->
+                    runCatching {
+                        val capArr = JsonParser.parseString(capRaw).asJsonObject
+                            .getAsJsonObject("data")
+                            ?.getAsJsonArray("captions")
+                        capArr?.forEach { cEl ->
+                            val c = cEl.takeIf { it.isJsonObject }?.asJsonObject ?: return@forEach
+                            val subUrl = c.get("url")?.takeIf { it.isJsonPrimitive }?.asString?.trim().orEmpty()
+                            if (!subUrl.startsWith("http", true)) return@forEach
+                            val lan = c.get("lanName")?.takeIf { it.isJsonPrimitive }?.asString
+                                ?: c.get("lan")?.takeIf { it.isJsonPrimitive }?.asString
+                                ?: "en"
+                            subtitles.add(
+                                SubtitleItem(
+                                    url = subUrl,
+                                    language = lan.trim().lowercase(),
+                                    label = lan.trim(),
+                                    mimeType = if (subUrl.contains(".vtt", true)) MimeTypes.TEXT_VTT else MimeTypes.APPLICATION_SUBRIP,
+                                    source = SubtitleSource.SERVER
+                                )
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
         val epTag = if (isTv) "S%02dE%02d".format(Locale.US, se, ep) else ""
         val labelBase = if (isTv) "$mediaTitle $epTag" else "$mediaTitle ($releaseYear)"
         val audioSourceText = "${cand.title} ${cand.corner}"
@@ -584,51 +821,89 @@ object FreekzProvider {
             resolution: Int,
             serverLabel: String,
             mediaType: StreamMediaType = StreamMediaType.PROGRESSIVE,
-            mimeType: String = MimeTypes.VIDEO_MP4
+            mimeType: String = MimeTypes.VIDEO_MP4,
+            sourceObj: JsonObject? = null,
+            rawResolutions: String = ""
         ) {
             if (!url.startsWith("http", true) || !seenUrls.add(url)) return
+            val urlMatch = URL_RESOLUTION_REGEX.find(url)?.groupValues?.getOrNull(1)?.toIntOrNull()
+            val effectiveRes = urlMatch ?: resolution
             val quality = when {
-                resolution >= 2160 -> "4K"
-                resolution > 0 -> "${resolution}p"
+                effectiveRes >= 2160 -> "4K"
+                effectiveRes > 0 -> "${effectiveRes}p"
                 else -> "Auto"
+            }
+            val headersMap = LinkedHashMap(basePlaybackHeaders)
+            var signCookieVal: String? = null
+            val signKey = sourceObj?.get("signHeaderKey")?.takeIf { it.isJsonPrimitive }?.asString?.trim().orEmpty()
+            val signVal = sourceObj?.get("signCookie")?.takeIf { it.isJsonPrimitive }?.asString?.trim().orEmpty()
+            if (signKey.isNotBlank() && signVal.isNotBlank() && HEADER_TOKEN_REGEX.matches(signKey)) {
+                headersMap[signKey] = signVal
+            } else if (signVal.isNotBlank()) {
+                headersMap["Cookie"] = signVal
+                signCookieVal = signVal
+            }
+            val cleanSrv = if (urlMatch == null && rawResolutions.contains(',')) {
+                "$serverLabel $rawResolutions"
+            } else {
+                "$serverLabel $quality"
             }
             streams.add(
                 StreamItem(
                     url = url,
-                    headers = playbackHeaders,
+                    headers = headersMap,
+                    cookie = signCookieVal,
                     mediaType = mediaType,
                     mimeType = mimeType,
                     title = "$labelBase ${cand.title} [$quality]",
                     subtitles = subtitles.distinctBy { it.url },
                     providerId = "freekz",
                     providerName = "Freekz StreamHub",
-                    serverName = "$serverLabel $quality",
+                    serverName = cleanSrv,
                     qualityBadge = quality,
                     audioInfo = audioBadge,
                     audioLanguages = detectedLangs,
                     isMultiAudio = isMulti,
-                    isDirectFile = mediaType == StreamMediaType.PROGRESSIVE
+                    isDirectFile = mediaType == StreamMediaType.PROGRESSIVE,
+                    stripDefaultReferer = true
                 )
             )
+        }
+
+        fun consumePlayDataObject(playData: JsonObject?) {
+            if (playData == null) return
+            val arr = playData.getAsJsonArray("streams")
+            arr?.mapNotNull { it.takeIf { e -> e.isJsonObject }?.asJsonObject }
+                ?.sortedByDescending { parseResolutionInt(it.get("resolutions")) }
+                ?.forEach { obj ->
+                    if (!isPlayableJsonSource(obj, cand.durationSeconds)) return@forEach
+                    val url = obj.get("url").asString.trim()
+                    val rawRes = obj.get("resolutions")?.takeIf { it.isJsonPrimitive }?.asString.orEmpty()
+                    val fmt = obj.get("format")?.takeIf { it.isJsonPrimitive }?.asString?.uppercase(Locale.US).orEmpty()
+                    val (mt, mime) = when {
+                        fmt == "HLS" || url.contains(".m3u8", true) ->
+                            StreamMediaType.HLS to MimeTypes.APPLICATION_M3U8
+                        fmt == "DASH" || url.contains(".mpd", true) ->
+                            StreamMediaType.DASH to MimeTypes.APPLICATION_MPD
+                        else ->
+                            StreamMediaType.PROGRESSIVE to MimeTypes.VIDEO_MP4
+                    }
+                    val res = parseResolutionInt(obj.get("resolutions"))
+                    appendStream(url, res, "StreamHub", mt, mime, obj, rawRes)
+                }
+
+            parseAdaptiveArray(playData.getAsJsonArray("hls"), StreamMediaType.HLS, MimeTypes.APPLICATION_M3U8, cand.durationSeconds, ::appendStream)
+            parseAdaptiveArray(playData.getAsJsonArray("dash"), StreamMediaType.DASH, MimeTypes.APPLICATION_MPD, cand.durationSeconds, ::appendStream)
+        }
+
+        if (playV2Data != null && hasAnyPlayableSourceInData(playV2Data, cand.durationSeconds)) {
+            consumePlayDataObject(playV2Data)
         }
 
         if (!playRaw.isNullOrBlank()) {
             runCatching {
                 val playData = JsonParser.parseString(playRaw).asJsonObject.getAsJsonObject("data")
-                val arr = playData?.getAsJsonArray("streams")
-                arr?.mapNotNull { it.takeIf { e -> e.isJsonObject }?.asJsonObject }
-                    ?.sortedByDescending { parseResolutionInt(it.get("resolutions")) }
-                    ?.forEach { obj ->
-                        if (!isPlayableJsonSource(obj, cand.durationSeconds)) return@forEach
-                        val url = obj.get("url").asString.trim()
-                        val res = parseResolutionInt(obj.get("resolutions"))
-                        appendStream(url, res, "StreamHub")
-                    }
-
-                if (streams.isEmpty()) {
-                    parseAdaptiveArray(playData?.getAsJsonArray("hls"), StreamMediaType.HLS, MimeTypes.APPLICATION_M3U8, cand.durationSeconds, ::appendStream)
-                    parseAdaptiveArray(playData?.getAsJsonArray("dash"), StreamMediaType.DASH, MimeTypes.APPLICATION_MPD, cand.durationSeconds, ::appendStream)
-                }
+                consumePlayDataObject(playData)
             }
         }
 
@@ -643,7 +918,7 @@ object FreekzProvider {
                         if (!isPlayableJsonSource(obj, cand.durationSeconds)) return@forEach
                         val url = obj.get("url").asString.trim()
                         val res = parseResolutionInt(obj.get("resolution"))
-                        appendStream(url, res, "Fast-DL")
+                        appendStream(url, res, "Fast-DL", StreamMediaType.PROGRESSIVE, MimeTypes.VIDEO_MP4, obj)
                     }
             }
         }
@@ -659,15 +934,17 @@ object FreekzProvider {
         mediaType: StreamMediaType,
         mimeType: String,
         expectedDurationSeconds: Int,
-        appendStream: (String, Int, String, StreamMediaType, String) -> Unit
+        appendStream: (String, Int, String, StreamMediaType, String, JsonObject?, String) -> Unit
     ) {
         arr?.mapNotNull { it.takeIf { e -> e.isJsonObject }?.asJsonObject }
             ?.sortedByDescending { parseResolutionInt(it.get("resolutions") ?: it.get("resolution")) }
             ?.forEach { obj ->
                 if (!isPlayableJsonSource(obj, expectedDurationSeconds)) return@forEach
                 val url = obj.get("url").asString.trim()
+                val rawRes = (obj.get("resolutions") ?: obj.get("resolution"))
+                    ?.takeIf { it.isJsonPrimitive }?.asString.orEmpty()
                 val res = parseResolutionInt(obj.get("resolutions") ?: obj.get("resolution"))
-                appendStream(url, res, "StreamHub", mediaType, mimeType)
+                appendStream(url, res, "StreamHub", mediaType, mimeType, obj, rawRes)
             }
     }
 

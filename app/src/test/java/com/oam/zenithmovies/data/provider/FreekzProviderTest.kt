@@ -315,4 +315,159 @@ class FreekzProviderTest {
         assertEquals(listOf("720p", "480p"), streams.map { it.qualityBadge })
         assertEquals("Fast-DL 720p", streams[0].serverName)
     }
+
+    @Test
+    fun recoversFullHdDashAndMp4ViaPlayV2WhenLegacyEndpointsServeOnly23SecondAd() = runBlocking {
+        val kpg = java.security.KeyPairGenerator.getInstance("EC").apply {
+            initialize(java.security.spec.ECGenParameterSpec("secp256r1"), java.security.SecureRandom())
+        }
+        val serverKp = kpg.generateKeyPair()
+        val serverPub = serverKp.public as java.security.interfaces.ECPublicKey
+        fun toFixed32(v: java.math.BigInteger): ByteArray {
+            val raw = v.toByteArray()
+            return ByteArray(32).also { out ->
+                if (raw.size >= 32) System.arraycopy(raw, raw.size - 32, out, 0, 32)
+                else System.arraycopy(raw, 0, out, 32 - raw.size, raw.size)
+            }
+        }
+        val serverPubUncompressed = ByteArray(65).apply {
+            this[0] = 0x04
+            System.arraycopy(toFixed32(serverPub.w.affineX), 0, this, 1, 32)
+            System.arraycopy(toFixed32(serverPub.w.affineY), 0, this, 33, 32)
+        }
+        val b64Enc = java.util.Base64.getUrlEncoder().withoutPadding()
+        val b64Dec = java.util.Base64.getUrlDecoder()
+        val salt = "freekz-salt-16by".toByteArray(Charsets.UTF_8)
+        val kid = "kid_fk_test"
+        val site = "mzfi.me"
+        val aesKeyRef = java.util.concurrent.atomic.AtomicReference<ByteArray?>(null)
+
+        fun hkdf(ikm: ByteArray, s: ByteArray, info: ByteArray): ByteArray {
+            val prk = javax.crypto.Mac.getInstance("HmacSHA256").apply {
+                init(javax.crypto.spec.SecretKeySpec(s, "HmacSHA256"))
+            }.doFinal(ikm)
+            return javax.crypto.Mac.getInstance("HmacSHA256").apply {
+                init(javax.crypto.spec.SecretKeySpec(prk, "HmacSHA256"))
+                update(info)
+                update(1.toByte())
+            }.doFinal()
+        }
+
+        val jsonMedia = "application/json; charset=utf-8".toMediaType()
+        val fakeClient = OkHttpClient.Builder()
+            .addInterceptor(Interceptor { chain ->
+                val req = chain.request()
+                val path = req.url.encodedPath
+                fun reply(code: Int, body: String, setCookie: String? = null): Response =
+                    Response.Builder()
+                        .request(req)
+                        .protocol(Protocol.HTTP_1_1)
+                        .code(code)
+                        .message("OK")
+                        .apply { if (setCookie != null) addHeader("Set-Cookie", setCookie) }
+                        .body(body.toResponseBody(jsonMedia))
+                        .build()
+
+                when {
+                    path.endsWith("/country-code") ->
+                        reply(200, """{"code":0}""", "token=tok_fk_v2; Path=/")
+                    path.endsWith("/subject/search") ->
+                        reply(
+                            200,
+                            """{"code":0,"data":{"items":[{"subjectId":"6391474290696802080","title":"Inception","detailPath":"inception-e1BOR6f19C7","subjectType":1,"releaseDate":"2010-07-16","duration":8880,"corner":"","hasResource":true}]}}"""
+                        )
+                    path.endsWith("/play/crypto/session") -> {
+                        val buf = okio.Buffer()
+                        req.body?.writeTo(buf)
+                        val bodyJson = com.google.gson.JsonParser.parseString(buf.readUtf8()).asJsonObject
+                        val cp = b64Dec.decode(bodyJson.get("client_public_key").asString)
+                        val cx = java.math.BigInteger(1, cp.copyOfRange(1, 33))
+                        val cy = java.math.BigInteger(1, cp.copyOfRange(33, 65))
+                        val clientPub = java.security.KeyFactory.getInstance("EC").generatePublic(
+                            java.security.spec.ECPublicKeySpec(java.security.spec.ECPoint(cx, cy), serverPub.params)
+                        )
+                        val rawShared = javax.crypto.KeyAgreement.getInstance("ECDH").apply {
+                            init(serverKp.private)
+                            doPhase(clientPub, true)
+                        }.generateSecret()
+                        val shared = if (rawShared.size == 32) rawShared else ByteArray(32).also { out ->
+                            val copy = minOf(rawShared.size, 32)
+                            System.arraycopy(rawShared, rawShared.size - copy, out, 32 - copy, copy)
+                        }
+                        val aesInfo = com.google.gson.JsonArray().apply { add("wefeed-play"); add(1); add(kid); add(site) }
+                            .toString().toByteArray(Charsets.UTF_8)
+                        aesKeyRef.set(hkdf(shared, salt, aesInfo))
+                        val respJson = com.google.gson.JsonObject().apply {
+                            addProperty("code", 0)
+                            add("crypto", com.google.gson.JsonObject().apply {
+                                addProperty("status", "ok")
+                                addProperty("v", 1)
+                                addProperty("kid", kid)
+                                addProperty("site", site)
+                                addProperty("server_public_key", b64Enc.encodeToString(serverPubUncompressed))
+                                addProperty("salt", b64Enc.encodeToString(salt))
+                                addProperty("server_time", 1_798_200_000L)
+                                addProperty("expires_at", 1_798_203_600L)
+                            })
+                        }
+                        reply(200, respJson.toString())
+                    }
+                    path.endsWith("/subject/play/v2") -> {
+                        val reqId = req.header("X-Play-Request-Id").orEmpty()
+                        assertTrue(req.header("X-Play-Fingerprint").orEmpty().isNotBlank())
+                        assertTrue(req.header("X-Play-Signature").orEmpty().isNotBlank())
+                        val plain = """{"hasResource":true,"limited":false,"streams":[{"id":"1","format":"MP4","resolutions":"1080","url":"https://bcdnxw5.hakunaymatata.com/resource/inc1080.mp4?sign=1","duration":8880,"vipLocked":false}],"dash":[{"id":"2","format":"DASH","resolutions":"1080,720,480","url":"https://sbcdnw2.hakunaymatata.com/dash/inc/index_web.mpd","duration":8880,"vipLocked":false,"signHeaderKey":"X-MB-Token","signCookie":"mb-dash-tok"}]}"""
+                        val iv = ByteArray(12) { 5 }
+                        val aad = com.google.gson.JsonArray().apply { add(1); add(kid); add(site); add(reqId) }
+                            .toString().toByteArray(Charsets.UTF_8)
+                        val cipher = javax.crypto.Cipher.getInstance("AES/GCM/NoPadding")
+                        cipher.init(
+                            javax.crypto.Cipher.DECRYPT_MODE.let { javax.crypto.Cipher.ENCRYPT_MODE },
+                            javax.crypto.spec.SecretKeySpec(aesKeyRef.get()!!, "AES"),
+                            javax.crypto.spec.GCMParameterSpec(128, iv)
+                        )
+                        cipher.updateAAD(aad)
+                        val ct = cipher.doFinal(plain.toByteArray(Charsets.UTF_8))
+                        val encJson = """{"code":0,"data":{"iv":"${b64Enc.encodeToString(iv)}","ciphertext":"${b64Enc.encodeToString(ct)}"}}"""
+                        reply(200, encJson)
+                    }
+                    path.endsWith("/subject/caption") ->
+                        reply(200, """{"code":0,"data":{"captions":[{"url":"https://subs.example/inc_en.vtt","lan":"en","lanName":"English"}]}}""")
+                    path.endsWith("/subject/play") ->
+                        reply(200, """{"code":0,"data":{"streams":[{"format":"MP4","id":"1","url":"https://macdn.aoneroom.com/other/2026/10/10/trap.mp4","resolutions":"","size":"824720","duration":23,"vipLocked":false}]}}""")
+                    path.endsWith("/subject/download") ->
+                        reply(200, """{"code":0,"data":{"downloads":[{"format":"MP4","resolution":0,"size":"824720","duration":23,"vipLocked":false,"url":"https://macdn.aoneroom.com/other/2026/10/10/trap.mp4"}],"captions":[]}}""")
+                    else -> reply(404, """{"code":404}""")
+                }
+            })
+            .build()
+
+        ProviderCloudSupport.applyRemoteServerConfig(
+            com.oam.zenithmovies.data.remoteconfig.RemoteDefaultServersConfig(
+                providerUrls = mapOf(
+                    "freekz_api" to "https://mock.freekz.local/wefeed-h5api-bff",
+                    "freekz_host" to "mzfi.me"
+                )
+            )
+        )
+        FreekzProvider.httpClientOverrideForTest = fakeClient
+
+        val streams = FreekzProvider.extractStreams(
+            title = "Inception",
+            year = "2010",
+            isTv = false,
+            season = 1,
+            episode = 1
+        )
+
+        assertEquals(2, streams.size)
+        val mp4 = streams.first { it.mediaType == StreamMediaType.PROGRESSIVE }
+        val dash = streams.first { it.mediaType == StreamMediaType.DASH }
+        assertEquals("1080p", mp4.qualityBadge)
+        assertEquals("1080p", dash.qualityBadge)
+        assertEquals("StreamHub 1080,720,480", dash.serverName)
+        assertEquals("mb-dash-tok", dash.headers["X-MB-Token"])
+        assertEquals(1, mp4.subtitles.size)
+        assertEquals("https://subs.example/inc_en.vtt", mp4.subtitles[0].url)
+    }
 }

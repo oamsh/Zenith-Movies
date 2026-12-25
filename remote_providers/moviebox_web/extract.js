@@ -23,6 +23,11 @@ const PLAYER_UA = "ExoPlayerLib/2.18.7";
 
 const URL_RESOLUTION_REGEX = /\/(?:low\/)?(2160|1080|720|480|360)p(?:\/|$|[?#])/i;
 const HEADER_TOKEN_REGEX = /^[!#$%&'*+\-.^_`|~0-9A-Za-z]+$/;
+const PLAY_V2_RETRY_REASONS = new Set([
+  "KEY_MISSING",
+  "KEY_EXPIRED_OR_NOT_FOUND",
+  "IP_MISMATCH",
+]);
 
 function qualityRank(badge) {
   switch (badge) {
@@ -69,7 +74,7 @@ function resolveCleanServerResolution(url, declaredResolutions, format) {
 
 function isPreviewOrTrapClip(url, durationSec, expectedDurationSec = 0) {
   const lower = String(url || "").toLowerCase();
-  if (lower.includes("/preview/")) return true;
+  if (lower.includes("/preview/") || lower.includes("/other/")) return true;
   const dur = Number(durationSec || 0);
   const exp = Number(expectedDurationSec || 0);
   if (dur >= 1 && dur <= 120) {
@@ -195,6 +200,295 @@ function readNuxtVal(data, item, key) {
   return "";
 }
 
+function utf8Encode(str) {
+  if (typeof TextEncoder !== "undefined") return new TextEncoder().encode(str);
+  const s = unescape(encodeURIComponent(str));
+  const out = new Uint8Array(s.length);
+  for (let i = 0; i < s.length; i++) out[i] = s.charCodeAt(i);
+  return out;
+}
+
+const B64_CHARS = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+const B64U_CHARS = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
+
+function encodeBase64(bytes, urlSafe = false) {
+  const alpha = urlSafe ? B64U_CHARS : B64_CHARS;
+  let out = "";
+  for (let i = 0; i < bytes.length; i += 3) {
+    const b0 = bytes[i];
+    const hasB1 = i + 1 < bytes.length;
+    const hasB2 = i + 2 < bytes.length;
+    const b1 = hasB1 ? bytes[i + 1] : 0;
+    const b2 = hasB2 ? bytes[i + 2] : 0;
+    out += alpha[b0 >> 2];
+    out += alpha[((b0 & 3) << 4) | (b1 >> 4)];
+    if (hasB1) out += alpha[((b1 & 15) << 2) | (b2 >> 6)];
+    else if (!urlSafe) out += "=";
+    if (hasB2) out += alpha[b2 & 63];
+    else if (!urlSafe) out += "=";
+  }
+  return out;
+}
+
+function randomBase64Url(byteLen = 16) {
+  const out = new Uint8Array(byteLen);
+  if (typeof crypto !== "undefined" && typeof crypto.getRandomValues === "function") {
+    crypto.getRandomValues(out);
+  } else {
+    for (let i = 0; i < byteLen; i++) out[i] = Math.floor(Math.random() * 256);
+  }
+  return encodeBase64(out, true);
+}
+
+function concatBytes(parts) {
+  let total = 0;
+  for (const p of parts) total += p.length;
+  const out = new Uint8Array(total);
+  let off = 0;
+  for (const p of parts) {
+    out.set(p, off);
+    off += p.length;
+  }
+  return out;
+}
+
+function u32be(n) {
+  return new Uint8Array([(n >>> 24) & 255, (n >>> 16) & 255, (n >>> 8) & 255, n & 255]);
+}
+
+function lenPrefixed(str) {
+  const b = utf8Encode(String(str));
+  return concatBytes([u32be(b.length), b]);
+}
+
+function buildPlayFingerprint(pageUrl) {
+  const d = {};
+  const e = {};
+  const nav = typeof navigator !== "undefined" ? navigator : null;
+  const rec = (k, fn) => {
+    try {
+      const v = fn();
+      if (v === undefined || v === null || v === "") e[k] = "u";
+      else d[k] = v;
+    } catch {
+      e[k] = "e";
+    }
+  };
+  rec("c", () => undefined);
+  rec("g", () => undefined);
+  rec("h", () => (nav && nav.hardwareConcurrency) || 4);
+  rec("m", () => nav && nav.deviceMemory);
+  rec("s", () => (typeof screen !== "undefined" ? [screen.width, screen.height] : undefined));
+  rec("t", () => {
+    try {
+      return Intl.DateTimeFormat().resolvedOptions().timeZone || "Asia/Colombo";
+    } catch {
+      return "Asia/Colombo";
+    }
+  });
+  rec("l", () =>
+    nav && Array.isArray(nav.languages) && nav.languages.length
+      ? nav.languages.slice(0, 3)
+      : nav && nav.language
+        ? [nav.language]
+        : ["en-US"]
+  );
+  rec("a", () => undefined);
+  rec("p", () => nav && nav.platform);
+  rec("w", () => (nav ? Boolean(nav.webdriver) : undefined));
+  const payload = { v: 1, d };
+  if (Object.keys(e).length > 0) payload.e = e;
+  payload.url = pageUrl;
+  payload.pId = "ssr-movieboxId";
+  return encodeBase64(utf8Encode(JSON.stringify(payload)), true);
+}
+
+const playV2Sessions = new Map();
+
+async function getPlayV2Session(baseUrl, hostCrypto, referer, forceRefresh = false) {
+  if (!hostCrypto || typeof hostCrypto.ecdhP256 !== "function") return null;
+  const cached = !forceRefresh ? playV2Sessions.get(baseUrl) : null;
+  if (cached && cached.expiresAt * 1000 > Date.now() + cached.serverTimeOffsetMs + 15000) {
+    return cached;
+  }
+
+  try {
+    const kp = await hostCrypto.ecdhP256({ action: "generateKeyPair" });
+    if (!kp || !kp.publicKeyBase64Url || !kp.privateKeyBase64) return null;
+    const sessResp = await fetch(`${baseUrl}/wefeed-h5api-bff/play/crypto/session`, {
+      method: "POST",
+      headers: {
+        Accept: "application/json",
+        "Content-Type": "application/json",
+        "User-Agent": H5_UA,
+        "x-client-info": H5_CLIENT_INFO,
+        "x-source": "",
+        Origin: baseUrl,
+        Referer: referer || `${baseUrl}/`,
+        "X-Request-Lang": "en",
+        Cookie: "token=",
+      },
+      body: JSON.stringify({ v: 1, client_public_key: kp.publicKeyBase64Url }),
+    });
+    if (!sessResp.ok) return null;
+    const root = await sessResp.json();
+    const cr = root && root.code === 0 ? root.crypto : null;
+    if (!cr || cr.status !== "ok" || !cr.server_public_key || !cr.salt || !cr.kid) return null;
+
+    const derived = await hostCrypto.ecdhP256({
+      action: "deriveSecret",
+      privateKeyBase64: kp.privateKeyBase64,
+      serverPublicKeyBase64Url: cr.server_public_key,
+      outputEncoding: "base64",
+    });
+    if (!derived || !derived.sharedSecret) return null;
+
+    const aesInfo = JSON.stringify(["wefeed-play", 1, cr.kid, cr.site]);
+    const signInfo = JSON.stringify(["wefeed-play-sign", 1, cr.kid, cr.site]);
+    const [aesKeyB64, signKeyB64] = await Promise.all([
+      hostCrypto.hkdfSha256(derived.sharedSecret, cr.salt, aesInfo, 32, {
+        ikmEncoding: "base64",
+        saltEncoding: "base64",
+        infoEncoding: "utf8",
+        outputEncoding: "base64",
+      }),
+      hostCrypto.hkdfSha256(derived.sharedSecret, cr.salt, signInfo, 32, {
+        ikmEncoding: "base64",
+        saltEncoding: "base64",
+        infoEncoding: "utf8",
+        outputEncoding: "base64",
+      }),
+    ]);
+
+    const serverTime = Number(cr.server_time ?? root.server_time ?? Math.floor(Date.now() / 1000));
+    const session = {
+      kid: String(cr.kid),
+      site: String(cr.site || ""),
+      expiresAt: Number(cr.expires_at || 0),
+      serverTimeOffsetMs: serverTime * 1000 - Date.now(),
+      aesKeyB64,
+      signKeyB64,
+    };
+    playV2Sessions.set(baseUrl, session);
+    return session;
+  } catch {
+    return null;
+  }
+}
+
+async function fetchPlayV2Json(baseUrl, hostCrypto, subjectId, detailPath, referer, se, ep) {
+  const entries = [
+    ["subjectId", String(subjectId)],
+    ["detailPath", String(detailPath)],
+    ["streamSignType", "1"],
+  ];
+  if (se != null && ep != null && se > 0 && ep > 0) {
+    entries.push(["se", String(se)], ["ep", String(ep)]);
+  }
+  const qs = entries.map(([k, v]) => `${encodeURIComponent(k)}=${encodeURIComponent(v)}`).join("&");
+  const url = `${baseUrl}/wefeed-h5api-bff/subject/play/v2?${qs}`;
+
+  for (let attempt = 0; attempt < 2; attempt++) {
+    const session = await getPlayV2Session(baseUrl, hostCrypto, referer, attempt > 0);
+    if (!session) return { status: 0, forbidden: false, data: null };
+
+    const requestId = randomBase64Url(16);
+    const timestamp = String(Math.floor((Date.now() + session.serverTimeOffsetMs) / 1000));
+    const sorted = [...entries].sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
+    const signInput = concatBytes([
+      utf8Encode("wefeed-play-sign-v1"),
+      u32be(sorted.length),
+      ...sorted.flatMap(([k, v]) => [lenPrefixed(k), lenPrefixed(v)]),
+      lenPrefixed(session.kid),
+      lenPrefixed(requestId),
+      lenPrefixed("1"),
+      lenPrefixed(timestamp),
+    ]);
+
+    const signature = await hostCrypto.hmacSha256(
+      encodeBase64(signInput, false),
+      session.signKeyB64,
+      { inputEncoding: "base64", keyEncoding: "base64", outputEncoding: "base64url" }
+    );
+
+    try {
+      const resp = await fetch(url, {
+        method: "GET",
+        headers: {
+          Accept: "application/json",
+          "User-Agent": H5_UA,
+          "x-client-info": H5_CLIENT_INFO,
+          "x-source": "",
+          Origin: baseUrl,
+          Referer: referer,
+          "X-Request-Lang": "en",
+          Cookie: "token=",
+          "X-Play-Fingerprint": buildPlayFingerprint(referer),
+          "X-Play-Key-Id": session.kid,
+          "X-Play-Request-Id": requestId,
+          "X-Play-Sign-Version": "1",
+          "X-Play-Timestamp": timestamp,
+          "X-Play-Signature": signature,
+        },
+      });
+      if (resp.status === 403) return { status: 403, forbidden: true, data: null };
+      if (resp.status === 429) return { status: 429, forbidden: false, limited: true, data: null };
+
+      let root = null;
+      try {
+        root = await resp.json();
+      } catch {
+        root = null;
+      }
+      const reason = String((root && (root.reason || root.message)) || "");
+      if (attempt === 0 && PLAY_V2_RETRY_REASONS.has(reason)) {
+        playV2Sessions.delete(baseUrl);
+        continue;
+      }
+      if (!resp.ok || !root || root.code !== 0 || !root.data) {
+        return { status: resp.status, forbidden: false, data: null };
+      }
+      let dataObj = root.data;
+      if (dataObj.ciphertext && dataObj.iv) {
+        const aad = JSON.stringify([1, session.kid, session.site, requestId]);
+        const plainJson = await hostCrypto.aesGcmDecrypt(
+          dataObj.ciphertext,
+          session.aesKeyB64,
+          dataObj.iv,
+          {
+            ciphertextEncoding: "base64",
+            keyEncoding: "base64",
+            ivEncoding: "base64",
+            aad,
+            aadEncoding: "utf8",
+            outputEncoding: "utf8",
+          }
+        );
+        dataObj = JSON.parse(plainJson);
+      }
+      if (dataObj && dataObj.limited === true) {
+        return { status: 200, forbidden: false, limited: true, data: null };
+      }
+      return { status: 200, forbidden: false, data: dataObj };
+    } catch {
+      return { status: 0, forbidden: false, data: null };
+    }
+  }
+  return { status: 0, forbidden: false, data: null };
+}
+
+function hasPlayableV2Sources(dataObj, expectedDur = 0) {
+  if (!dataObj || dataObj.hasResource === false) return false;
+  const all = [
+    ...(Array.isArray(dataObj.streams) ? dataObj.streams : []),
+    ...(Array.isArray(dataObj.hls) ? dataObj.hls : []),
+    ...(Array.isArray(dataObj.dash) ? dataObj.dash : []),
+  ];
+  return all.some(
+    (s) => s && !s.vipLocked && s.url && !isPreviewOrTrapClip(s.url, s.duration, expectedDur)
+  );
+}
+
 async function fetchH5Token(baseUrl, hostCrypto) {
   try {
     const epochSec = Math.floor(Date.now() / 1000);
@@ -220,7 +514,7 @@ async function fetchH5Token(baseUrl, hostCrypto) {
         const obj = JSON.parse(raw);
         if (obj && obj.token) return String(obj.token);
       } catch {
-        // ignore parse error
+        // ignore
       }
     }
     const setCookies = findHeaders(resp.rawHeaders, "set-cookie");
@@ -245,13 +539,29 @@ function buildH5Headers(baseUrl, token, referer, includeJsonCt) {
     "X-Request-Lang": "en",
     Cookie: token ? `token=${token}` : "token=",
   };
-  if (token) {
-    hdrs.Authorization = `Bearer ${token}`;
-  }
-  if (includeJsonCt) {
-    hdrs["Content-Type"] = "application/json; charset=utf-8";
-  }
+  if (token) hdrs.Authorization = `Bearer ${token}`;
+  if (includeJsonCt) hdrs["Content-Type"] = "application/json; charset=utf-8";
   return hdrs;
+}
+
+async function fetchH5Captions(baseUrl, token, subjectId, detailPath, streamId, format, referer) {
+  if (!streamId || !format) return [];
+  try {
+    const qs =
+      `format=${encodeURIComponent(format)}` +
+      `&id=${encodeURIComponent(streamId)}` +
+      `&subjectId=${encodeURIComponent(subjectId)}` +
+      `&detailPath=${encodeURIComponent(detailPath)}`;
+    const resp = await fetch(`${baseUrl}/wefeed-h5api-bff/subject/caption?${qs}`, {
+      method: "GET",
+      headers: buildH5Headers(baseUrl, token, referer, false),
+    });
+    if (!resp.ok) return [];
+    const root = await resp.json();
+    return parseCaptions(root && root.data ? root.data.captions : []);
+  } catch {
+    return [];
+  }
 }
 
 async function searchH5Candidates(baseUrl, token, cleanQuery, isTv) {
@@ -315,6 +625,8 @@ async function searchH5Candidates(baseUrl, token, cleanQuery, isTv) {
             title: readNuxtVal(data, item, "title"),
             season: Number(readNuxtVal(data, item, "season") || 0),
             subjectType: Number(readNuxtVal(data, item, "subjectType") || 0),
+            fallbackSubjectId: readNuxtVal(data, item, "fallbackSubjectId"),
+            fallbackDetailPath: readNuxtVal(data, item, "fallbackDetailPath"),
             durationSeconds: 0,
           });
         }
@@ -327,51 +639,179 @@ async function searchH5Candidates(baseUrl, token, cleanQuery, isTv) {
   return [];
 }
 
-async function fetchH5Downloads(baseUrl, token, candidate, isTv, se, ep, language, audioLangs) {
-  const qs =
-    `subjectId=${encodeURIComponent(candidate.subjectId)}` +
-    `&detailPath=${encodeURIComponent(candidate.detailPath)}` +
-    `&se=${isTv ? se : 0}&ep=${isTv ? ep : 0}`;
+async function fetchH5CandidatePlayAndDownloads(
+  baseUrl,
+  hostCrypto,
+  token,
+  candidate,
+  isTv,
+  se,
+  ep,
+  language,
+  audioLangs
+) {
+  let activeSubjectId = candidate.subjectId;
+  let activeDetailPath = candidate.detailPath;
   const referer =
-    `${baseUrl}/movies/${candidate.detailPath}?id=${encodeURIComponent(candidate.subjectId)}` +
+    `${baseUrl}/movies/${activeDetailPath}?id=${encodeURIComponent(activeSubjectId)}` +
     `&type=${encodeURIComponent("/movie/detail")}` +
     (isTv ? `&detailSe=${se}&detailEp=${ep}` : "") +
     "&lang=en";
 
-  try {
-    const resp = await fetch(`${baseUrl}/wefeed-h5api-bff/subject/download?${qs}`, {
+  const dlQs =
+    `subjectId=${encodeURIComponent(activeSubjectId)}` +
+    `&detailPath=${encodeURIComponent(activeDetailPath)}` +
+    `&se=${isTv ? se : 0}&ep=${isTv ? ep : 0}`;
+
+  const [v2Primary, dlResp] = await Promise.all([
+    fetchPlayV2Json(
+      baseUrl,
+      hostCrypto,
+      activeSubjectId,
+      activeDetailPath,
+      referer,
+      isTv ? se : null,
+      isTv ? ep : null
+    ),
+    fetch(`${baseUrl}/wefeed-h5api-bff/subject/download?${dlQs}`, {
       method: "GET",
       headers: buildH5Headers(baseUrl, token, referer, false),
-    });
-    if (!resp.ok) return [];
-    const root = await resp.json();
-    if (!root || root.code !== 0 || !root.data) return [];
+    }).catch(() => null),
+  ]);
 
-    const captions = parseCaptions(root.data.captions);
-    const downloads = Array.isArray(root.data.downloads) ? root.data.downloads : [];
-    const streams = [];
-    for (const dl of downloads) {
-      if (!dl || dl.vipLocked === true) continue;
-      const url = String(dl.url || "").trim();
+  let playV2Obj = v2Primary;
+  if (!hasPlayableV2Sources(playV2Obj.data, candidate.durationSeconds) &&
+    (candidate.fallbackSubjectId || candidate.fallbackDetailPath)) {
+    const fbSid = candidate.fallbackSubjectId || candidate.subjectId;
+    const fbDp = candidate.fallbackDetailPath || candidate.detailPath;
+    const fbRef =
+      `${baseUrl}/movies/${fbDp}?id=${encodeURIComponent(fbSid)}` +
+      `&type=${encodeURIComponent("/movie/detail")}` +
+      (isTv ? `&detailSe=${se}&detailEp=${ep}` : "") +
+      "&lang=en";
+    const fbRes = await fetchPlayV2Json(
+      baseUrl,
+      hostCrypto,
+      fbSid,
+      fbDp,
+      fbRef,
+      isTv ? se : null,
+      isTv ? ep : null
+    );
+    if (hasPlayableV2Sources(fbRes.data, candidate.durationSeconds)) {
+      activeSubjectId = fbSid;
+      activeDetailPath = fbDp;
+      playV2Obj = fbRes;
+    }
+  }
+
+  if (!hasPlayableV2Sources(playV2Obj.data, candidate.durationSeconds) && isTv) {
+    const cleanRes = await fetchPlayV2Json(
+      baseUrl,
+      hostCrypto,
+      candidate.subjectId,
+      candidate.detailPath,
+      referer,
+      null,
+      null
+    );
+    if (hasPlayableV2Sources(cleanRes.data, candidate.durationSeconds)) {
+      activeSubjectId = candidate.subjectId;
+      activeDetailPath = candidate.detailPath;
+      playV2Obj = cleanRes;
+    }
+  }
+
+  let dlCaptions = [];
+  const dlStreams = [];
+  if (dlResp && dlResp.ok) {
+    try {
+      const dlRoot = await dlResp.json();
+      if (dlRoot && dlRoot.code === 0 && dlRoot.data) {
+        dlCaptions = parseCaptions(dlRoot.data.captions);
+        const downloads = Array.isArray(dlRoot.data.downloads) ? dlRoot.data.downloads : [];
+        for (const dl of downloads) {
+          if (!dl || dl.vipLocked === true) continue;
+          const url = String(dl.url || "").trim();
+          if (!/^https?:\/\//i.test(url)) continue;
+          if (isPreviewOrTrapClip(url, dl.duration, candidate.durationSeconds)) continue;
+          const resNum = Number(dl.resolution || 0);
+          const qualityBadge = resolveActualQualityBadge(url, resNum > 0 ? `${resNum}p` : "");
+          const fmt = detectMediaFormat(url, dl.format);
+          dlStreams.push({
+            url,
+            headers: { "User-Agent": H5_UA, Referer: `${baseUrl}/`, Origin: baseUrl },
+            mediaType: fmt.mediaType,
+            mimeType: fmt.mimeType,
+            title: candidate.title,
+            subtitles: dlCaptions,
+            serverName: `${language} ${qualityBadge}`.trim(),
+            qualityBadge,
+            audioInfo: language,
+            audioLanguages: audioLangs,
+            isMultiAudio: false,
+            isDirectFile: fmt.isDirectFile,
+            stripDefaultReferer: false,
+          });
+        }
+      }
+    } catch {
+      // ignore
+    }
+  }
+
+  const v2Streams = [];
+  const v2Data = playV2Obj.data;
+  if (v2Data) {
+    const rawSources = [
+      ...(Array.isArray(v2Data.streams) ? v2Data.streams : []),
+      ...(Array.isArray(v2Data.hls) ? v2Data.hls : []),
+      ...(Array.isArray(v2Data.dash) ? v2Data.dash : []),
+    ].filter((s) => s && !s.vipLocked && s.url && !isPreviewOrTrapClip(s.url, s.duration, candidate.durationSeconds));
+
+    let cachedSubs = dlCaptions;
+    if (cachedSubs.length === 0 && rawSources.length > 0) {
+      const capSrc = rawSources.find((s) => s.id && s.format);
+      if (capSrc) {
+        cachedSubs = await fetchH5Captions(
+          baseUrl,
+          token,
+          activeSubjectId,
+          activeDetailPath,
+          String(capSrc.id),
+          String(capSrc.format),
+          referer
+        );
+      }
+    }
+
+    for (const s of rawSources) {
+      const url = String(s.url || "").trim();
       if (!/^https?:\/\//i.test(url)) continue;
-      if (isPreviewOrTrapClip(url, dl.duration, candidate.durationSeconds)) continue;
-
-      const resNum = Number(dl.resolution || 0);
-      const declared = resNum > 0 ? `${resNum}p` : "";
-      const qualityBadge = resolveActualQualityBadge(url, declared);
-      const fmt = detectMediaFormat(url, dl.format);
-      streams.push({
+      const fmtStr = String(s.format || "").toUpperCase();
+      const resolutions = String(s.resolutions || "");
+      const qualityBadge = resolveActualQualityBadge(url, resolutions);
+      const cleanLabel = resolveCleanServerResolution(url, resolutions, fmtStr);
+      const fmt = detectMediaFormat(url, fmtStr);
+      const headers = { "User-Agent": H5_UA, Referer: `${baseUrl}/`, Origin: baseUrl };
+      const signKey = String(s.signHeaderKey || "").trim();
+      const signVal = String(s.signCookie || "").trim();
+      let cookie = null;
+      if (signKey && signVal && HEADER_TOKEN_REGEX.test(signKey)) {
+        headers[signKey] = signVal;
+      } else if (signVal) {
+        headers.Cookie = signVal;
+        cookie = signVal;
+      }
+      v2Streams.push({
         url,
-        headers: {
-          "User-Agent": H5_UA,
-          Referer: `${baseUrl}/`,
-          Origin: baseUrl,
-        },
+        headers,
+        cookie,
         mediaType: fmt.mediaType,
         mimeType: fmt.mimeType,
         title: candidate.title,
-        subtitles: captions,
-        serverName: `${language} ${qualityBadge}`.trim(),
+        subtitles: cachedSubs,
+        serverName: `${language} ${cleanLabel}`.trim(),
         qualityBadge,
         audioInfo: language,
         audioLanguages: audioLangs,
@@ -380,10 +820,12 @@ async function fetchH5Downloads(baseUrl, token, candidate, isTv, se, ep, languag
         stripDefaultReferer: false,
       });
     }
-    return streams;
-  } catch {
-    return [];
   }
+
+  return {
+    streams: [...dlStreams, ...v2Streams],
+    stopH5: Boolean(playV2Obj.forbidden && dlStreams.length === 0),
+  };
 }
 
 async function mobileSignedRequest(hostCrypto, hostIdxRef, tokenRef, method, endpoint, params, bodyObj) {
@@ -472,14 +914,10 @@ async function mobileSignedRequest(hostCrypto, hostIdxRef, tokenRef, method, end
       "X-Timestamp": tsStr,
       "x-tr-signature": `${tsStr}|2|${sigB64}`,
     };
-    if (tokenRef.value) {
-      hdrs.Authorization = `Bearer ${tokenRef.value}`;
-    }
+    if (tokenRef.value) hdrs.Authorization = `Bearer ${tokenRef.value}`;
 
     const reqInit = { method: method.toUpperCase(), headers: hdrs };
-    if (reqInit.method === "POST") {
-      reqInit.body = bodyStr;
-    }
+    if (reqInit.method === "POST") reqInit.body = bodyStr;
 
     try {
       const resp = await fetch(`${baseUrl}${endpoint}?${qsEnc}`, reqInit);
@@ -586,24 +1024,8 @@ async function extractViaMobileBff(hostCrypto, cleanQuery, isTv, targetSeason, t
     }
 
     const [resResp, playResp] = await Promise.all([
-      mobileSignedRequest(
-        hostCrypto,
-        hostIdxRef,
-        tokenRef,
-        "GET",
-        "/wefeed-mobile-bff/subject-api/resource/v2",
-        resParams,
-        null
-      ),
-      mobileSignedRequest(
-        hostCrypto,
-        hostIdxRef,
-        tokenRef,
-        "GET",
-        "/wefeed-mobile-bff/subject-api/play-info/v2",
-        playParams,
-        null
-      ),
+      mobileSignedRequest(hostCrypto, hostIdxRef, tokenRef, "GET", "/wefeed-mobile-bff/subject-api/resource/v2", resParams, null),
+      mobileSignedRequest(hostCrypto, hostIdxRef, tokenRef, "GET", "/wefeed-mobile-bff/subject-api/play-info/v2", playParams, null),
     ]);
 
     const language = /hindi/i.test(candidate.title) ? "Hindi" : "Original Audio";
@@ -752,8 +1174,9 @@ exports.extractStreams = async function extractStreams(args) {
     const audioLangs = language === "Hindi" ? ["hi"] : ["en"];
     const targetSeason = season > 0 ? season : candidate.season || 1;
     const targetEpisode = episode > 0 ? episode : 1;
-    const dlStreams = await fetchH5Downloads(
+    const res = await fetchH5CandidatePlayAndDownloads(
       baseUrl,
+      hostCrypto,
       token,
       candidate,
       isTv,
@@ -762,8 +1185,14 @@ exports.extractStreams = async function extractStreams(args) {
       language,
       audioLangs
     );
-    if (dlStreams.length > 0) {
-      collected = dlStreams;
+    if (res.streams.length > 0) {
+      collected = [...collected, ...res.streams];
+    }
+    if (res.stopH5) break;
+    const hasHd = collected.some((st) => qualityRank(st.qualityBadge) >= 4);
+    const hasHindi = collected.some((st) => Array.isArray(st.audioLanguages) && st.audioLanguages.includes("hi"));
+    const hasOrig = collected.some((st) => Array.isArray(st.audioLanguages) && !st.audioLanguages.includes("hi"));
+    if (hasHd && ((hasHindi && hasOrig) || h5Ranked.length <= 1)) {
       break;
     }
   }
