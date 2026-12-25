@@ -20,6 +20,7 @@ class NewFastProvidersTest {
     fun tearDown() {
         MultiProviderResolver.clearAllEmbedProbeStateForTest()
         VidVaultProvider.resetForTest()
+        FMoviesProvider.resetForTest()
     }
 
     @Test
@@ -349,5 +350,167 @@ class NewFastProvidersTest {
         assertEquals(2, extracted.size)
         assertEquals(2, emitted.size)
         assertEquals("https://mkv.wt1zl0r2ox.workers.dev/file5/d/hi1080", extracted.first().url)
+    }
+
+    @Test
+    fun fMoviesDecryptsVidnestAndVidrockFiltersFakePngAndFallsBackCleanly() = runBlocking {
+        fun gcmEncrypt(keyBytes: ByteArray, ivBytes: ByteArray, plaintext: ByteArray): String {
+            val cipher = javax.crypto.Cipher.getInstance("AES/GCM/NoPadding")
+            cipher.init(
+                javax.crypto.Cipher.ENCRYPT_MODE,
+                javax.crypto.spec.SecretKeySpec(keyBytes, "AES"),
+                javax.crypto.spec.GCMParameterSpec(128, ivBytes)
+            )
+            val ct = cipher.doFinal(plaintext)
+            return MovieBoxPlayV2Crypto.b64UrlEncode(ivBytes + ct)
+        }
+
+        // 1. Encrypt Vidnest envelope with proxy-wrapped clean R2 CDN URL & Hindi audio
+        val nonce = "test-nonce-12345"
+        val vidnestKey = java.security.MessageDigest.getInstance("SHA-256")
+            .digest((nonce + "|K3p8vQ2mX9rL5wZ0fN7bG1sH4tJ6dC9_y8S3wM1nQ5pL2").toByteArray(Charsets.UTF_8))
+        val r2ProxyToken = MovieBoxPlayV2Crypto.b64UrlEncode(
+            """{"u":"https://pub-abc.r2.dev/movies/27205/master.m3u8","h":{"X-Token":"ok"}}"""
+                .toByteArray(Charsets.UTF_8)
+        )
+        val vidnestPlain = """
+            {
+              "streams": [
+                {"url": "/hls/$r2ProxyToken", "quality": "Auto", "type": "hls", "language": "hi"}
+              ],
+              "subtitles": [
+                {"url": "https://subs.example/hi.vtt", "language": "Hindi"}
+              ]
+            }
+        """.trimIndent()
+        val encryptedD = gcmEncrypt(vidnestKey, ByteArray(12) { (it + 1).toByte() }, vidnestPlain.toByteArray(Charsets.UTF_8))
+        val decryptedVidnest = FMoviesProvider.decryptVidnestPayload(encryptedD, nonce)
+        assertTrue(decryptedVidnest != null && decryptedVidnest.contains(r2ProxyToken))
+        val (parsedStreams, parsedSubs) = FMoviesProvider.parseVidnestEnvelope(
+            decryptedVidnest!!,
+            "FlixHQ",
+            "Inception",
+            "https://promox.vidnest.fun",
+            "https://vidnest.fun"
+        )
+        assertEquals(1, parsedStreams.size)
+        assertEquals("https://pub-abc.r2.dev/movies/27205/master.m3u8", parsedStreams[0].url)
+        assertTrue(parsedStreams[0].stripDefaultReferer)
+        assertNull(parsedStreams[0].headers["Referer"])
+        assertEquals(listOf("hi"), parsedStreams[0].audioLanguages)
+        assertEquals(1, parsedSubs.size)
+
+        // 2. Encrypt Vidrock URL (one valid HLS + one PNG-masked trap)
+        val vidrockKey = FMoviesProvider.hexToBytes(
+            "7f3e9c2a8b5d1f4e6a9c3b7d2e5f8a1c4b6d9e2f5a8c1b4d7e9f2a5c8b1d4e7f"
+        )
+        val goodVidrockEnc = gcmEncrypt(
+            vidrockKey,
+            ByteArray(12) { (it + 2).toByte() },
+            "https://cdn.vidrock.example/1080/master.m3u8".toByteArray(Charsets.UTF_8)
+        )
+        val fakePngVidrockEnc = gcmEncrypt(
+            vidrockKey,
+            ByteArray(12) { (it + 3).toByte() },
+            "https://fake.vidrock.example/trap.m3u8".toByteArray(Charsets.UTF_8)
+        )
+        assertEquals("https://cdn.vidrock.example/1080/master.m3u8", FMoviesProvider.decryptVidrockUrl(goodVidrockEnc))
+
+        // 3. End-to-end extraction with mocked HTTP responses
+        val cfFallbackToken = MovieBoxPlayV2Crypto.b64UrlEncode(
+            """{"u":"https://direct.cdn.example/inception_1080p.mp4","h":{"X-Cdn":"1"}}""".toByteArray(Charsets.UTF_8)
+        )
+        val cfWorkerJson = gcmEncrypt(
+            vidnestKey,
+            ByteArray(12) { (it + 4).toByte() },
+            """{"streams":[{"url":"https://worker.example/hls/$cfFallbackToken","quality":"1080p","type":"hls","language":"en"}]}"""
+                .toByteArray(Charsets.UTF_8)
+        )
+        val vidrockApiJson = """
+            {
+              "Elara": {"url": "$goodVidrockEnc", "language": "Hindi", "type": "hls"},
+              "Trap": {"url": "$fakePngVidrockEnc", "language": "English", "type": "hls"}
+            }
+        """.trimIndent()
+        val vdrkSubsJson = """[{"file":"https://sub.vdrk.site/en.vtt","label":"English"}]"""
+
+        FMoviesProvider.httpClientOverrideForTest = OkHttpClient.Builder()
+            .addInterceptor { chain ->
+                val url = chain.request().url.toString()
+                fun resp(code: Int, body: String, ct: String) = Response.Builder()
+                    .request(chain.request())
+                    .protocol(Protocol.HTTP_1_1)
+                    .code(code)
+                    .message("OK")
+                    .body(body.toResponseBody(ct.toMediaType()))
+                    .build()
+
+                when {
+                    url.contains("promox.vidnest.fun/flixhq/") -> {
+                        val reqNonce = chain.request().url.queryParameter("_n") ?: nonce
+                        val k = java.security.MessageDigest.getInstance("SHA-256")
+                            .digest((reqNonce + "|K3p8vQ2mX9rL5wZ0fN7bG1sH4tJ6dC9_y8S3wM1nQ5pL2").toByteArray(Charsets.UTF_8))
+                        val payloadD = gcmEncrypt(k, ByteArray(12) { 7 }, vidnestPlain.toByteArray(Charsets.UTF_8))
+                        resp(200, """{"d":"$payloadD","n":"$reqNonce"}""", "application/json")
+                    }
+                    url.contains("promox.vidnest.fun/yflix/") -> {
+                        val reqNonce = chain.request().url.queryParameter("_n") ?: nonce
+                        val k = java.security.MessageDigest.getInstance("SHA-256")
+                            .digest((reqNonce + "|K3p8vQ2mX9rL5wZ0fN7bG1sH4tJ6dC9_y8S3wM1nQ5pL2").toByteArray(Charsets.UTF_8))
+                        val fbPayload = """{"streams":[{"url":"https://worker.example/hls/$cfFallbackToken","quality":"1080p","type":"hls","language":"en"}]}"""
+                        val payloadD = gcmEncrypt(k, ByteArray(12) { 8 }, fbPayload.toByteArray(Charsets.UTF_8))
+                        resp(200, """{"d":"$payloadD","n":"$reqNonce"}""", "application/json")
+                    }
+                    url.contains("promox.vidnest.fun/") -> resp(404, "{}", "application/json")
+                    url.contains("vidrock.net/api/") -> resp(200, vidrockApiJson, "application/json")
+                    url.contains("sub.vdrk.site/") -> resp(200, vdrkSubsJson, "application/json")
+                    url == "https://pub-abc.r2.dev/movies/27205/master.m3u8" -> resp(
+                        200,
+                        "#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=6000000,RESOLUTION=3840x2160\n2160/index.m3u8\n",
+                        "application/vnd.apple.mpegurl"
+                    )
+                    url == "https://pub-abc.r2.dev/movies/27205/2160/index.m3u8" -> resp(
+                        200,
+                        "#EXTM3U\n#EXTINF:4.0,\nseg0.ts\n",
+                        "application/vnd.apple.mpegurl"
+                    )
+                    url == "https://pub-abc.r2.dev/movies/27205/2160/seg0.ts" -> resp(206, "TSDATA", "video/mp2t")
+                    url.startsWith("https://worker.example/hls/") -> resp(403, "Quota exceeded", "text/plain")
+                    url == "https://direct.cdn.example/inception_1080p.mp4" -> resp(206, "MP4BYTES", "video/mp4")
+                    url == "https://cdn.vidrock.example/1080/master.m3u8" -> resp(
+                        200,
+                        "#EXTM3U\n#EXTINF:4.0,\nseg0.ts\n",
+                        "application/vnd.apple.mpegurl"
+                    )
+                    url == "https://cdn.vidrock.example/1080/seg0.ts" -> resp(206, "TSDATA", "video/mp2t")
+                    url == "https://fake.vidrock.example/trap.m3u8" -> resp(
+                        200,
+                        "#EXTM3U\n#EXTINF:4.0,\nimg.png\n",
+                        "application/vnd.apple.mpegurl"
+                    )
+                    url == "https://fake.vidrock.example/img.png" -> resp(206, "\u0089PNG\r\n\u001a\nIHDR", "image/png")
+                    else -> resp(404, "", "text/plain")
+                }
+            }
+            .build()
+
+        val emitted = mutableListOf<String>()
+        val extracted = FMoviesProvider.extractStreams(
+            tmdbId = 27205,
+            title = "Inception",
+            isTv = false,
+            season = 1,
+            episode = 1,
+            onStreamFound = { emitted.add(it.url) }
+        )
+
+        // Trap PNG stream filtered out; 3 healthy streams remain (R2 4K HLS, unwrapped MP4 fallback, Vidrock 1080p Hindi)
+        assertEquals(3, extracted.size)
+        assertEquals(3, emitted.size)
+        assertTrue(extracted.none { it.url.contains("fake.vidrock.example") })
+        assertTrue(extracted.any { it.url == "https://pub-abc.r2.dev/movies/27205/master.m3u8" && it.qualityBadge == "4K" })
+        assertTrue(extracted.any { it.url == "https://direct.cdn.example/inception_1080p.mp4" && it.mediaType == StreamMediaType.PROGRESSIVE })
+        assertTrue(extracted.any { it.url == "https://cdn.vidrock.example/1080/master.m3u8" && it.audioLanguages == listOf("hi") })
+        assertEquals(2, extracted.first().subtitles.size)
     }
 }

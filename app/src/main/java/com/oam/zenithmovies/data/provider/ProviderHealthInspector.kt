@@ -205,6 +205,14 @@ object ProviderHealthInspector {
                         episode = 1,
                         onStreamFound = onFound
                     )
+                    "fmovies" -> FMoviesProvider.extractStreams(
+                        tmdbId = REFERENCE_TMDB_ID,
+                        title = REFERENCE_TITLE,
+                        isTv = false,
+                        season = 1,
+                        episode = 1,
+                        onStreamFound = onFound
+                    )
                     "castle" -> CastleProvider.extractStreams(
                         title = REFERENCE_TITLE,
                         year = REFERENCE_YEAR,

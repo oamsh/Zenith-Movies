@@ -170,6 +170,7 @@ class VegaParityEnhancementsTest {
                 "moviesmod",
                 "freekz",
                 "vidvault",
+                "fmovies",
                 "castle",
                 "cinejoy",
                 "movy",

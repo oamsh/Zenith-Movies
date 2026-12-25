@@ -281,6 +281,7 @@ object RemoteJsProviderRunner {
             "moviebox_web" -> "MovieBox Web"
             "freekz" -> "Freekz StreamHub"
             "vidvault" -> "VidVault"
+            "fmovies" -> "FMovies"
             "castle" -> "Castle"
             "cinejoy" -> "Cinejoy"
             "movy" -> "Movy"
