@@ -283,6 +283,8 @@ object RemoteJsProviderRunner {
             "vidvault" -> "VidVault"
             "fmovies" -> "FMovies"
             "vegaplay" -> "VegaPlay"
+            "dulo" -> "Dulo"
+            "zxcstream" -> "ZxcStream"
             "castle" -> "Castle"
             "cinejoy" -> "Cinejoy"
             "movy" -> "Movy"

@@ -258,6 +258,26 @@ object ProviderHealthInspector {
                         episode = 1,
                         onStreamFound = onFound
                     )
+                    "dulo" -> DuloProvider.extractStreams(
+                        tmdbId = REFERENCE_TMDB_ID,
+                        title = REFERENCE_TITLE,
+                        year = REFERENCE_YEAR,
+                        imdbId = REFERENCE_IMDB_ID,
+                        isTv = false,
+                        season = 1,
+                        episode = 1,
+                        onStreamFound = onFound
+                    )
+                    "zxcstream" -> ZxcStreamProvider.extractStreams(
+                        tmdbId = REFERENCE_TMDB_ID,
+                        title = REFERENCE_TITLE,
+                        year = REFERENCE_YEAR,
+                        imdbId = REFERENCE_IMDB_ID,
+                        isTv = false,
+                        season = 1,
+                        episode = 1,
+                        onStreamFound = onFound
+                    )
                     "seven_movies" -> SevenMoviesProvider.extractStreams(
                         tmdbId = REFERENCE_TMDB_ID,
                         title = REFERENCE_TITLE,

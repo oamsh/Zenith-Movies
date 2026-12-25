@@ -172,6 +172,8 @@ class VegaParityEnhancementsTest {
                 "vidvault",
                 "fmovies",
                 "vegaplay",
+                "dulo",
+                "zxcstream",
                 "castle",
                 "cinejoy",
                 "movy",

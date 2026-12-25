@@ -50,7 +50,7 @@ object MultiProviderResolver {
     private const val MOVIEBOX_HEDGE_DELAY_MS = 1_500L
     private const val MAX_BACKGROUND_EMBED_PROBES = 3
     private val DEFERRED_DIRECT_IDS = setOf(
-        "moviebox_web", "freekz", "vidvault", "fmovies", "vegaplay", "castle", "cinejoy", "movy", "netout", "bingr", "seven_movies", "arrow_tv", "dahmer_tv"
+        "moviebox_web", "freekz", "vidvault", "fmovies", "vegaplay", "dulo", "zxcstream", "castle", "cinejoy", "movy", "netout", "bingr", "seven_movies", "arrow_tv", "dahmer_tv"
     )
 
     private data class EmbedProviderSpec(
@@ -652,6 +652,32 @@ object MultiProviderResolver {
                             onStreamFound = handleFound
                         )
                     }
+                    "dulo" -> {
+                        onStatusUpdate("Searching Dulo direct HLS mirrors...")
+                        DuloProvider.extractStreams(
+                            tmdbId = meta.tmdbId,
+                            title = meta.title,
+                            year = meta.year,
+                            imdbId = meta.imdbId,
+                            isTv = meta.isTv,
+                            season = meta.season,
+                            episode = meta.episode,
+                            onStreamFound = handleFound
+                        )
+                    }
+                    "zxcstream" -> {
+                        onStatusUpdate("Searching ZxcStream 4K & Multi-Audio servers...")
+                        ZxcStreamProvider.extractStreams(
+                            tmdbId = meta.tmdbId,
+                            title = meta.title,
+                            year = meta.year,
+                            imdbId = meta.imdbId,
+                            isTv = meta.isTv,
+                            season = meta.season,
+                            episode = meta.episode,
+                            onStreamFound = handleFound
+                        )
+                    }
                     "castle" -> {
                         onStatusUpdate("Searching Castle fast streams...")
                         CastleProvider.extractStreams(
@@ -1051,6 +1077,8 @@ object MultiProviderResolver {
         VidVaultProvider.resetForTest()
         FMoviesProvider.resetForTest()
         VegaPlayProvider.resetForTest()
+        DuloProvider.resetForTest()
+        ZxcStreamProvider.resetForTest()
         CastleProvider.resetForTest()
         CinejoyProvider.resetForTest()
         MovyProvider.resetForTest()
