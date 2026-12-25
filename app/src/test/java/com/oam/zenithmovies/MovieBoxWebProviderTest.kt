@@ -534,4 +534,138 @@ class MovieBoxWebProviderTest {
         val h5ProbeReq = com.oam.zenithmovies.streaming.engine.StreamFastArbiter.buildProbeRequest(h5Stream, null)
         assertEquals("https://officialmoviebox.com/", h5ProbeReq.header("Referer"))
     }
+
+    @Test
+    fun testLowPathUrlIsLabeled480pEvenWhenResolutionsSays1080() = runBlocking {
+        assertEquals(
+            "480p",
+            MovieBoxWebProvider.resolveActualQualityBadge(
+                "https://sbcdn5.hakunaymatata.com/low/480p/40164876/v1/1226980/index.mpd",
+                "1080,720,480"
+            )
+        )
+        assertEquals(
+            "360p",
+            MovieBoxWebProvider.resolveActualQualityBadge(
+                "https://sbcdn5.hakunaymatata.com/low/360p/123/index.mpd",
+                "1080,720,360"
+            )
+        )
+        assertEquals(
+            "1080p",
+            MovieBoxWebProvider.resolveActualQualityBadge(
+                "https://sbcdn5.hakunaymatata.com/dash/mirzapur/index_web.mpd",
+                "1080,720,480"
+            )
+        )
+
+        val h5EmptyClient = OkHttpClient.Builder()
+            .addInterceptor { chain ->
+                Response.Builder().request(chain.request()).protocol(Protocol.HTTP_1_1)
+                    .code(403).message("Forbidden")
+                    .body("""{"code":403}""".toResponseBody("application/json".toMediaType()))
+                    .build()
+            }
+            .build()
+
+        val mobileMockClient = OkHttpClient.Builder()
+            .addInterceptor { chain ->
+                val url = chain.request().url.toString()
+                val json = when {
+                    url.contains("/wefeed-mobile-bff/user-api/visitor-login") ->
+                        """{"code":0,"message":"ok","data":{"token":"guest-jwt"}}"""
+                    url.contains("/wefeed-mobile-bff/subject-api/search/v2") ->
+                        """{"code":0,"message":"ok","data":{"results":[{"subjects":[{"subjectId":"2188973988783817112","title":"Panchayat [Hindi] S1-S5","subjectType":2,"season":5,"hasResource":true,"durationSeconds":2203}]}]}}"""
+                    url.contains("/wefeed-mobile-bff/subject-api/resource/v2") ->
+                        """{"code":0,"message":"ok","data":{"list":[{"resourceId":"1097","resourceLink":"https://bcdn6.hakunaymatata.com/resource/h265/panchayat.mp4?sign=ok","resolution":480,"duration":2203,"extCaptions":[]}]}}"""
+                    url.contains("/wefeed-mobile-bff/subject-api/play-info/v2") ->
+                        """{"code":0,"message":"ok","data":{"streams":[{"format":"DASH","url":"https://sbcdn5.hakunaymatata.com/low/480p/40164876/v1/1226980/index.mpd","resolutions":"1080,720,480","duration":2203,"signCookie":"Edge-Cache-Cookie=xyz"}]}}"""
+                    else -> """{"code":404}"""
+                }
+                Response.Builder().request(chain.request()).protocol(Protocol.HTTP_1_1)
+                    .code(200).message("OK")
+                    .body(json.toResponseBody("application/json".toMediaType()))
+                    .build()
+            }
+            .build()
+
+        MovieBoxWebProvider.httpClientOverrideForTest = h5EmptyClient
+        MovieBoxWebProvider.baseUrlOverrideForTest = "https://officialmoviebox.com"
+        com.oam.zenithmovies.data.provider.MovieBoxMobileBff.httpClientOverrideForTest = mobileMockClient
+        com.oam.zenithmovies.data.provider.MovieBoxMobileBff.hostOverrideForTest = "https://apig.inmoviebox.com"
+
+        val streams = MovieBoxWebProvider.extractStreams(
+            imdbId = "tt12004706",
+            title = "Panchayat",
+            year = "2020",
+            isTv = true,
+            season = 5,
+            episode = 1
+        )
+
+        assertEquals(2, streams.size)
+        assertTrue(streams.all { it.qualityBadge == "480p" })
+        val dash = streams.first { it.url.contains("/low/480p/") }
+        assertEquals("480p", dash.qualityBadge)
+        assertEquals("Hindi 480p DASH", dash.serverName)
+    }
+
+    @Test
+    fun testH5ApiSearchAndDownloadRecovers720pWhenPlayV2Returns406() = runBlocking {
+        val h5Client = OkHttpClient.Builder()
+            .addInterceptor { chain ->
+                val url = chain.request().url.toString()
+                when {
+                    url.contains("/newWeb/searchResult") ->
+                        Response.Builder().request(chain.request()).protocol(Protocol.HTTP_1_1)
+                            .code(200).message("OK")
+                            .body("""<html><meta http-equiv="refresh" content="0; url=/web/searchResult?keyword=Avatar"></html>""".toResponseBody("text/html".toMediaType()))
+                            .build()
+                    url.contains("/wefeed-h5api-bff/subject/search") ->
+                        Response.Builder().request(chain.request()).protocol(Protocol.HTTP_1_1)
+                            .code(200).message("OK")
+                            .body("""{"code":0,"message":"ok","data":{"items":[{"subjectId":"1654274595068805784","detailPath":"avatar-hindi-CFH5SVTAcY1","title":"Avatar [Hindi]","subjectType":1,"hasResource":true}]}}""".toResponseBody("application/json".toMediaType()))
+                            .build()
+                    url.contains("/wefeed-h5api-bff/play/crypto/session") ->
+                        Response.Builder().request(chain.request()).protocol(Protocol.HTTP_1_1)
+                            .code(403).message("Forbidden")
+                            .body("""{"code":403}""".toResponseBody("application/json".toMediaType()))
+                            .build()
+                    url.contains("/wefeed-h5api-bff/subject/play") ->
+                        Response.Builder().request(chain.request()).protocol(Protocol.HTTP_1_1)
+                            .code(403).message("Forbidden")
+                            .body("""{"code":403}""".toResponseBody("application/json".toMediaType()))
+                            .build()
+                    url.contains("/wefeed-h5api-bff/subject/download") ->
+                        Response.Builder().request(chain.request()).protocol(Protocol.HTTP_1_1)
+                            .code(200).message("OK")
+                            .body("""{"code":0,"message":"ok","data":{"downloads":[{"format":"MP4","resolution":480,"vipLocked":false,"url":"https://bcdnw.hakunaymatata.com/resource/480.mp4?sign=1"},{"format":"MP4","resolution":720,"vipLocked":false,"url":"https://bcdnw.hakunaymatata.com/tran-audio/720.mp4?sign=2"},{"format":"MP4","resolution":1080,"vipLocked":true,"url":""}],"captions":[{"lan":"en","lanName":"English","url":"https://cacdn.hakunaymatata.com/sub/avatar.srt"}]}}""".toResponseBody("application/json".toMediaType()))
+                            .build()
+                    else ->
+                        Response.Builder().request(chain.request()).protocol(Protocol.HTTP_1_1)
+                            .code(404).message("Not Found")
+                            .body("{}".toResponseBody("application/json".toMediaType()))
+                            .build()
+                }
+            }
+            .build()
+
+        MovieBoxWebProvider.httpClientOverrideForTest = h5Client
+        MovieBoxWebProvider.baseUrlOverrideForTest = "https://officialmoviebox.com"
+
+        val streams = MovieBoxWebProvider.extractStreams(
+            imdbId = "tt0499549",
+            title = "Avatar",
+            year = "2009",
+            isTv = false,
+            season = 1,
+            episode = 1
+        )
+
+        assertEquals(2, streams.size)
+        assertEquals("720p", streams[0].qualityBadge)
+        assertEquals("https://bcdnw.hakunaymatata.com/tran-audio/720.mp4?sign=2", streams[0].url)
+        assertEquals("480p", streams[1].qualityBadge)
+        assertEquals(1, streams[0].subtitles.size)
+    }
 }

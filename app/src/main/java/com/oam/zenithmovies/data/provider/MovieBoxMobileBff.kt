@@ -314,14 +314,8 @@ internal object MovieBoxMobileBff {
             if (isPreviewOrTrapClip(link, dur, candidate.durationSeconds)) continue
 
             val resNum = item.get("resolution")?.takeIf { it.isJsonPrimitive }?.asInt ?: 0
-            val qualityBadge = when {
-                resNum >= 2160 -> "4K"
-                resNum >= 1080 -> "1080p"
-                resNum >= 720 -> "720p"
-                resNum >= 480 -> "480p"
-                resNum > 0 -> "${resNum}p"
-                else -> "Auto"
-            }
+            val declared = if (resNum > 0) "${resNum}p" else ""
+            val qualityBadge = MovieBoxWebProvider.resolveActualQualityBadge(link, declared)
             val (mediaType, mimeType) = detectMediaFormat(link, format = "")
             streams.add(
                 StreamItem(
@@ -333,7 +327,7 @@ internal object MovieBoxMobileBff {
                     subtitles = emptyList(),
                     providerId = "moviebox_web",
                     providerName = "MovieBox Web",
-                    serverName = "$language ${if (resNum > 0) "${resNum}p" else "MP4"}".trim(),
+                    serverName = "$language $qualityBadge".trim(),
                     qualityBadge = qualityBadge,
                     audioInfo = language,
                     audioLanguages = audioLangs,
@@ -360,14 +354,8 @@ internal object MovieBoxMobileBff {
             val signCookie = s.get("signCookie")?.takeIf { it.isJsonPrimitive }?.asString.orEmpty()
             val signHeaderKey = s.get("signHeaderKey")?.takeIf { it.isJsonPrimitive }?.asString.orEmpty()
 
-            val qualityBadge = when {
-                resolutions.contains("2160") || resolutions.contains("4K", true) -> "4K"
-                resolutions.contains("1080") -> "1080p"
-                resolutions.contains("720") -> "720p"
-                resolutions.contains("480") -> "480p"
-                resolutions.contains("360") -> "360p"
-                else -> "Auto"
-            }
+            val qualityBadge = MovieBoxWebProvider.resolveActualQualityBadge(url, resolutions)
+            val cleanResLabel = MovieBoxWebProvider.resolveCleanServerResolution(url, resolutions, format)
             val (mediaType, mimeType) = detectMediaFormat(url, format)
             val headers = linkedMapOf("User-Agent" to PLAYER_UA)
             val cookieVal = if (signHeaderKey.isNotBlank() && signCookie.isNotBlank() &&
@@ -393,7 +381,7 @@ internal object MovieBoxMobileBff {
                     subtitles = emptyList(),
                     providerId = "moviebox_web",
                     providerName = "MovieBox Web",
-                    serverName = "$language ${resolutions.ifBlank { format }.ifBlank { "Stream" }}".trim(),
+                    serverName = "$language $cleanResLabel".trim(),
                     qualityBadge = qualityBadge,
                     audioInfo = language,
                     audioLanguages = audioLangs,

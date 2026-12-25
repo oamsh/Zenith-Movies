@@ -1,5 +1,21 @@
 {
   "schemaVersion": 1,
   "minAppVersionCode": 1,
-  "providers": []
+  "providers": [
+    {
+      "id": "moviebox_web",
+      "version": 1,
+      "displayName": "MovieBox Web",
+      "mode": "extract",
+      "minAppVersionCode": 12,
+      "disabled": false,
+      "modules": [
+        {
+          "name": "extract",
+          "url": "https://raw.githubusercontent.com/oamsh/Zenith-Movies/master/remote_providers/moviebox_web/extract.js",
+          "sha256": "207ee2bdecfdb4dc3f0b8817b06da400299c61d4a759906123f61be196f2a5f1"
+        }
+      ]
+    }
+  ]
 }

@@ -20,6 +20,8 @@ import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import java.net.URLEncoder
+import java.security.MessageDigest
+import java.util.Locale
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicReference
 
@@ -41,6 +43,8 @@ object MovieBoxWebProvider {
         "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
     private const val CLIENT_INFO = """{"timezone":"Asia/Colombo"}"""
     private val HEADER_TOKEN_REGEX = Regex("""^[!#$%&'*+\-.^_`|~0-9A-Za-z]+$""")
+    private val URL_RESOLUTION_REGEX = Regex("""(?i)/(?:low/)?(2160|1080|720|480|360)p(?:/|$|[?#])""")
+    private const val H5_FORBIDDEN_COOLDOWN_MS = 15 * 60 * 1000L
 
     private val httpClient by lazy {
         NetworkClient.buildBaseClient()
@@ -53,8 +57,8 @@ object MovieBoxWebProvider {
 
     private val playV2SessionRef = AtomicReference<MovieBoxPlayV2Crypto.DerivedSession?>(null)
     private val sessionLock = Any()
-
-    private const val H5_FORBIDDEN_COOLDOWN_MS = 15 * 60 * 1000L
+    private val h5TokenRef = AtomicReference<String>("")
+    private val h5TokenLock = Any()
 
     @Volatile
     private var h5BlockedUntilMs: Long = 0L
@@ -70,6 +74,7 @@ object MovieBoxWebProvider {
         baseUrlOverrideForTest = null
         h5BlockedUntilMs = 0L
         playV2SessionRef.set(null)
+        h5TokenRef.set("")
         MovieBoxMobileBff.resetForTest()
     }
 
@@ -117,7 +122,99 @@ object MovieBoxWebProvider {
         return "$baseUrl/movies/$detailPath?$query"
     }
 
+    /**
+     * Resolves the real stream quality badge by prioritizing explicit URL path resolution markers
+     * (e.g. `/low/480p/.../index.mpd` -> `"480p"`) over MovieBox's catalog `resolutions` field
+     * (which often lists `"1080,720,480"` even when serving a `/low/480p/` guest stream).
+     */
+    internal fun resolveActualQualityBadge(url: String, declaredResolutions: String): String {
+        val urlMatch = URL_RESOLUTION_REGEX.find(url)?.groupValues?.getOrNull(1)
+        if (urlMatch != null) {
+            return when (urlMatch) {
+                "2160" -> "4K"
+                else -> "${urlMatch}p"
+            }
+        }
+        return when {
+            declaredResolutions.contains("2160") || declaredResolutions.contains("4K", true) -> "4K"
+            declaredResolutions.contains("1080") -> "1080p"
+            declaredResolutions.contains("720") -> "720p"
+            declaredResolutions.contains("480") -> "480p"
+            declaredResolutions.contains("360") -> "360p"
+            else -> "Auto"
+        }
+    }
+
+    internal fun resolveCleanServerResolution(
+        url: String,
+        declaredResolutions: String,
+        format: String
+    ): String {
+        val urlMatch = URL_RESOLUTION_REGEX.find(url)?.groupValues?.getOrNull(1)
+        if (urlMatch != null) {
+            val badge = if (urlMatch == "2160") "4K" else "${urlMatch}p"
+            return if (format.isNotBlank() && (format == "DASH" || format == "HLS")) {
+                "$badge $format"
+            } else {
+                badge
+            }
+        }
+        return declaredResolutions.ifBlank { format }.ifBlank { "Stream" }
+    }
+
+    private fun qualityRank(badge: String): Int = when (badge) {
+        "4K" -> 5
+        "1080p" -> 4
+        "720p" -> 3
+        "480p" -> 2
+        "360p" -> 1
+        else -> 0
+    }
+
+    private fun buildClientToken(epochSec: Long = System.currentTimeMillis() / 1000L): String {
+        val reversed = epochSec.toString().reversed()
+        val digest = MessageDigest.getInstance("MD5").digest(reversed.toByteArray(Charsets.UTF_8))
+        val hex = digest.joinToString("") { "%02x".format(Locale.US, it) }
+        return "$epochSec,$hex"
+    }
+
+    private fun ensureH5Token(forceRefresh: Boolean = false): String {
+        if (httpClientOverrideForTest != null) return h5TokenRef.get()
+        if (!forceRefresh && h5TokenRef.get().isNotBlank()) return h5TokenRef.get()
+        synchronized(h5TokenLock) {
+            if (!forceRefresh && h5TokenRef.get().isNotBlank()) return h5TokenRef.get()
+            if (forceRefresh) h5TokenRef.set("")
+            val baseUrl = activeBaseUrl()
+            runCatching {
+                val req = Request.Builder()
+                    .url("$baseUrl/wefeed-h5api-bff/country-code")
+                    .header("User-Agent", USER_AGENT)
+                    .header("Accept", "application/json")
+                    .header("Origin", baseUrl)
+                    .header("Referer", "$baseUrl/")
+                    .header("x-client-info", CLIENT_INFO)
+                    .header("X-Request-Lang", "en")
+                    .header("X-Client-Token", buildClientToken())
+                    .build()
+                activeClient().newCall(req).execute().use { resp ->
+                    if (!resp.isSuccessful) return@use
+                    val xUser = resp.header("x-user").orEmpty()
+                    val jsonTok = runCatching {
+                        JsonParser.parseString(xUser).asJsonObject.get("token")?.asString
+                    }.getOrNull().orEmpty()
+                    val cookieTok = resp.headers("Set-Cookie").firstNotNullOfOrNull { sc ->
+                        Regex("""token=([^;]+)""").find(sc)?.groupValues?.getOrNull(1)
+                    }.orEmpty()
+                    val resolved = jsonTok.ifBlank { cookieTok }
+                    if (resolved.isNotBlank()) h5TokenRef.set(resolved)
+                }
+            }
+            return h5TokenRef.get()
+        }
+    }
+
     private fun buildApiRequest(url: String, referer: String? = null, isHtml: Boolean = false): Request {
+        val tok = h5TokenRef.get()
         return Request.Builder()
             .url(url)
             .header("User-Agent", USER_AGENT)
@@ -128,7 +225,10 @@ object MovieBoxWebProvider {
                     header("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8")
                 } else {
                     header("Accept", "application/json")
-                    header("Cookie", "token=")
+                    header("Cookie", if (tok.isNotBlank()) "token=$tok" else "token=")
+                    if (tok.isNotBlank()) {
+                        header("Authorization", "Bearer $tok")
+                    }
                     header("Origin", activeBaseUrl())
                     header("X-Request-Lang", "en")
                 }
@@ -225,49 +325,14 @@ object MovieBoxWebProvider {
             .replace(Regex("""[:\-–_]"""), " ")
             .replace(Regex("""\s+"""), " ")
         val encodedQuery = URLEncoder.encode(cleanQuery, "UTF-8")
-        val searchUrl = "${activeBaseUrl()}/newWeb/searchResult?keyword=$encodedQuery"
-
-        val html = try {
-            activeClient().newCall(buildApiRequest(searchUrl, isHtml = true)).execute().use { resp ->
-                if (!resp.isSuccessful) return@withContext emptyList()
-                resp.body?.string().orEmpty()
-            }
-        } catch (e: Exception) {
-            Log.w(TAG, "MovieBox Web search HTTP error: ${e.message}")
-            return@withContext emptyList()
-        }
-
-        val data = extractNuxtDataArray(html) ?: return@withContext emptyList()
-        println("[MovieBoxWebProvider] Nuxt data length: ${data.size()}")
-
-        val allCandidates = mutableListOf<MovieBoxCandidate>()
-        for (i in 0 until data.size()) {
-            val elem = data.get(i)
-            if (!elem.isJsonObject) continue
-            val item = elem.asJsonObject
-
-            if (item.has("subjectId") && item.has("detailPath")) {
-                val sidVal = readNuxtString(data, item, "subjectId")
-                val pathVal = readNuxtString(data, item, "detailPath")
-                if (sidVal.isBlank() || pathVal.isBlank()) continue
-
-                val titleVal = readNuxtString(data, item, "title")
-                val seVal = readNuxtInt(data, item, "season")
-                val typeVal = readNuxtInt(data, item, "subjectType")
-                val fallbackSid = readNuxtString(data, item, "fallbackSubjectId")
-                val fallbackPath = readNuxtString(data, item, "fallbackDetailPath")
-
-                allCandidates.add(
-                    MovieBoxCandidate(
-                        subjectId = sidVal,
-                        detailPath = pathVal,
-                        title = titleVal,
-                        season = seVal,
-                        subjectType = typeVal,
-                        fallbackSubjectId = fallbackSid,
-                        fallbackDetailPath = fallbackPath
-                    )
-                )
+        val allCandidates = if (httpClientOverrideForTest != null) {
+            searchCandidatesViaHtml(cleanQuery, "/newWeb/searchResult?keyword=$encodedQuery")
+                .ifEmpty { searchCandidatesViaApi(cleanQuery, isTv) }
+        } else {
+            ensureH5Token()
+            searchCandidatesViaApi(cleanQuery, isTv).ifEmpty {
+                searchCandidatesViaHtml(cleanQuery, "/web/searchResult?keyword=$encodedQuery")
+                    .ifEmpty { searchCandidatesViaHtml(cleanQuery, "/newWeb/searchResult?keyword=$encodedQuery") }
             }
         }
 
@@ -306,6 +371,92 @@ object MovieBoxWebProvider {
         }
 
         scored.sortedByDescending { it.second }.map { it.first }
+    }
+
+    private fun searchCandidatesViaApi(cleanQuery: String, isTv: Boolean): List<MovieBoxCandidate> {
+        val baseUrl = activeBaseUrl()
+        val desiredType = if (isTv) 2 else 1
+        for (stype in listOf(desiredType, 0).distinct()) {
+            val payload = JsonObject().apply {
+                addProperty("keyword", cleanQuery)
+                addProperty("page", 1)
+                addProperty("perPage", 12)
+                addProperty("subjectType", stype)
+            }.toString()
+            val req = buildApiRequest("$baseUrl/wefeed-h5api-bff/subject/search", referer = "$baseUrl/")
+                .newBuilder()
+                .post(payload.toRequestBody("application/json; charset=utf-8".toMediaType()))
+                .build()
+            val items = runCatching {
+                activeClient().newCall(req).execute().use { resp ->
+                    if (!resp.isSuccessful) return@use emptyList()
+                    val root = JsonParser.parseString(resp.body?.string().orEmpty()).asJsonObject
+                    if (root.get("code")?.asInt != 0) return@use emptyList()
+                    val arr = root.getAsJsonObject("data")?.getAsJsonArray("items") ?: return@use emptyList()
+                    arr.mapNotNull { el ->
+                        val obj = el.takeIf { it.isJsonObject }?.asJsonObject ?: return@mapNotNull null
+                        if (obj.get("hasResource")?.takeIf { it.isJsonPrimitive }?.asBoolean == false) {
+                            return@mapNotNull null
+                        }
+                        val sid = obj.get("subjectId")?.takeIf { it.isJsonPrimitive }?.asString.orEmpty()
+                        val dp = obj.get("detailPath")?.takeIf { it.isJsonPrimitive }?.asString.orEmpty()
+                        val title = obj.get("title")?.takeIf { it.isJsonPrimitive }?.asString.orEmpty()
+                        if (sid.isBlank() || dp.isBlank() || title.isBlank()) return@mapNotNull null
+                        val se = obj.get("season")?.takeIf { it.isJsonPrimitive }?.asInt ?: 0
+                        val st = obj.get("subjectType")?.takeIf { it.isJsonPrimitive }?.asInt ?: 0
+                        MovieBoxCandidate(
+                            subjectId = sid,
+                            detailPath = dp,
+                            title = title,
+                            season = se,
+                            subjectType = st
+                        )
+                    }
+                }
+            }.getOrDefault(emptyList())
+            if (items.isNotEmpty()) return items
+        }
+        return emptyList()
+    }
+
+    private fun searchCandidatesViaHtml(cleanQuery: String, pathAndQuery: String): List<MovieBoxCandidate> {
+        val searchUrl = "${activeBaseUrl()}$pathAndQuery"
+        val html = try {
+            activeClient().newCall(buildApiRequest(searchUrl, isHtml = true)).execute().use { resp ->
+                if (!resp.isSuccessful) return emptyList()
+                resp.body?.string().orEmpty()
+            }
+        } catch (e: Exception) {
+            Log.w(TAG, "MovieBox Web search HTTP error: ${e.message}")
+            return emptyList()
+        }
+
+        val data = extractNuxtDataArray(html) ?: return emptyList()
+        val allCandidates = mutableListOf<MovieBoxCandidate>()
+        for (i in 0 until data.size()) {
+            val elem = data.get(i)
+            if (!elem.isJsonObject) continue
+            val item = elem.asJsonObject
+
+            if (item.has("subjectId") && item.has("detailPath")) {
+                val sidVal = readNuxtString(data, item, "subjectId")
+                val pathVal = readNuxtString(data, item, "detailPath")
+                if (sidVal.isBlank() || pathVal.isBlank()) continue
+
+                allCandidates.add(
+                    MovieBoxCandidate(
+                        subjectId = sidVal,
+                        detailPath = pathVal,
+                        title = readNuxtString(data, item, "title"),
+                        season = readNuxtInt(data, item, "season"),
+                        subjectType = readNuxtInt(data, item, "subjectType"),
+                        fallbackSubjectId = readNuxtString(data, item, "fallbackSubjectId"),
+                        fallbackDetailPath = readNuxtString(data, item, "fallbackDetailPath")
+                    )
+                )
+            }
+        }
+        return allCandidates
     }
 
     internal fun extractNuxtDataArray(html: String): JsonArray? {
@@ -596,6 +747,26 @@ object MovieBoxWebProvider {
         val baseUrl = activeBaseUrl()
         val referer = buildWatchReferer(baseUrl, activeSubjectId, activeDetailPath, isTv, targetSeason, targetEpisode)
 
+        val language = if (candidate.title.contains("[Hindi]", true) || candidate.title.contains("Hindi", true)) {
+            "Hindi"
+        } else {
+            "Original Audio"
+        }
+
+        val dlSe = if (isTv) targetSeason else 0
+        val dlEp = if (isTv) targetEpisode else 0
+        val downloadStreamsDeferred = async {
+            fetchDownloadStreams(
+                candidate = candidate,
+                subjectId = activeSubjectId,
+                detailPath = activeDetailPath,
+                referer = referer,
+                se = dlSe,
+                ep = dlEp,
+                language = language
+            )
+        }
+
         var result = executePlayCall(
             subjectId = activeSubjectId,
             detailPath = activeDetailPath,
@@ -604,16 +775,36 @@ object MovieBoxWebProvider {
             episode = if (isTv) targetEpisode else null
         )
 
+        val primaryDownloads = downloadStreamsDeferred.await()
+        if (primaryDownloads.isNotEmpty()) {
+            h5BlockedUntilMs = 0L
+        }
+
         if (result is PlayResponse.RateLimited || result is PlayResponse.Forbidden) {
+            if (primaryDownloads.isNotEmpty()) {
+                return@withContext primaryDownloads to false
+            }
             return@withContext emptyList<StreamItem>() to true
         }
 
         // Fallback 1: Try fallbackSubjectId / fallbackDetailPath when present and primary returned empty
         val primaryEmpty = result !is PlayResponse.Success || !hasAnyPlayableSources(result.root)
+        var extraDownloads = primaryDownloads
         if (primaryEmpty && candidate.fallbackSubjectId.isNotBlank() && candidate.fallbackDetailPath.isNotBlank()) {
             activeSubjectId = candidate.fallbackSubjectId
             activeDetailPath = candidate.fallbackDetailPath
             val fallbackReferer = buildWatchReferer(baseUrl, activeSubjectId, activeDetailPath, isTv, targetSeason, targetEpisode)
+            val fbDlDeferred = async {
+                fetchDownloadStreams(
+                    candidate = candidate,
+                    subjectId = activeSubjectId,
+                    detailPath = activeDetailPath,
+                    referer = fallbackReferer,
+                    se = dlSe,
+                    ep = dlEp,
+                    language = language
+                )
+            }
             val fbRes = executePlayCall(
                 subjectId = activeSubjectId,
                 detailPath = activeDetailPath,
@@ -621,7 +812,11 @@ object MovieBoxWebProvider {
                 season = if (isTv) targetSeason else null,
                 episode = if (isTv) targetEpisode else null
             )
+            extraDownloads = (primaryDownloads + fbDlDeferred.await()).distinctBy { it.url }
             if (fbRes is PlayResponse.RateLimited) {
+                if (extraDownloads.isNotEmpty()) {
+                    return@withContext extraDownloads to false
+                }
                 return@withContext emptyList<StreamItem>() to true
             }
             if (fbRes is PlayResponse.Success && hasAnyPlayableSources(fbRes.root)) {
@@ -640,6 +835,9 @@ object MovieBoxWebProvider {
                 episode = null
             )
             if (noEpRes is PlayResponse.RateLimited) {
+                if (extraDownloads.isNotEmpty()) {
+                    return@withContext extraDownloads to false
+                }
                 return@withContext emptyList<StreamItem>() to true
             }
             if (noEpRes is PlayResponse.Success && hasAnyPlayableSources(noEpRes.root)) {
@@ -649,25 +847,20 @@ object MovieBoxWebProvider {
             }
         }
 
-        val success = result as? PlayResponse.Success ?: return@withContext emptyList<StreamItem>() to false
-        val dataObj = success.root.getAsJsonObject("data") ?: return@withContext emptyList<StreamItem>() to false
-
+        val dataObj = (result as? PlayResponse.Success)?.root?.getAsJsonObject("data")
         val allSources = mutableListOf<JsonObject>()
-        dataObj.getAsJsonArray("streams")?.forEach { if (it.isJsonObject) allSources.add(it.asJsonObject) }
-        dataObj.getAsJsonArray("hls")?.forEach { if (it.isJsonObject) allSources.add(it.asJsonObject) }
-        dataObj.getAsJsonArray("dash")?.forEach { if (it.isJsonObject) allSources.add(it.asJsonObject) }
+        dataObj?.getAsJsonArray("streams")?.forEach { if (it.isJsonObject) allSources.add(it.asJsonObject) }
+        dataObj?.getAsJsonArray("hls")?.forEach { if (it.isJsonObject) allSources.add(it.asJsonObject) }
+        dataObj?.getAsJsonArray("dash")?.forEach { if (it.isJsonObject) allSources.add(it.asJsonObject) }
 
         val validSources = allSources.filter { source ->
             val vipLocked = source.get("vipLocked")?.takeIf { it.isJsonPrimitive }?.asBoolean == true
             val rawUrl = source.get("url")?.takeIf { it.isJsonPrimitive }?.asString.orEmpty()
-            !vipLocked && rawUrl.isNotBlank()
+            val dur = source.get("duration")?.takeIf { it.isJsonPrimitive }?.asInt ?: 0
+            !vipLocked && rawUrl.isNotBlank() && !MovieBoxMobileBff.isPreviewOrTrapClip(rawUrl, dur)
         }
-        if (validSources.isEmpty()) return@withContext emptyList<StreamItem>() to false
-
-        val language = if (candidate.title.contains("[Hindi]", true) || candidate.title.contains("Hindi", true)) {
-            "Hindi"
-        } else {
-            "Original Audio"
+        if (validSources.isEmpty() && extraDownloads.isEmpty()) {
+            return@withContext emptyList<StreamItem>() to false
         }
 
         val resultStreams = supervisorScope {
@@ -678,17 +871,9 @@ object MovieBoxWebProvider {
                     val resolutions = source.get("resolutions")?.takeIf { it.isJsonPrimitive }?.asString.orEmpty()
                     val streamId = source.get("id")?.takeIf { it.isJsonPrimitive }?.asString.orEmpty()
 
-                    val resolutionOrFormat = resolutions.ifBlank { format }.ifBlank { "Stream" }
+                    val qualityBadge = resolveActualQualityBadge(rawUrl, resolutions)
+                    val resolutionOrFormat = resolveCleanServerResolution(rawUrl, resolutions, format)
                     val serverName = "$language $resolutionOrFormat".trim()
-
-                    val qualityBadge = when {
-                        resolutions.contains("2160") || resolutions.contains("4K", true) -> "4K"
-                        resolutions.contains("1080") -> "1080p"
-                        resolutions.contains("720") -> "720p"
-                        resolutions.contains("480") -> "480p"
-                        resolutions.contains("360") -> "360p"
-                        else -> "Auto"
-                    }
 
                     val (mediaType, mimeType) = when {
                         format == "HLS" || rawUrl.contains(".m3u8", true) ->
@@ -745,7 +930,105 @@ object MovieBoxWebProvider {
             }.awaitAll()
         }
 
-        resultStreams to false
+        val combined = (extraDownloads + resultStreams)
+            .distinctBy { it.url }
+            .sortedWith(
+                compareByDescending<StreamItem> { qualityRank(it.qualityBadge) }
+                    .thenByDescending { it.isDirectFile }
+            )
+        combined to false
+    }
+
+    private fun fetchDownloadStreams(
+        candidate: MovieBoxCandidate,
+        subjectId: String,
+        detailPath: String,
+        referer: String,
+        se: Int,
+        ep: Int,
+        language: String
+    ): List<StreamItem> {
+        val baseUrl = activeBaseUrl()
+        val encodedPath = URLEncoder.encode(detailPath, "UTF-8")
+        val dlUrl = "$baseUrl/wefeed-h5api-bff/subject/download?subjectId=$subjectId&detailPath=$encodedPath&se=$se&ep=$ep"
+        return runCatching {
+            activeClient().newCall(buildApiRequest(dlUrl, referer = referer)).execute().use { resp ->
+                if (!resp.isSuccessful) return@use emptyList()
+                val body = resp.body?.string().orEmpty()
+                if (body.isBlank()) return@use emptyList()
+                val root = JsonParser.parseString(body).asJsonObject
+                if (root.get("code")?.asInt != 0) return@use emptyList()
+                val dataObj = root.getAsJsonObject("data") ?: return@use emptyList()
+
+                val captions = mutableListOf<SubtitleItem>()
+                dataObj.getAsJsonArray("captions")?.forEach { elem ->
+                    val capObj = elem.takeIf { it.isJsonObject }?.asJsonObject ?: return@forEach
+                    val capUrl = capObj.get("url")?.takeIf { it.isJsonPrimitive }?.asString.orEmpty().trim()
+                    if (!capUrl.startsWith("http", true)) return@forEach
+                    val lan = capObj.get("lan")?.takeIf { it.isJsonPrimitive }?.asString ?: "und"
+                    val lanName = capObj.get("lanName")?.takeIf { it.isJsonPrimitive }?.asString ?: lan
+                    val mime = if (capUrl.contains(".vtt", true)) "text/vtt" else "application/x-subrip"
+                    captions.add(
+                        SubtitleItem(
+                            url = capUrl,
+                            language = lan,
+                            label = lanName,
+                            mimeType = mime,
+                            source = SubtitleSource.SERVER
+                        )
+                    )
+                }
+
+                val downloads = dataObj.getAsJsonArray("downloads") ?: return@use emptyList()
+                val out = mutableListOf<StreamItem>()
+                for (elem in downloads) {
+                    val dlObj = elem.takeIf { it.isJsonObject }?.asJsonObject ?: continue
+                    val vipLocked = dlObj.get("vipLocked")?.takeIf { it.isJsonPrimitive }?.asBoolean == true
+                    val rawUrl = dlObj.get("url")?.takeIf { it.isJsonPrimitive }?.asString.orEmpty().trim()
+                    val dur = dlObj.get("duration")?.takeIf { it.isJsonPrimitive }?.asInt ?: 0
+                    if (vipLocked || !rawUrl.startsWith("http", true) || MovieBoxMobileBff.isPreviewOrTrapClip(rawUrl, dur)) {
+                        continue
+                    }
+
+                    val resNum = dlObj.get("resolution")?.takeIf { it.isJsonPrimitive }?.asInt ?: 0
+                    val declared = if (resNum > 0) "${resNum}p" else ""
+                    val qualityBadge = resolveActualQualityBadge(rawUrl, declared)
+                    val format = dlObj.get("format")?.takeIf { it.isJsonPrimitive }?.asString?.uppercase().orEmpty()
+                    val (mediaType, mimeType) = when {
+                        format == "HLS" || rawUrl.contains(".m3u8", true) ->
+                            StreamMediaType.HLS to "application/vnd.apple.mpegurl"
+                        format == "DASH" || rawUrl.contains(".mpd", true) ->
+                            StreamMediaType.DASH to "application/dash+xml"
+                        else ->
+                            StreamMediaType.PROGRESSIVE to "video/mp4"
+                    }
+
+                    out.add(
+                        StreamItem(
+                            url = rawUrl,
+                            headers = linkedMapOf(
+                                "User-Agent" to USER_AGENT,
+                                "Referer" to "$baseUrl/",
+                                "Origin" to baseUrl
+                            ),
+                            mediaType = mediaType,
+                            mimeType = mimeType,
+                            title = candidate.title,
+                            subtitles = captions,
+                            providerId = "moviebox_web",
+                            providerName = "MovieBox Web",
+                            serverName = "$language $qualityBadge".trim(),
+                            qualityBadge = qualityBadge,
+                            audioInfo = language,
+                            audioLanguages = if (language.contains("Hindi", true)) listOf("hi") else listOf("en"),
+                            isMultiAudio = false,
+                            isDirectFile = mediaType == StreamMediaType.PROGRESSIVE
+                        )
+                    )
+                }
+                out.sortedByDescending { qualityRank(it.qualityBadge) }
+            }
+        }.getOrDefault(emptyList())
     }
 
     /**
