@@ -16,6 +16,21 @@
           "sha256": "207ee2bdecfdb4dc3f0b8817b06da400299c61d4a759906123f61be196f2a5f1"
         }
       ]
+    },
+    {
+      "id": "freekz",
+      "version": 1,
+      "displayName": "Freekz StreamHub",
+      "mode": "extract",
+      "minAppVersionCode": 12,
+      "disabled": false,
+      "modules": [
+        {
+          "name": "extract",
+          "url": "https://raw.githubusercontent.com/oamsh/Zenith-Movies/master/remote_providers/freekz/extract.js",
+          "sha256": "f7f0d0ab5202d02ffd5942e499f10d31b41e05a90e5238124204f31af2231e8e"
+        }
+      ]
     }
   ]
 }

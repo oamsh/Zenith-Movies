@@ -100,8 +100,38 @@ object FreekzProvider {
         val subjectType: Int,
         val releaseDate: String,
         val corner: String,
-        val hasResource: Boolean
+        val hasResource: Boolean,
+        val durationSeconds: Int = 0
     )
+
+    internal fun isAdOrTrapClip(
+        url: String,
+        durationSeconds: Int,
+        sizeBytes: Long,
+        expectedDurationSeconds: Int = 0
+    ): Boolean {
+        val lower = url.lowercase(Locale.US)
+        if (lower.contains("/preview/") || lower.contains("/other/")) return true
+        if (durationSeconds in 1..180 && (expectedDurationSeconds <= 0 || expectedDurationSeconds > 300)) {
+            return true
+        }
+        if (sizeBytes in 1L until 5_000_000L) return true
+        return false
+    }
+
+    private fun isPlayableJsonSource(obj: JsonObject, expectedDurationSeconds: Int): Boolean {
+        val vipLocked = obj.get("vipLocked")?.takeIf { it.isJsonPrimitive }?.asBoolean == true
+        if (vipLocked) return false
+        val url = obj.get("url")?.takeIf { !it.isJsonNull }?.asString?.trim().orEmpty()
+        if (!url.startsWith("http", true)) return false
+        val dur = obj.get("duration")?.takeIf { it.isJsonPrimitive }?.let {
+            runCatching { it.asInt }.getOrDefault(0)
+        } ?: 0
+        val size = obj.get("size")?.takeIf { it.isJsonPrimitive }?.let {
+            runCatching { it.asLong }.getOrDefault(0L)
+        } ?: 0L
+        return !isAdOrTrapClip(url, dur, size, expectedDurationSeconds)
+    }
 
     internal fun parseTokenFromResponse(xUserHeader: String?, setCookieHeaders: List<String>): String {
         if (!xUserHeader.isNullOrBlank()) {
@@ -157,7 +187,10 @@ object FreekzProvider {
                     subjectType = obj.get("subjectType")?.takeIf { !it.isJsonNull }?.asInt ?: 0,
                     releaseDate = obj.get("releaseDate")?.takeIf { !it.isJsonNull }?.asString?.trim().orEmpty(),
                     corner = obj.get("corner")?.takeIf { !it.isJsonNull }?.asString?.trim().orEmpty(),
-                    hasResource = obj.get("hasResource")?.takeIf { !it.isJsonNull }?.asBoolean ?: true
+                    hasResource = obj.get("hasResource")?.takeIf { !it.isJsonNull }?.asBoolean ?: true,
+                    durationSeconds = obj.get("duration")?.takeIf { !it.isJsonNull && it.isJsonPrimitive }?.let {
+                        runCatching { it.asInt }.getOrDefault(0)
+                    } ?: 0
                 )
             )
         }
@@ -438,6 +471,8 @@ object FreekzProvider {
                     }
                     false
                 }
+            }.onFailure { err ->
+                Log.w(TAG, "Search request failed for '$query': ${err.message}")
             }.getOrDefault(false)
             if (!retryWithFreshToken) return emptyList()
         }
@@ -482,6 +517,7 @@ object FreekzProvider {
                         if (resp.isSuccessful) {
                             return raw
                         }
+                        Log.w(TAG, "Freekz GET HTTP ${resp.code} for $url")
                         if ((resp.code == 400 || resp.code == 401) && attempt == 0) {
                             invalidateToken(activeToken)
                             activeToken = fetchSessionToken(forceRefresh = true)
@@ -489,6 +525,8 @@ object FreekzProvider {
                         }
                         false
                     }
+                }.onFailure { err ->
+                    Log.w(TAG, "Freekz GET error for $url: ${err.message}")
                 }.getOrDefault(false)
                 if (!result) return null
             }
@@ -552,7 +590,7 @@ object FreekzProvider {
             val quality = when {
                 resolution >= 2160 -> "4K"
                 resolution > 0 -> "${resolution}p"
-                else -> "1080p"
+                else -> "Auto"
             }
             streams.add(
                 StreamItem(
@@ -581,14 +619,15 @@ object FreekzProvider {
                 arr?.mapNotNull { it.takeIf { e -> e.isJsonObject }?.asJsonObject }
                     ?.sortedByDescending { parseResolutionInt(it.get("resolutions")) }
                     ?.forEach { obj ->
-                        val url = obj.get("url")?.takeIf { !it.isJsonNull }?.asString?.trim().orEmpty()
+                        if (!isPlayableJsonSource(obj, cand.durationSeconds)) return@forEach
+                        val url = obj.get("url").asString.trim()
                         val res = parseResolutionInt(obj.get("resolutions"))
                         appendStream(url, res, "StreamHub")
                     }
 
                 if (streams.isEmpty()) {
-                    parseAdaptiveArray(playData?.getAsJsonArray("hls"), StreamMediaType.HLS, MimeTypes.APPLICATION_M3U8, ::appendStream)
-                    parseAdaptiveArray(playData?.getAsJsonArray("dash"), StreamMediaType.DASH, MimeTypes.APPLICATION_MPD, ::appendStream)
+                    parseAdaptiveArray(playData?.getAsJsonArray("hls"), StreamMediaType.HLS, MimeTypes.APPLICATION_M3U8, cand.durationSeconds, ::appendStream)
+                    parseAdaptiveArray(playData?.getAsJsonArray("dash"), StreamMediaType.DASH, MimeTypes.APPLICATION_MPD, cand.durationSeconds, ::appendStream)
                 }
             }
         }
@@ -601,7 +640,8 @@ object FreekzProvider {
                 arr?.mapNotNull { it.takeIf { e -> e.isJsonObject }?.asJsonObject }
                     ?.sortedByDescending { parseResolutionInt(it.get("resolution")) }
                     ?.forEach { obj ->
-                        val url = obj.get("url")?.takeIf { !it.isJsonNull }?.asString?.trim().orEmpty()
+                        if (!isPlayableJsonSource(obj, cand.durationSeconds)) return@forEach
+                        val url = obj.get("url").asString.trim()
                         val res = parseResolutionInt(obj.get("resolution"))
                         appendStream(url, res, "Fast-DL")
                     }
@@ -618,12 +658,14 @@ object FreekzProvider {
         arr: JsonArray?,
         mediaType: StreamMediaType,
         mimeType: String,
+        expectedDurationSeconds: Int,
         appendStream: (String, Int, String, StreamMediaType, String) -> Unit
     ) {
         arr?.mapNotNull { it.takeIf { e -> e.isJsonObject }?.asJsonObject }
             ?.sortedByDescending { parseResolutionInt(it.get("resolutions") ?: it.get("resolution")) }
             ?.forEach { obj ->
-                val url = obj.get("url")?.takeIf { !it.isJsonNull }?.asString?.trim().orEmpty()
+                if (!isPlayableJsonSource(obj, expectedDurationSeconds)) return@forEach
+                val url = obj.get("url").asString.trim()
                 val res = parseResolutionInt(obj.get("resolutions") ?: obj.get("resolution"))
                 appendStream(url, res, "StreamHub", mediaType, mimeType)
             }

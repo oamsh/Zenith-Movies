@@ -251,4 +251,68 @@ class FreekzProviderTest {
         val picked = FreekzProvider.selectBestCandidates(candidates, "Pushpa 2: The Rule", "2024", isTv = false, season = 1)
         assertEquals(listOf("20"), picked.map { it.subjectId })
     }
+
+    @Test
+    fun filtersOut22SecondNoticeAdClipAndReturnsRealDownloads() = runBlocking {
+        val jsonMedia = "application/json; charset=utf-8".toMediaType()
+        val fakeClient = OkHttpClient.Builder()
+            .addInterceptor(Interceptor { chain ->
+                val req = chain.request()
+                val path = req.url.encodedPath
+                fun reply(code: Int, body: String, setCookie: String? = null): Response =
+                    Response.Builder()
+                        .request(req)
+                        .protocol(Protocol.HTTP_1_1)
+                        .code(code)
+                        .message("OK")
+                        .apply { if (setCookie != null) addHeader("Set-Cookie", setCookie) }
+                        .body(body.toResponseBody(jsonMedia))
+                        .build()
+
+                when {
+                    path.endsWith("/country-code") ->
+                        reply(200, """{"code":0}""", "token=tok_endgame; Path=/")
+                    path.endsWith("/subject/search") ->
+                        reply(
+                            200,
+                            """{"code":0,"data":{"items":[{"subjectId":"4570768632724293216","title":"Avengers: Endgame [Hindi]","detailPath":"avengers-endgame-hindi-063cYYsaEr5","subjectType":1,"releaseDate":"2019-04-26","duration":10860,"corner":"Hindi","hasResource":true}]}}"""
+                        )
+                    path.endsWith("/subject/play") ->
+                        reply(
+                            200,
+                            """{"code":0,"data":{"streams":[{"format":"MP4","id":"1","url":"https://macdn.aoneroom.com/other/2026/10/10/80da52722ee7de7a4303290af6783424.mp4","resolutions":"","size":"824720","duration":23,"vipLocked":false}]}}"""
+                        )
+                    path.endsWith("/subject/download") ->
+                        reply(
+                            200,
+                            """{"code":0,"data":{"downloads":[{"format":"MP4","resolution":720,"size":"840936370","duration":5239,"vipLocked":false,"url":"https://bcdnw.hakunaymatata.com/vegamovies/98fe.mp4?sign=1"},{"format":"MP4","resolution":480,"size":"1663473572","duration":10926,"vipLocked":false,"url":"https://bcdnw.hakunaymatata.com/vegamovies/13e5.mp4?sign=2"},{"format":"MP4","resolution":1080,"size":"2717479074","duration":10871,"vipLocked":true,"url":""}],"captions":[]}}"""
+                        )
+                    else -> reply(404, """{"code":404}""")
+                }
+            })
+            .build()
+
+        ProviderCloudSupport.applyRemoteServerConfig(
+            com.oam.zenithmovies.data.remoteconfig.RemoteDefaultServersConfig(
+                providerUrls = mapOf(
+                    "freekz_api" to "https://mock.freekz.local/wefeed-h5api-bff",
+                    "freekz_host" to "mzfi.me"
+                )
+            )
+        )
+        FreekzProvider.httpClientOverrideForTest = fakeClient
+
+        val streams = FreekzProvider.extractStreams(
+            title = "Avengers: Endgame",
+            year = "2019",
+            isTv = false,
+            season = 1,
+            episode = 1
+        )
+
+        assertEquals(2, streams.size)
+        assertTrue(streams.none { it.url.contains("/other/") || it.url.contains("macdn.aoneroom.com") })
+        assertEquals(listOf("720p", "480p"), streams.map { it.qualityBadge })
+        assertEquals("Fast-DL 720p", streams[0].serverName)
+    }
 }
