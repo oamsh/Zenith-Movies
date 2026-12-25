@@ -470,4 +470,83 @@ class FreekzProviderTest {
         assertEquals(1, mp4.subtitles.size)
         assertEquals("https://subs.example/inc_en.vtt", mp4.subtitles[0].url)
     }
+
+    @Test
+    fun fetchSessionTokenDoesNotSendPersistedCookieJarTokenThatSuppressesSetCookie() = runBlocking {
+        val jsonMedia = "application/json; charset=utf-8".toMediaType()
+        val staleCookieJar = object : okhttp3.CookieJar {
+            override fun saveFromResponse(url: okhttp3.HttpUrl, cookies: List<okhttp3.Cookie>) = Unit
+            override fun loadForRequest(url: okhttp3.HttpUrl): List<okhttp3.Cookie> = listOf(
+                okhttp3.Cookie.Builder()
+                    .domain(url.host)
+                    .path("/")
+                    .name("token")
+                    .value("persisted_stale_cookie")
+                    .build()
+            )
+        }
+        val fakeClient = OkHttpClient.Builder()
+            .cookieJar(staleCookieJar)
+            .addInterceptor(Interceptor { chain ->
+                val req = chain.request()
+                val path = req.url.encodedPath
+                fun reply(code: Int, body: String, setCookie: String? = null): Response =
+                    Response.Builder()
+                        .request(req)
+                        .protocol(Protocol.HTTP_1_1)
+                        .code(code)
+                        .message("OK")
+                        .apply { if (setCookie != null) addHeader("Set-Cookie", setCookie) }
+                        .body(body.toResponseBody(jsonMedia))
+                        .build()
+
+                when {
+                    path.endsWith("/country-code") -> {
+                        val incomingCookie = req.header("Cookie").orEmpty()
+                        if (incomingCookie.contains("token=")) {
+                            reply(200, """{"code":0,"data":{"countryCode":"IN"}}""")
+                        } else {
+                            reply(200, """{"code":0,"data":{"countryCode":"IN"}}""", "token=fresh_cookie_free_tok; Path=/")
+                        }
+                    }
+                    path.endsWith("/subject/search") -> {
+                        assertEquals("Bearer fresh_cookie_free_tok", req.header("Authorization"))
+                        reply(
+                            200,
+                            """{"code":0,"data":{"items":[{"subjectId":"6391474290696802080","title":"Inception","detailPath":"inception-e1BOR6f19C7","subjectType":1,"releaseDate":"2010-07-16","duration":8880,"corner":"","hasResource":true}]}}"""
+                        )
+                    }
+                    path.endsWith("/subject/play") ->
+                        reply(
+                            200,
+                            """{"code":0,"data":{"streams":[{"format":"MP4","id":"1","url":"https://bcdnxw5.hakunaymatata.com/resource/inc720.mp4","resolutions":"720","duration":8880,"vipLocked":false}]}}"""
+                        )
+                    path.endsWith("/subject/download") ->
+                        reply(200, """{"code":0,"data":{"downloads":[],"captions":[]}}""")
+                    else -> reply(404, """{"code":404}""")
+                }
+            })
+            .build()
+
+        ProviderCloudSupport.applyRemoteServerConfig(
+            com.oam.zenithmovies.data.remoteconfig.RemoteDefaultServersConfig(
+                providerUrls = mapOf(
+                    "freekz_api" to "https://mock.freekz.local/wefeed-h5api-bff",
+                    "freekz_host" to "mzfi.me"
+                )
+            )
+        )
+        FreekzProvider.httpClientOverrideForTest = fakeClient
+
+        val streams = FreekzProvider.extractStreams(
+            title = "Inception",
+            year = "2010",
+            isTv = false,
+            season = 1,
+            episode = 1
+        )
+
+        assertEquals(1, streams.size)
+        assertEquals("720p", streams[0].qualityBadge)
+    }
 }

@@ -580,16 +580,72 @@ function hasAnyPlayableSource(dataObj, expectedDurationSec) {
   return false;
 }
 
-async function fetchSessionToken(apiBase, host, hostCrypto) {
+const TOKEN_KV_KEY = "session_token_v1";
+const TOKEN_TTL_MS = 50 * 60 * 1000;
+
+async function readCookieTokenFromContext(ctx, url) {
+  if (!ctx || typeof ctx.getCookies !== "function" || !url) return "";
+  try {
+    const cookies = await ctx.getCookies(url);
+    if (!cookies || typeof cookies !== "object") return "";
+    const tok = String(cookies.token || "").trim();
+    return tok;
+  } catch {
+    return "";
+  }
+}
+
+async function persistKvToken(ctx, token) {
+  if (!token || !ctx?.kvStore || typeof ctx.kvStore.set !== "function") return;
+  try {
+    await ctx.kvStore.set(TOKEN_KV_KEY, JSON.stringify({ token, expiresAtMs: Date.now() + TOKEN_TTL_MS }));
+  } catch {
+    // non-fatal
+  }
+}
+
+async function fetchSessionToken(apiBase, host, hostCrypto, ctx, forceRefresh = false) {
+  if (!forceRefresh && ctx?.kvStore && typeof ctx.kvStore.get === "function") {
+    try {
+      const raw = await ctx.kvStore.get(TOKEN_KV_KEY);
+      if (raw) {
+        const parsed = JSON.parse(String(raw));
+        if (parsed && parsed.token && Number(parsed.expiresAtMs || 0) > Date.now() + 60_000) {
+          return String(parsed.token).trim();
+        }
+      }
+    } catch {
+      // ignore corrupted kv entry
+    }
+  } else if (forceRefresh && ctx?.kvStore && typeof ctx.kvStore.delete === "function") {
+    try {
+      await ctx.kvStore.delete(TOKEN_KV_KEY);
+    } catch {
+      // ignore
+    }
+  }
+
   const epochSec = Math.floor(Date.now() / 1000);
   const rev = String(epochSec).split("").reverse().join("");
   const hex = await hostCrypto.md5(rev, { outputEncoding: "hex" });
   const clientToken = `${epochSec},${hex}`;
 
-  const endpoints = ["/country-code", "/vip/brief-info", `/home?host=${encodeURIComponent(host)}`];
-  for (const ep of endpoints) {
+  const tokenUrls = [
+    `${apiBase}/country-code`,
+    `${apiBase}/vip/brief-info`,
+    `${apiBase}/home?host=${encodeURIComponent(host)}`,
+  ];
+  const altHostBases = [`https://${host}/wefeed-h5api-bff`, "https://h5.aoneroom.com/wefeed-h5api-bff"];
+  for (const altBase of altHostBases) {
+    if (!altBase.startsWith(apiBase)) {
+      tokenUrls.push(`${altBase}/country-code`);
+    }
+  }
+
+  let jarFallbackToken = "";
+  for (const url of tokenUrls) {
     try {
-      const resp = await fetch(`${apiBase}${ep}`, {
+      const resp = await fetch(url, {
         method: "GET",
         headers: {
           Accept: "application/json, text/plain, */*",
@@ -603,17 +659,47 @@ async function fetchSessionToken(apiBase, host, hostCrypto) {
           "X-Vip-Restrict": "0",
         },
       });
-      if (!resp.ok) continue;
+      if (!resp.ok) {
+        console.warn(`[freekz] token endpoint ${url} returned HTTP ${resp.status}`);
+        continue;
+      }
       const tok = parseTokenFromResponse(resp.rawHeaders);
-      if (tok) return tok;
-    } catch {
-      // try next
+      if (tok) {
+        await persistKvToken(ctx, tok);
+        return tok;
+      }
+      // On Android, OkHttp's CookieJar persists `token` for `h5-api.aoneroom.com` and injects it
+      // into subsequent `/country-code` requests, causing the server to omit `Set-Cookie`.
+      // Fall back to reading the jar token (unless forceRefresh requested a fresh token).
+      if (!forceRefresh && !jarFallbackToken) {
+        jarFallbackToken =
+          (await readCookieTokenFromContext(ctx, url)) ||
+          (await readCookieTokenFromContext(ctx, apiBase)) ||
+          (await readCookieTokenFromContext(ctx, `https://${host}/`));
+        if (jarFallbackToken) {
+          await persistKvToken(ctx, jarFallbackToken);
+          return jarFallbackToken;
+        }
+      }
+    } catch (err) {
+      console.warn(`[freekz] token endpoint ${url} failed: ${err?.message || err}`);
     }
   }
+
+  if (jarFallbackToken) return jarFallbackToken;
+  const finalJarTok =
+    (await readCookieTokenFromContext(ctx, `${apiBase}/country-code`)) ||
+    (await readCookieTokenFromContext(ctx, apiBase)) ||
+    (await readCookieTokenFromContext(ctx, `https://${host}/`));
+  if (finalJarTok) {
+    await persistKvToken(ctx, finalJarTok);
+    return finalJarTok;
+  }
+  console.warn("[freekz] unable to acquire session token from any endpoint or cookie jar");
   return "";
 }
 
-async function searchSubjects(apiBase, host, tokenState, query, hostCrypto) {
+async function searchSubjects(apiBase, host, tokenState, query, hostCrypto, ctx) {
   const encoded = encodeURIComponent(query);
   const payload = JSON.stringify({ keyword: query, page: 1, perPage: 15, subjectType: 0 });
 
@@ -654,19 +740,21 @@ async function searchSubjects(apiBase, host, tokenState, query, hostCrypto) {
           }));
       }
       if ((resp.status === 400 || resp.status === 401) && attempt === 0) {
-        tokenState.token = await fetchSessionToken(apiBase, host, hostCrypto);
+        tokenState.token = await fetchSessionToken(apiBase, host, hostCrypto, ctx, true);
         if (!tokenState.token) return [];
         continue;
       }
+      console.warn(`[freekz] search failed HTTP ${resp.status} for query="${query}"`);
       return [];
-    } catch {
+    } catch (err) {
+      console.warn(`[freekz] search error for query="${query}": ${err?.message || err}`);
       return [];
     }
   }
   return [];
 }
 
-async function fetchCandidateStreams(apiBase, host, tokenState, cand, mediaTitle, releaseYear, isTv, season, episode, hostCrypto) {
+async function fetchCandidateStreams(apiBase, host, tokenState, cand, mediaTitle, releaseYear, isTv, season, episode, hostCrypto, ctx) {
   const se = isTv ? Math.max(1, Number(season || 1)) : 0;
   const ep = isTv ? Math.max(1, Number(episode || 1)) : 0;
   const dp = cand.detailPath ? `&detailPath=${encodeURIComponent(cand.detailPath)}` : "";
@@ -695,7 +783,7 @@ async function fetchCandidateStreams(apiBase, host, tokenState, cand, mediaTitle
         const resp = await fetch(url, { method: "GET", headers: hdrs });
         if (resp.ok) return await resp.json();
         if ((resp.status === 400 || resp.status === 401) && attempt === 0) {
-          tokenState.token = await fetchSessionToken(apiBase, host, hostCrypto);
+          tokenState.token = await fetchSessionToken(apiBase, host, hostCrypto, ctx, true);
           if (!tokenState.token) return null;
           continue;
         }
@@ -902,13 +990,13 @@ exports.extractStreams = async function extractStreams(args) {
   const season = Number(args?.season || 1);
   const episode = Number(args?.episode || 1);
 
-  const token = await fetchSessionToken(apiBase, host, hostCrypto);
+  const token = await fetchSessionToken(apiBase, host, hostCrypto, ctx, false);
   if (!token) return [];
   const tokenState = { token };
 
   let selected = [];
   for (const query of buildSearchQueries(title)) {
-    const items = await searchSubjects(apiBase, host, tokenState, query, hostCrypto);
+    const items = await searchSubjects(apiBase, host, tokenState, query, hostCrypto, ctx);
     selected = selectBestCandidates(items, title, year, isTv, season);
     if (selected.length > 0) break;
   }
@@ -916,7 +1004,7 @@ exports.extractStreams = async function extractStreams(args) {
 
   const nested = await Promise.all(
     selected.map((cand) =>
-      fetchCandidateStreams(apiBase, host, tokenState, cand, title, year, isTv, season, episode, hostCrypto)
+      fetchCandidateStreams(apiBase, host, tokenState, cand, title, year, isTv, season, episode, hostCrypto, ctx)
     )
   );
 

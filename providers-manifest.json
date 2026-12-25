@@ -19,7 +19,7 @@
     },
     {
       "id": "freekz",
-      "version": 2,
+      "version": 3,
       "displayName": "Freekz StreamHub",
       "mode": "extract",
       "minAppVersionCode": 12,
@@ -28,7 +28,7 @@
         {
           "name": "extract",
           "url": "https://raw.githubusercontent.com/oamsh/Zenith-Movies/master/remote_providers/freekz/extract.js",
-          "sha256": "d08d209f8c22ee045b6acba5756e1a2eaf899e6d7a7befabcb5e642abaaac885"
+          "sha256": "ddf213571e00f263bf80eb162572502a456379a6fa5d823ea3ebe8301544c1a0"
         }
       ]
     }

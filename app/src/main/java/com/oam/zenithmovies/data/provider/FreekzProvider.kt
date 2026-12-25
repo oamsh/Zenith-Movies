@@ -397,6 +397,9 @@ object FreekzProvider {
             }
             val host = nativeHost()
             val clientToken = generateClientToken()
+            // Avoid sending a previously persisted `token` cookie on `/country-code` (etc.),
+            // otherwise the server omits `Set-Cookie` and leaves `parseTokenFromResponse` empty.
+            val cookieFreeClient = client().newBuilder().cookieJar(CookieJar.NO_COOKIES).build()
             for (endpointPattern in TOKEN_ENDPOINTS) {
                 val path = if (endpointPattern.contains("%s")) {
                     endpointPattern.format(Locale.US, host)
@@ -416,7 +419,7 @@ object FreekzProvider {
                         .header("X-No-High-Risk-Restrict", "0")
                         .header("X-Vip-Restrict", "0")
                         .build()
-                    client().newCall(req).execute().use { resp ->
+                    cookieFreeClient.newCall(req).execute().use { resp ->
                         if (!resp.isSuccessful) {
                             Log.w(TAG, "Token endpoint $path returned HTTP ${resp.code}")
                             return@use ""
@@ -430,6 +433,18 @@ object FreekzProvider {
                     cachedToken = token
                     tokenExpiresAtMs = lockedNow + TOKEN_TTL_MS
                     return token
+                }
+            }
+            if (!forceRefresh) {
+                val jarToken = runCatching {
+                    com.oam.zenithmovies.core.network.CookieSyncManager.getCookie(apiBase())
+                        ?.let { Regex("""(?:^|;\s*)token=([^;\s]+)""").find(it)?.groupValues?.getOrNull(1) }
+                        .orEmpty()
+                }.getOrDefault("")
+                if (jarToken.isNotBlank()) {
+                    cachedToken = jarToken
+                    tokenExpiresAtMs = lockedNow + TOKEN_TTL_MS
+                    return jarToken
                 }
             }
             return ""
