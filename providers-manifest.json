@@ -31,6 +31,21 @@
           "sha256": "ddf213571e00f263bf80eb162572502a456379a6fa5d823ea3ebe8301544c1a0"
         }
       ]
+    },
+    {
+      "id": "zxcstream",
+      "version": 1,
+      "displayName": "ZxcStream",
+      "mode": "extract",
+      "minAppVersionCode": 12,
+      "disabled": false,
+      "modules": [
+        {
+          "name": "extract",
+          "url": "https://raw.githubusercontent.com/oamsh/Zenith-Movies/master/remote_providers/zxcstream/extract.js",
+          "sha256": "949f5c5947ff049aa760f51013b6cea814da6ede90baec0d63eade180635818a"
+        }
+      ]
     }
   ]
 }
