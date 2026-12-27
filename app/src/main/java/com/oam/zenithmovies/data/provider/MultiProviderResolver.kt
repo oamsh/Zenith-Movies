@@ -50,7 +50,7 @@ object MultiProviderResolver {
     private const val MOVIEBOX_HEDGE_DELAY_MS = 1_500L
     private const val MAX_BACKGROUND_EMBED_PROBES = 3
     private val DEFERRED_DIRECT_IDS = setOf(
-        "moviebox_web", "freekz", "vidvault", "fmovies", "vegaplay", "dulo", "zxcstream", "zenox", "castle", "cinejoy", "movy", "netout", "bingr", "seven_movies", "arrow_tv", "dahmer_tv"
+        "moviebox_web", "freekz", "vidvault", "fmovies", "vegaplay", "zxcstream", "vidrift", "cinesrc", "bingeapi", "vidsrc_mov", "castle", "cinejoy", "movy", "netout", "bingr", "seven_movies", "arrow_tv", "dahmer_tv"
     )
 
     private data class EmbedProviderSpec(
@@ -108,7 +108,8 @@ object MultiProviderResolver {
         val releaseDate: String,
         val isTv: Boolean,
         val season: Int,
-        val episode: Int
+        val episode: Int,
+        val originalLanguage: String? = null
     )
 
     private val metaClient by lazy {
@@ -472,7 +473,8 @@ object MultiProviderResolver {
                     val isAudioMatch = (wantsHindi && (item.audioInfo.contains("Hindi", ignoreCase = true) || item.audioInfo.contains("Multi", ignoreCase = true) || item.audioInfo.contains("Dual", ignoreCase = true) || item.isMultiAudio)) ||
                         (!preferredAudio.isNullOrBlank() && item.audioInfo.contains(preferredAudio, ignoreCase = true))
 
-                    val isPlayableDirect = !ProviderCloudSupport.isLowReliabilityOrNoRangeStream(item.serverName, item.url)
+                    val isPlayableDirect = item.mediaType == StreamMediaType.HLS ||
+                        !ProviderCloudSupport.isLowReliabilityOrNoRangeStream(item.serverName, item.url)
 
                     if (isServerMatch) {
                         shouldEmitFirst = true
@@ -652,19 +654,6 @@ object MultiProviderResolver {
                             onStreamFound = handleFound
                         )
                     }
-                    "dulo" -> {
-                        onStatusUpdate("Searching Dulo direct HLS mirrors...")
-                        DuloProvider.extractStreams(
-                            tmdbId = meta.tmdbId,
-                            title = meta.title,
-                            year = meta.year,
-                            imdbId = meta.imdbId,
-                            isTv = meta.isTv,
-                            season = meta.season,
-                            episode = meta.episode,
-                            onStreamFound = handleFound
-                        )
-                    }
                     "zxcstream" -> {
                         onStatusUpdate("Searching ZxcStream 4K & Multi-Audio servers...")
                         ZxcStreamProvider.extractStreams(
@@ -678,15 +667,52 @@ object MultiProviderResolver {
                             onStreamFound = handleFound
                         )
                     }
-                    "zenox" -> {
-                        onStatusUpdate("Searching Zenox 4K & Multi-Audio servers...")
-                        ZenoxProvider.extractStreams(
+                    "vidrift" -> {
+                        onStatusUpdate("Searching VidRift multi-lane 1080p & multi-audio servers...")
+                        VidRiftProvider.extractStreams(
                             tmdbId = meta.tmdbId,
                             title = meta.title,
                             isTv = meta.isTv,
                             season = meta.season,
                             episode = meta.episode,
-                            year = meta.year,
+                            originalLanguage = meta.originalLanguage,
+                            onStreamFound = handleFound
+                        )
+                    }
+                    "cinesrc" -> {
+                        onStatusUpdate("Searching CineSrc Nebula & multi-server HLS...")
+                        CineSrcProvider.extractStreams(
+                            tmdbId = meta.tmdbId,
+                            title = meta.title,
+                            isTv = meta.isTv,
+                            season = meta.season,
+                            episode = meta.episode,
+                            originalLanguage = meta.originalLanguage,
+                            onStreamFound = handleFound
+                        )
+                    }
+                    "bingeapi" -> {
+                        onStatusUpdate("Searching BingeAPI 4K & multi-audio servers...")
+                        BingeApiProvider.extractStreams(
+                            tmdbId = meta.tmdbId,
+                            title = meta.title,
+                            isTv = meta.isTv,
+                            season = meta.season,
+                            episode = meta.episode,
+                            originalLanguage = meta.originalLanguage,
+                            onStreamFound = handleFound
+                        )
+                    }
+                    "vidsrc_mov" -> {
+                        onStatusUpdate("Searching VidSrc.mov 1080p adaptive streams...")
+                        VidSrcMovProvider.extractStreams(
+                            tmdbId = meta.tmdbId,
+                            title = meta.title,
+                            isTv = meta.isTv,
+                            season = meta.season,
+                            episode = meta.episode,
+                            imdbId = meta.imdbId,
+                            originalLanguage = meta.originalLanguage,
                             onStreamFound = handleFound
                         )
                     }
@@ -1062,6 +1088,164 @@ object MultiProviderResolver {
         onStreamFound = onStreamFound
     )
 
+    /**
+     * Resolves download streams exclusively from **HDHub4u** (`hdhub4u`) using download-mode
+     * extraction (480p / 720p / 1080p / 4K + multi-mirror preservation) and caches non-empty
+     * results per `(tmdbId, isTv, season, episode)` in [StreamCacheManager].
+     */
+    suspend fun resolveDownloadPrimaryHdhub4u(
+        tmdbId: Int,
+        initialTitle: String,
+        isTv: Boolean,
+        season: Int,
+        episode: Int,
+        imdbId: String? = null,
+        releaseYear: String? = null,
+        preferredAudio: String? = null,
+        onStreamsUpdated: (List<StreamItem>) -> Unit = {}
+    ): List<StreamItem> = withContext(Dispatchers.IO) {
+        if (tmdbId > 0) {
+            val cached = StreamCacheManager.getDownloadPrimary(tmdbId, isTv, season, episode)
+            if (!cached.isNullOrEmpty()) {
+                val sortedCached = sortStreams(cached, preferredAudio = preferredAudio)
+                onStreamsUpdated(sortedCached)
+                return@withContext sortedCached
+            }
+        }
+
+        val resolvedMeta = if (imdbId.isNullOrBlank() || releaseYear.isNullOrBlank()) {
+            metadataResolverOverrideForTest?.invoke(tmdbId, initialTitle, isTv, season, episode)
+                ?: resolveMediaMetadata(tmdbId, initialTitle, isTv, season, episode)
+        } else {
+            null
+        }
+
+        val effectiveTitle = resolvedMeta?.title?.takeIf { it.isNotBlank() } ?: initialTitle
+            .replace(Regex("""\s*-\s*S\d+E\d+.*"""), "")
+            .replace(Regex("""\s*\([S\d:E\d\s-]+\).*"""), "")
+            .trim()
+        val effectiveImdb = imdbId?.takeIf { it.isNotBlank() } ?: resolvedMeta?.imdbId.orEmpty()
+        val effectiveYear = releaseYear?.takeIf { it.isNotBlank() } ?: resolvedMeta?.year.orEmpty()
+
+        val collected = mutableListOf<StreamItem>()
+        val seenUrls = mutableSetOf<String>()
+        val lock = Any()
+
+        val handleFound: (StreamItem) -> Unit = { item ->
+            if (item.url.startsWith("http", ignoreCase = true)) {
+                val snapshot = synchronized(lock) {
+                    if (seenUrls.add(item.url)) {
+                        collected.add(item)
+                        sortStreams(collected.toList(), preferredAudio = preferredAudio)
+                    } else {
+                        null
+                    }
+                }
+                if (snapshot != null) {
+                    onStreamsUpdated(snapshot)
+                }
+            }
+        }
+
+        val extracted = try {
+            val override = hdHubExtractorOverrideForTest
+            if (override != null) {
+                override(effectiveImdb, effectiveTitle, effectiveYear, isTv, season, episode, handleFound)
+            } else {
+                HdHub4uProvider.extractStreams(
+                    imdbId = effectiveImdb,
+                    title = effectiveTitle,
+                    year = effectiveYear,
+                    isTv = isTv,
+                    season = season,
+                    episode = episode,
+                    downloadMode = true,
+                    onStreamFound = handleFound
+                )
+            }
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (e: Exception) {
+            Log.w(TAG, "HDHub4u download-primary resolution failed for '$effectiveTitle': ${e.message}")
+            emptyList()
+        }
+
+        extracted.forEach(handleFound)
+        val finalSorted = synchronized(lock) {
+            sortStreams(collected.toList(), preferredAudio = preferredAudio)
+        }
+        if (tmdbId > 0 && finalSorted.isNotEmpty()) {
+            StreamCacheManager.putDownloadPrimary(tmdbId, isTv, season, episode, finalSorted)
+        }
+        finalSorted
+    }
+
+    /**
+     * Explicit download fallback used when the user clicks the Fallback Providers action
+     * inside the Download menu (e.g., when HDHub4u lacks a title, quality, or working mirror).
+     */
+    suspend fun resolveDownloadFallback(
+        tmdbId: Int,
+        initialTitle: String,
+        isTv: Boolean,
+        season: Int,
+        episode: Int,
+        imdbId: String? = null,
+        releaseYear: String? = null,
+        preferredAudio: String? = null,
+        existingStreams: List<StreamItem> = emptyList(),
+        onStreamsUpdated: (List<StreamItem>) -> Unit = {}
+    ): List<StreamItem> = withContext(Dispatchers.IO) {
+        val seedList = buildList {
+            if (tmdbId > 0) {
+                StreamCacheManager.getDownloadFallback(tmdbId, isTv, season, episode)?.let { addAll(it) }
+                StreamCacheManager.get(tmdbId, isTv, season, episode)?.let { addAll(it) }
+            }
+            addAll(existingStreams)
+        }
+            .filter {
+                it.url.startsWith("http", ignoreCase = true) &&
+                    !it.providerId.equals("hdhub4u", ignoreCase = true)
+            }
+            .distinctBy { it.url }
+
+        if (seedList.isNotEmpty()) {
+            val sortedSeed = sortStreams(seedList, preferredAudio = preferredAudio)
+            if (tmdbId > 0) {
+                StreamCacheManager.putDownloadFallback(tmdbId, isTv, season, episode, sortedSeed)
+            }
+            onStreamsUpdated(sortedSeed)
+            return@withContext sortedSeed
+        }
+
+        val resolved = resolveAllStreams(
+            tmdbId = tmdbId,
+            initialTitle = initialTitle,
+            isTv = isTv,
+            season = season,
+            episode = episode,
+            imdbId = imdbId,
+            releaseYear = releaseYear,
+            preferredAudio = preferredAudio,
+            includeBackgroundEmbeds = false,
+            allowWafPrompt = false,
+            bypassOttMirrorMode = true,
+            onFirstStream = {},
+            onStreamsUpdated = { updated ->
+                val nonHdhub = updated.filter { !it.providerId.equals("hdhub4u", ignoreCase = true) }
+                if (nonHdhub.isNotEmpty()) {
+                    onStreamsUpdated(nonHdhub)
+                }
+            }
+        ).filter { !it.providerId.equals("hdhub4u", ignoreCase = true) }
+
+        val finalSorted = sortStreams(resolved, preferredAudio = preferredAudio)
+        if (tmdbId > 0 && finalSorted.isNotEmpty()) {
+            StreamCacheManager.putDownloadFallback(tmdbId, isTv, season, episode, finalSorted)
+        }
+        finalSorted
+    }
+
     internal fun clearEmbedProbeState(tmdbId: Int, isTv: Boolean, season: Int, episode: Int) {
         val key = StreamCacheManager.makeKey(tmdbId, isTv, season, episode)
         checkedEmbedProviders.remove(key)
@@ -1089,9 +1273,11 @@ object MultiProviderResolver {
         VidVaultProvider.resetForTest()
         FMoviesProvider.resetForTest()
         VegaPlayProvider.resetForTest()
-        DuloProvider.resetForTest()
         ZxcStreamProvider.resetForTest()
-        ZenoxProvider.resetForTest()
+        VidRiftProvider.resetForTest()
+        CineSrcProvider.resetForTest()
+        BingeApiProvider.resetForTest()
+        VidSrcMovProvider.resetForTest()
         CastleProvider.resetForTest()
         CinejoyProvider.resetForTest()
         MovyProvider.resetForTest()
@@ -1231,6 +1417,7 @@ object MultiProviderResolver {
         var effectiveTmdbId = tmdbId
         var imdbId = ""
         var releaseDate = ""
+        var originalLanguage: String? = null
 
         if (effectiveTmdbId <= 0 && cleanTitle.isNotBlank()) {
             try {
@@ -1242,6 +1429,7 @@ object MultiProviderResolver {
                         effectiveTmdbId = best.id
                         if (best.name.isNotBlank()) cleanTitle = best.name
                         releaseDate = best.firstAirDate.orEmpty()
+                        originalLanguage = best.originalLanguage?.takeIf { it.isNotBlank() }
                     }
                 } else {
                     val movieResults = TmdbApiService.instance.searchMovies(query = cleanTitle).results
@@ -1251,6 +1439,7 @@ object MultiProviderResolver {
                         effectiveTmdbId = best.id
                         if (best.title.isNotBlank()) cleanTitle = best.title
                         releaseDate = best.releaseDate.orEmpty()
+                        originalLanguage = best.originalLanguage?.takeIf { it.isNotBlank() }
                     }
                 }
             } catch (_: Exception) {}
@@ -1263,10 +1452,12 @@ object MultiProviderResolver {
                     val details = TmdbApiService.instance.getTvDetails(effectiveTmdbId)
                     if (details.name.isNotBlank()) cleanTitle = details.name
                     if (releaseDate.isBlank()) releaseDate = details.firstAirDate.orEmpty()
+                    if (originalLanguage.isNullOrBlank()) originalLanguage = details.originalLanguage?.takeIf { it.isNotBlank() }
                 } else {
                     val details = TmdbApiService.instance.getMovieDetails(effectiveTmdbId)
                     if (details.title.isNotBlank()) cleanTitle = details.title
                     if (releaseDate.isBlank()) releaseDate = details.releaseDate.orEmpty()
+                    if (originalLanguage.isNullOrBlank()) originalLanguage = details.originalLanguage?.takeIf { it.isNotBlank() }
                 }
             } catch (_: Exception) {}
         }
@@ -1308,6 +1499,9 @@ object MultiProviderResolver {
                         if (imdbId.isBlank()) {
                             imdbId = json.optJSONObject("external_ids")?.optString("imdb_id").orEmpty()
                         }
+                        if (originalLanguage.isNullOrBlank()) {
+                            originalLanguage = json.optString("original_language").takeIf { it.isNotBlank() }
+                        }
                     }
                 }
             } catch (_: Exception) {}
@@ -1322,7 +1516,8 @@ object MultiProviderResolver {
             releaseDate = releaseDate,
             isTv = isTv,
             season = season,
-            episode = episode
+            episode = episode,
+            originalLanguage = originalLanguage
         )
     }
 }

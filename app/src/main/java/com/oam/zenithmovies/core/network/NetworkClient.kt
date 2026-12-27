@@ -88,7 +88,8 @@ object NetworkClient {
         headers: Map<String, String>,
         telemetryContext: MediaTelemetryContext? = null,
         preferIpv4Dns: Boolean = false,
-        useSystemDns: Boolean = false
+        useSystemDns: Boolean = false,
+        extraInterceptors: List<Interceptor> = emptyList()
     ): OkHttpClient {
         val cookieHeader = headers.entries.firstOrNull { it.key.equals("Cookie", ignoreCase = true) }?.value.orEmpty()
         val hasExplicitSessionCookies = preferIpv4Dns ||
@@ -120,6 +121,7 @@ object NetworkClient {
             }
             builder.addInterceptor(headerInterceptor)
         }
+        extraInterceptors.forEach { builder.addInterceptor(it) }
         return builder.build()
     }
 }

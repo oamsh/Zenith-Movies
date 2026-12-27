@@ -139,6 +139,42 @@ object ProviderHealthInspector {
 
         return when (normalizedId) {
             "vidy", "vidlink", "vidfast" -> inspectEmbedProvider(providerId, normalizedId, startNs)
+            "bingeapi" -> {
+                val preCooldown = BingeApiProvider.getRemainingRateLimitCooldownSec()
+                if (preCooldown > 0L) {
+                    val mins = kotlin.math.ceil(preCooldown / 60.0).toInt().coerceAtLeast(1)
+                    return ProviderHealthReport(
+                        providerId = providerId,
+                        status = ProviderHealthStatus.OFFLINE,
+                        latencyMs = elapsedMs(),
+                        streamCount = 0,
+                        detail = "Play limit reached • retry in ~${mins}m"
+                    )
+                }
+                val report = inspectStreamProvider(
+                    providerId = providerId,
+                    timeoutMs = DIRECT_TIMEOUT_MS,
+                    startNs = startNs
+                ) { onFound ->
+                    BingeApiProvider.extractStreams(
+                        tmdbId = REFERENCE_TMDB_ID,
+                        title = REFERENCE_TITLE,
+                        isTv = false,
+                        season = 1,
+                        episode = 1,
+                        originalLanguage = "en",
+                        singleServerOnly = true,
+                        onStreamFound = onFound
+                    )
+                }
+                val postCooldown = BingeApiProvider.getRemainingRateLimitCooldownSec()
+                if (report.status == ProviderHealthStatus.OFFLINE && postCooldown > 0L) {
+                    val mins = kotlin.math.ceil(postCooldown / 60.0).toInt().coerceAtLeast(1)
+                    report.copy(detail = "Play limit reached • retry in ~${mins}m")
+                } else {
+                    report
+                }
+            }
             "vegamovies", "hdhub4u", "moviesmod" -> {
                 val report = inspectStreamProvider(
                     providerId = providerId,
@@ -258,16 +294,6 @@ object ProviderHealthInspector {
                         episode = 1,
                         onStreamFound = onFound
                     )
-                    "dulo" -> DuloProvider.extractStreams(
-                        tmdbId = REFERENCE_TMDB_ID,
-                        title = REFERENCE_TITLE,
-                        year = REFERENCE_YEAR,
-                        imdbId = REFERENCE_IMDB_ID,
-                        isTv = false,
-                        season = 1,
-                        episode = 1,
-                        onStreamFound = onFound
-                    )
                     "zxcstream" -> ZxcStreamProvider.extractStreams(
                         tmdbId = REFERENCE_TMDB_ID,
                         title = REFERENCE_TITLE,
@@ -278,13 +304,32 @@ object ProviderHealthInspector {
                         episode = 1,
                         onStreamFound = onFound
                     )
-                    "zenox" -> ZenoxProvider.extractStreams(
+                    "vidrift" -> VidRiftProvider.extractStreams(
                         tmdbId = REFERENCE_TMDB_ID,
                         title = REFERENCE_TITLE,
                         isTv = false,
                         season = 1,
                         episode = 1,
-                        year = REFERENCE_YEAR,
+                        originalLanguage = "en",
+                        onStreamFound = onFound
+                    )
+                    "cinesrc" -> CineSrcProvider.extractStreams(
+                        tmdbId = REFERENCE_TMDB_ID,
+                        title = REFERENCE_TITLE,
+                        isTv = false,
+                        season = 1,
+                        episode = 1,
+                        originalLanguage = "en",
+                        onStreamFound = onFound
+                    )
+                    "vidsrc_mov" -> VidSrcMovProvider.extractStreams(
+                        tmdbId = REFERENCE_TMDB_ID,
+                        title = REFERENCE_TITLE,
+                        isTv = false,
+                        season = 1,
+                        episode = 1,
+                        imdbId = REFERENCE_IMDB_ID,
+                        originalLanguage = "en",
                         onStreamFound = onFound
                     )
                     "seven_movies" -> SevenMoviesProvider.extractStreams(

@@ -4,10 +4,12 @@ import android.Manifest
 import android.app.ActivityManager
 import android.content.Context
 import android.content.Intent
+import android.content.pm.ActivityInfo
 import android.content.pm.PackageManager
 import android.os.Build
 import android.os.Bundle
 import androidx.activity.ComponentActivity
+import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
@@ -46,6 +48,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
         CookieSyncManager.initialize()
         enableEdgeToEdge()
 
@@ -62,8 +65,30 @@ class MainActivity : ComponentActivity() {
                 .collectAsState()
             val remoteAccent = remoteConfigState.value.resolvedAccentColor()
             ZenithMoviesTheme(accentColorOverride = remoteAccent) {
-                val themeAccent = com.oam.zenithmovies.ui.theme.ZenithTheme.colors.accent
-                val perfModeActive = com.oam.zenithmovies.ui.theme.ZenithTheme.colors.performanceMode
+                val zenithColors = com.oam.zenithmovies.ui.theme.ZenithTheme.colors
+                val themeAccent = zenithColors.accent
+                val perfModeActive = zenithColors.performanceMode
+                val isDarkTheme = zenithColors.isDark
+                LaunchedEffect(isDarkTheme) {
+                    enableEdgeToEdge(
+                        statusBarStyle = if (isDarkTheme) {
+                            SystemBarStyle.dark(android.graphics.Color.TRANSPARENT)
+                        } else {
+                            SystemBarStyle.light(
+                                android.graphics.Color.TRANSPARENT,
+                                android.graphics.Color.TRANSPARENT
+                            )
+                        },
+                        navigationBarStyle = if (isDarkTheme) {
+                            SystemBarStyle.dark(android.graphics.Color.TRANSPARENT)
+                        } else {
+                            SystemBarStyle.light(
+                                android.graphics.Color.TRANSPARENT,
+                                android.graphics.Color.TRANSPARENT
+                            )
+                        }
+                    )
+                }
                 LaunchedEffect(perfModeActive) {
                     com.oam.zenithmovies.core.display.DisplayRefreshManager.applyUiRefreshCap(
                         this@MainActivity,

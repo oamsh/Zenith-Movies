@@ -78,6 +78,7 @@ object HdHub4uProvider {
         isTv: Boolean,
         season: Int,
         episode: Int,
+        downloadMode: Boolean = false,
         onStreamFound: (StreamItem) -> Unit = {}
     ): List<StreamItem> = withContext(Dispatchers.IO) {
         if (title.isBlank() && imdbId.isNullOrBlank()) return@withContext emptyList()
@@ -91,16 +92,18 @@ object HdHub4uProvider {
         val collected = mutableListOf<StreamItem>()
         val seenUrls = mutableSetOf<String>()
         val lock = Any()
+        val maxPostLinks = if (downloadMode) 12 else 8
+        val maxCollected = if (downloadMode) 28 else 14
 
         for ((hitIdx, hit) in hits.take(3).withIndex()) {
             val postHtml = fetchHtml(hit.url, referer = "$baseUrl/", withHdbCookie = true) ?: continue
             val isEpisodeFlow = isTv && episode > 0
             val rawLinks = if (isEpisodeFlow) {
-                extractTvReleaseLinks(postHtml, hit.url, episode, season)
+                extractTvReleaseLinks(postHtml, hit.url, episode, season, downloadMode = downloadMode)
             } else {
                 extractMovieReleaseLinks(postHtml, hit.url)
             }
-            val selectedLinks = selectDiversifiedQualityLinks(rawLinks, maxTotal = 8)
+            val selectedLinks = selectDiversifiedQualityLinks(rawLinks, maxTotal = maxPostLinks)
             if (selectedLinks.isNotEmpty()) {
                 supervisorScope {
                     selectedLinks.map { linkItem ->
@@ -112,11 +115,12 @@ object HdHub4uProvider {
                                 postUrl = hit.url,
                                 isTv = if (isEpisodeFlow) linkItem.isEpisodePack else false,
                                 episode = if (isEpisodeFlow) episode else 0,
-                                season = season
+                                season = season,
+                                downloadMode = downloadMode
                             )
                             for (stream in resolved) {
                                 val added = synchronized(lock) {
-                                    if (collected.size < 14 && seenUrls.add(stream.url)) {
+                                    if (collected.size < maxCollected && seenUrls.add(stream.url)) {
                                         collected.add(stream)
                                         true
                                     } else {
@@ -138,7 +142,7 @@ object HdHub4uProvider {
             if (synchronized(lock) { collected.isNotEmpty() } && (has4kCollected || !nextHitMightHave4k)) break
         }
 
-        Log.i(TAG, "HDHub4u extracted ${collected.size} streams for '$title'")
+        Log.i(TAG, "HDHub4u extracted ${collected.size} streams for '$title' (downloadMode=$downloadMode)")
         collected
     }
 
@@ -319,7 +323,8 @@ object HdHub4uProvider {
         html: String,
         postUrl: String,
         targetEpisode: Int,
-        targetSeason: Int
+        targetSeason: Int,
+        downloadMode: Boolean = false
     ): List<HdHubQualityLink> {
         val doc = Jsoup.parse(html)
         doc.select("script,style,nav,footer").remove()
@@ -366,6 +371,9 @@ object HdHub4uProvider {
                     val isCandidate = numInAnchor != null ||
                         href.contains("hubdrive", true) ||
                         href.contains("hubcloud", true) ||
+                        href.contains("hblinks", true) ||
+                        href.contains("hubcdn", true) ||
+                        href.contains("gadgetsweb", true) ||
                         href.contains("greenmotors", true) ||
                         href.contains("hdstream4u", true) ||
                         href.contains("4khdhub", true) ||
@@ -381,12 +389,15 @@ object HdHub4uProvider {
             }
         }
 
-        // Preserve 4K/2160p season packs & 4khdhub companion links even when 720p/1080p per-episode links exist
-        val highResPackAndCompanionLinks = extractMovieReleaseLinks(html, postUrl)
+        // Preserve 4K/2160p season packs & 4khdhub companion links (and all quality packs in downloadMode)
+        val allMovieStyleLinks = extractMovieReleaseLinks(html, postUrl)
+        val highResPackAndCompanionLinks = allMovieStyleLinks
             .filter { item ->
                 val is4khdhub = item.url.contains("4khdhub", ignoreCase = true)
                 val is4kTier = ProviderCloudSupport.qualityRank(item.qualityBadge) >= 4
-                (is4khdhub || is4kTier) && seen.add(item.url)
+                val isPackQualityTier = downloadMode &&
+                    Regex("""\b(480p|720p|1080p|2160p|4k)\b""", RegexOption.IGNORE_CASE).containsMatchIn(item.label)
+                (is4khdhub || is4kTier || isPackQualityTier) && seen.add(item.url)
             }
             .map { item ->
                 val is4khdhub = item.url.contains("4khdhub", ignoreCase = true)
@@ -400,8 +411,9 @@ object HdHub4uProvider {
             val merged = (highResPackAndCompanionLinks + epSpecific)
                 .distinctBy { it.url }
                 .sortedByDescending { ProviderCloudSupport.qualityRank(it.qualityBadge) }
+            val maxTvLinks = if (downloadMode) 12 else 8
             return if (highResPackAndCompanionLinks.isNotEmpty() && epSpecific.isNotEmpty()) {
-                selectDiversifiedQualityLinks(merged, maxTotal = 8)
+                selectDiversifiedQualityLinks(merged, maxTotal = maxTvLinks)
             } else {
                 merged
             }
@@ -447,7 +459,8 @@ object HdHub4uProvider {
         postUrl: String,
         isTv: Boolean,
         episode: Int,
-        season: Int = 1
+        season: Int = 1,
+        downloadMode: Boolean = false
     ): List<StreamItem> {
         var currentUrl = rawLink.trim()
         val streams = mutableListOf<StreamItem>()
@@ -495,18 +508,20 @@ object HdHub4uProvider {
 
             if (html.isNotBlank()) {
                 val doc = Jsoup.parse(html)
-                val directR2 = doc.selectFirst("a[href*='r2.dev'], a[href*='r2.cloudflarestorage.com']")?.attr("href")?.trim()
-                if (!directR2.isNullOrBlank() && directR2.startsWith("http")) {
-                    streams.add(
-                        ProviderCloudSupport.buildDirectStream(
-                            url = directR2,
-                            serverName = "HubCdn",
-                            title = postTitle,
-                            qualityBadge = qualityBadge,
-                            providerId = PROVIDER_ID,
-                            providerName = PROVIDER_NAME
+                doc.select("a[href*='r2.dev'], a[href*='r2.cloudflarestorage.com']").forEach { el ->
+                    val directR2 = el.attr("href").trim()
+                    if (directR2.startsWith("http")) {
+                        streams.add(
+                            ProviderCloudSupport.buildDirectStream(
+                                url = directR2,
+                                serverName = "HubCdn",
+                                title = postTitle,
+                                qualityBadge = qualityBadge,
+                                providerId = PROVIDER_ID,
+                                providerName = PROVIDER_NAME
+                            )
                         )
-                    )
+                    }
                 }
 
                 lockerTargets.addAll(
@@ -538,7 +553,7 @@ object HdHub4uProvider {
             orderedCandidates
         }
 
-        val candidates = selectDiversifiedQualityLinks(episodeFiltered, maxTotal = 6)
+        val candidates = selectDiversifiedQualityLinks(episodeFiltered, maxTotal = if (downloadMode) 10 else 6)
 
         // Unwrap HubDrive/Search-Recover intermediate pages -> HubCloud, then resolve diversified targets
         for (target in candidates) {
@@ -567,12 +582,18 @@ object HdHub4uProvider {
                 lockerUrl.contains("gdflix", true) ||
                 lockerUrl.contains("gofile.io", true)
             ) {
+                val releaseDetail = target.label.takeIf { it.isNotBlank() && !it.equals(effectiveBadge, true) }.orEmpty()
+                val candidateFullTitle = listOf(postTitle, releaseDetail, effectiveBadge)
+                    .filter { it.isNotBlank() }
+                    .joinToString(" ")
+                val declaredSize = Regex("""\b\d+(?:\.\d+)?\s*(?:GB|MB)\b""", RegexOption.IGNORE_CASE)
+                    .find(target.label)?.value.orEmpty()
                 val candidate = VegaMoviesProvider.VegaReleaseCandidate(
-                    fullTitle = "$postTitle $effectiveBadge",
+                    fullTitle = candidateFullTitle,
                     downloadUrl = lockerUrl,
                     qualityBadge = effectiveBadge,
                     audioInfo = ProviderCloudSupport.inferAudioSummary(postTitle),
-                    sizeFormatted = ""
+                    sizeFormatted = declaredSize
                 )
                 streams.addAll(
                     ProviderCloudSupport.resolveCandidateCloudStreams(

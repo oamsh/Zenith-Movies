@@ -56,7 +56,9 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.core.content.FileProvider
+import com.kyant.backdrop.backdrops.LayerBackdrop
 import com.oam.zenithmovies.streaming.diagnostics.StreamingDiagnostics
+import com.oam.zenithmovies.ui.theme.ZenithTheme
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -66,10 +68,16 @@ import java.util.Locale
 
 @Composable
 fun StreamingDiagnosticsDialog(
+    backdrop: LayerBackdrop? = null,
     onDismiss: () -> Unit
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
+    val zenithColors = ZenithTheme.colors
+    val isDark = zenithColors.isDark
+    val modalTextPrimary = if (isDark) Color.White else zenithColors.textPrimary
+    val modalTextSecondary = if (isDark) Color(0xFFB4B4C6) else zenithColors.textSecondary
+    val subCardBg = if (isDark) Color(0xFF1C1C28) else zenithColors.surfaceVariant
     val summary by StreamingDiagnostics.uiSummary.collectAsState()
     val netSnapshot = remember(summary) { StreamingDiagnostics.captureNetworkSnapshot() }
     val exportPayload = remember(summary) { StreamingDiagnostics.buildExportPayload() }
@@ -118,17 +126,20 @@ fun StreamingDiagnosticsDialog(
         }
     }
 
-    Dialog(
-        onDismissRequest = onDismiss,
-        properties = DialogProperties(usePlatformDefaultWidth = false)
+    LiquidGlassModalOverlay(
+        backdrop = backdrop,
+        onDismiss = onDismiss,
+        shape = RoundedCornerShape(22.dp),
+        overlayPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 16.dp, vertical = 20.dp),
+        blurRadius = 24.dp,
+        refractionHeight = 14.dp,
+        refractionAmount = 28.dp,
+        surfaceTint = zenithColors.glassModalTint,
+        fallbackTint = zenithColors.glassModalFallbackTint,
+        cardModifier = Modifier
+            .fillMaxWidth(0.94f)
+            .heightIn(max = 640.dp)
     ) {
-        Surface(
-            shape = RoundedCornerShape(16.dp),
-            color = Color(0xFF14141C),
-            modifier = Modifier
-                .fillMaxWidth(0.92f)
-                .heightIn(max = 640.dp)
-        ) {
             Column(
                 modifier = Modifier
                     .padding(16.dp)
@@ -141,19 +152,19 @@ fun StreamingDiagnosticsDialog(
                     Icon(
                         imageVector = Icons.Default.BugReport,
                         contentDescription = null,
-                        tint = Color(0xFFE50914),
+                        tint = zenithColors.accent,
                         modifier = Modifier.size(22.dp)
                     )
                     Spacer(modifier = Modifier.width(8.dp))
                     Text(
                         text = "Streaming Diagnostics",
-                        color = Color.White,
+                        color = modalTextPrimary,
                         fontSize = 18.sp,
                         fontWeight = FontWeight.Bold,
                         modifier = Modifier.weight(1f)
                     )
                     IconButton(onClick = onDismiss, modifier = Modifier.size(32.dp)) {
-                        Icon(Icons.Default.Close, contentDescription = "Close", tint = Color(0xFFB0B0BE))
+                        Icon(Icons.Default.Close, contentDescription = "Close", tint = modalTextSecondary)
                     }
                 }
 
@@ -165,10 +176,10 @@ fun StreamingDiagnosticsDialog(
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Column(modifier = Modifier.weight(1f)) {
-                        Text("Capture Telemetry", color = Color.White, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+                        Text("Capture Telemetry", color = modalTextPrimary, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
                         Text(
                             "Logs DNS, TLS, TTFB, throughput, buffer & switches (no credentials)",
-                            color = Color(0xFF9E9EB0),
+                            color = modalTextSecondary,
                             fontSize = 11.5.sp
                         )
                     }
@@ -177,35 +188,35 @@ fun StreamingDiagnosticsDialog(
                         onCheckedChange = { StreamingDiagnostics.setEnabled(it) },
                         colors = SwitchDefaults.colors(
                             checkedThumbColor = Color.White,
-                            checkedTrackColor = Color(0xFFE50914)
+                            checkedTrackColor = zenithColors.accent
                         )
                     )
                 }
 
-                HorizontalDivider(color = Color(0xFF262634), modifier = Modifier.padding(vertical = 10.dp))
+                HorizontalDivider(color = zenithColors.divider, modifier = Modifier.padding(vertical = 10.dp))
 
                 // Live summary box
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
                         .clip(RoundedCornerShape(10.dp))
-                        .background(Color(0xFF1C1C28))
+                        .background(subCardBg)
                         .padding(12.dp)
                 ) {
                     Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                         Text(
                             text = "Network: ${netSnapshot.networkType} (${netSnapshot.connectionStatus}) · VPN detected: ${if (netSnapshot.detectedVpnActive) "YES" else "NO"}",
-                            color = Color(0xFFD6D6E4),
+                            color = modalTextPrimary,
                             fontSize = 12.sp
                         )
                         Text(
                             text = "Recorded: ${summary.sessionCount} sessions · ${summary.httpEventCount} HTTP · ${summary.playerEventCount} Player events",
-                            color = Color(0xFFB4B4C6),
+                            color = modalTextSecondary,
                             fontSize = 12.sp
                         )
                         Text(
                             text = "Host: ${summary.activeSessionHost ?: "-"} · IP: ${summary.lastResolvedIp ?: "-"} · TTFB: ${summary.lastTtfbMs?.let { "${it}ms" } ?: "-"} · Speed: ${summary.lastThroughputMbps?.let { "$it Mbps" } ?: "-"}",
-                            color = Color(0xFF8CD9A8),
+                            color = if (isDark) Color(0xFF8CD9A8) else Color(0xFF15803D),
                             fontSize = 12.sp,
                             fontWeight = FontWeight.Medium
                         )
@@ -213,7 +224,7 @@ fun StreamingDiagnosticsDialog(
                 }
 
                 Spacer(modifier = Modifier.height(12.dp))
-                Text("Test Scenario Tag (A / B / C)", color = Color.White, fontSize = 13.5.sp, fontWeight = FontWeight.Bold)
+                Text("Test Scenario Tag (A / B / C)", color = modalTextPrimary, fontSize = 13.5.sp, fontWeight = FontWeight.Bold)
                 Spacer(modifier = Modifier.height(4.dp))
                 StreamingDiagnostics.TestScenarioTag.entries.forEach { tag ->
                     Row(
@@ -227,21 +238,21 @@ fun StreamingDiagnosticsDialog(
                         RadioButton(
                             selected = summary.scenarioTag == tag,
                             onClick = { StreamingDiagnostics.setScenarioTag(tag) },
-                            colors = RadioButtonDefaults.colors(selectedColor = Color(0xFFE50914))
+                            colors = RadioButtonDefaults.colors(selectedColor = zenithColors.accent)
                         )
-                        Text(tag.label, color = Color.White, fontSize = 13.sp)
+                        Text(tag.label, color = modalTextPrimary, fontSize = 13.sp)
                     }
                 }
 
                 Spacer(modifier = Modifier.height(8.dp))
-                Text("VPN Test Status Override", color = Color.White, fontSize = 13.5.sp, fontWeight = FontWeight.Bold)
+                Text("VPN Test Status Override", color = modalTextPrimary, fontSize = 13.5.sp, fontWeight = FontWeight.Bold)
                 Spacer(modifier = Modifier.height(4.dp))
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
                     StreamingDiagnostics.ManualVpnStatus.entries.forEach { vpn ->
                         val selected = summary.manualVpnStatus == vpn
                         Surface(
                             shape = RoundedCornerShape(8.dp),
-                            color = if (selected) Color(0xFFE50914) else Color(0xFF222230),
+                            color = if (selected) zenithColors.accent else zenithColors.chipUnselected,
                             modifier = Modifier
                                 .weight(1f)
                                 .clickable { StreamingDiagnostics.setManualVpnStatus(vpn) }
@@ -252,7 +263,7 @@ fun StreamingDiagnosticsDialog(
                                     StreamingDiagnostics.ManualVpnStatus.VPN_OFF -> "VPN OFF"
                                     StreamingDiagnostics.ManualVpnStatus.VPN_ON -> "VPN ON"
                                 },
-                                color = Color.White,
+                                color = if (selected) zenithColors.onAccent else modalTextPrimary,
                                 fontSize = 11.5.sp,
                                 fontWeight = FontWeight.SemiBold,
                                 modifier = Modifier.padding(vertical = 8.dp, horizontal = 6.dp)
@@ -263,7 +274,7 @@ fun StreamingDiagnosticsDialog(
 
                 if (exportPayload.scenarioComparison.isNotEmpty()) {
                     Spacer(modifier = Modifier.height(12.dp))
-                    Text("Scenario Comparison Summary", color = Color.White, fontSize = 13.5.sp, fontWeight = FontWeight.Bold)
+                    Text("Scenario Comparison Summary", color = modalTextPrimary, fontSize = 13.5.sp, fontWeight = FontWeight.Bold)
                     Spacer(modifier = Modifier.height(6.dp))
                     exportPayload.scenarioComparison.forEach { sc ->
                         Box(
@@ -271,19 +282,19 @@ fun StreamingDiagnosticsDialog(
                                 .fillMaxWidth()
                                 .padding(bottom = 6.dp)
                                 .clip(RoundedCornerShape(8.dp))
-                                .background(Color(0xFF1A1A24))
+                                .background(subCardBg)
                                 .padding(10.dp)
                         ) {
                             Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                                Text(sc.scenarioTag, color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                                Text(sc.scenarioTag, color = modalTextPrimary, fontSize = 12.sp, fontWeight = FontWeight.Bold)
                                 Text(
                                     "Sessions: ${sc.sessionCount} · Avg TTFB: ${sc.avgTtfbMs?.let { "${it}ms" } ?: "-"} · Avg Speed: ${sc.avgThroughputMbps?.let { "$it Mbps" } ?: "-"}",
-                                    color = Color(0xFFB8B8CA),
+                                    color = modalTextSecondary,
                                     fontSize = 11.5.sp
                                 )
                                 Text(
                                     "Stalls: ${sc.totalBufferingCount} (${sc.totalBufferingMs}ms) · IPs: ${sc.distinctResolvedIps.size} · Errors: ${if (sc.httpErrorCounts.isEmpty()) "0" else sc.httpErrorCounts}",
-                                    color = Color(0xFF9E9EB0),
+                                    color = modalTextSecondary,
                                     fontSize = 11.sp
                                 )
                             }
@@ -295,7 +306,7 @@ fun StreamingDiagnosticsDialog(
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
                     Button(
                         onClick = { shareExportFile(context, StreamingDiagnostics.ExportFormat.JSON) },
-                        colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFE50914)),
+                        colors = ButtonDefaults.buttonColors(containerColor = zenithColors.accent, contentColor = zenithColors.onAccent),
                         modifier = Modifier.weight(1f)
                     ) {
                         Icon(Icons.Default.Share, contentDescription = null, modifier = Modifier.size(16.dp))
@@ -304,7 +315,10 @@ fun StreamingDiagnosticsDialog(
                     }
                     Button(
                         onClick = { shareExportFile(context, StreamingDiagnostics.ExportFormat.CSV) },
-                        colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF2B2B3B)),
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = zenithColors.chipUnselected,
+                            contentColor = modalTextPrimary
+                        ),
                         modifier = Modifier.weight(1f)
                     ) {
                         Icon(Icons.Default.Share, contentDescription = null, modifier = Modifier.size(16.dp))
@@ -320,17 +334,17 @@ fun StreamingDiagnosticsDialog(
                         onClick = { saveJsonLauncher.launch("zenith_diag_$stamp.json") },
                         modifier = Modifier.weight(1f)
                     ) {
-                        Icon(Icons.Default.Download, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Icon(Icons.Default.Download, contentDescription = null, tint = modalTextPrimary, modifier = Modifier.size(16.dp))
                         Spacer(modifier = Modifier.width(6.dp))
-                        Text("Save JSON", color = Color.White, fontSize = 12.sp)
+                        Text("Save JSON", color = modalTextPrimary, fontSize = 12.sp)
                     }
                     OutlinedButton(
                         onClick = { saveCsvLauncher.launch("zenith_diag_$stamp.csv") },
                         modifier = Modifier.weight(1f)
                     ) {
-                        Icon(Icons.Default.Download, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Icon(Icons.Default.Download, contentDescription = null, tint = modalTextPrimary, modifier = Modifier.size(16.dp))
                         Spacer(modifier = Modifier.width(6.dp))
-                        Text("Save CSV", color = Color.White, fontSize = 12.sp)
+                        Text("Save CSV", color = modalTextPrimary, fontSize = 12.sp)
                     }
                 }
 
@@ -342,12 +356,12 @@ fun StreamingDiagnosticsDialog(
                     },
                     modifier = Modifier.fillMaxWidth()
                 ) {
-                    Icon(Icons.Default.DeleteOutline, contentDescription = null, tint = Color(0xFFFF7A7A), modifier = Modifier.size(16.dp))
+                    val clearColor = if (isDark) Color(0xFFFF7A7A) else Color(0xFFB91C1C)
+                    Icon(Icons.Default.DeleteOutline, contentDescription = null, tint = clearColor, modifier = Modifier.size(16.dp))
                     Spacer(modifier = Modifier.width(6.dp))
-                    Text("Clear Recorded Logs", color = Color(0xFFFF7A7A), fontSize = 12.sp)
+                    Text("Clear Recorded Logs", color = clearColor, fontSize = 12.sp)
                 }
             }
-        }
     }
 }
 

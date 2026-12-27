@@ -284,4 +284,27 @@ class DnsAndSecurityTest {
             AntiCensorshipDns.clearCacheForTest()
         }
     }
+
+    @Test
+    fun dnsReachabilityRankingPrefersNativeIpOverNat64WhenBothReachable() {
+        val nativeV4 = InetAddress.getByName("104.21.48.147")
+        val nat64V6 = InetAddress.getByName("64:ff9b::6815:3093")
+        val nativeSet = setOf(nativeV4)
+
+        val dualStack = AntiCensorshipDns.rankReachableAddresses(
+            addresses = listOf(nat64V6, nativeV4),
+            nativeAddresses = nativeSet
+        ) { addr ->
+            if (addr == nat64V6) 1_000_000L else 40_000_000L
+        }
+        assertEquals(listOf(nativeV4, nat64V6), dualStack)
+
+        val ipv6OnlyNetwork = AntiCensorshipDns.rankReachableAddresses(
+            addresses = listOf(nat64V6, nativeV4),
+            nativeAddresses = nativeSet
+        ) { addr ->
+            if (addr == nat64V6) 5_000_000L else null
+        }
+        assertEquals(listOf(nat64V6, nativeV4), ipv6OnlyNetwork)
+    }
 }

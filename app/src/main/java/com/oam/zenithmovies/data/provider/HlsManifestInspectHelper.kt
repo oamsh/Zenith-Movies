@@ -5,6 +5,7 @@ import com.oam.zenithmovies.streaming.model.SubtitleItem
 import com.oam.zenithmovies.streaming.model.SubtitleSource
 import com.oam.zenithmovies.streaming.player.AudioLanguageDetector
 import kotlinx.coroutines.withTimeoutOrNull
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -15,7 +16,7 @@ import java.util.Locale
 
 /**
  * Shared HTTP fetch, HLS master/variant manifest parser, and subtitle deduplication helper used by
- * direct API providers ([DuloProvider], [ZxcStreamProvider], [ZenoxProvider]).
+ * direct API providers (e.g., [ZxcStreamProvider]).
  */
 internal object HlsManifestInspectHelper {
 
@@ -383,6 +384,64 @@ internal object HlsManifestInspectHelper {
         return deduped.values.toList()
     }
 
+    private val RAW_HEADERS_CTOR by lazy {
+        val ctors = okhttp3.Headers::class.java.declaredConstructors
+        (ctors.firstOrNull { it.parameterCount == 1 } ?: ctors.first { it.parameterCount == 2 }).apply {
+            isAccessible = true
+        }
+    }
+
+    /**
+     * Builds OkHttp [okhttp3.Headers] without `Headers.Builder` / `addLenient` trimming trailing
+     * non-ASCII characters (e.g. `\u00a0` required by Vidstuck `/backend/servers/`).
+     */
+    internal fun buildRawHeaders(entries: List<Pair<String, String>>): okhttp3.Headers {
+        val hasNonAscii = entries.any { (_, v) -> v.any { it.code > 0x7E } }
+        if (!hasNonAscii) {
+            val b = okhttp3.Headers.Builder()
+            for ((k, v) in entries) b.set(k, v)
+            return b.build()
+        }
+        val namesAndValues = ArrayList<String>(entries.size * 2)
+        val seen = LinkedHashMap<String, Int>(entries.size)
+        for ((k, v) in entries) {
+            val keyLower = k.lowercase(Locale.US)
+            val existingIdx = seen[keyLower]
+            if (existingIdx != null) {
+                namesAndValues[existingIdx] = k
+                namesAndValues[existingIdx + 1] = v
+            } else {
+                seen[keyLower] = namesAndValues.size
+                namesAndValues.add(k)
+                namesAndValues.add(v)
+            }
+        }
+        val arr = namesAndValues.toTypedArray()
+        val ctor = RAW_HEADERS_CTOR
+        return if (ctor.parameterCount == 2) {
+            ctor.newInstance(arr, null) as okhttp3.Headers
+        } else {
+            ctor.newInstance(arr) as okhttp3.Headers
+        }
+    }
+
+    private val RAW_REQUEST_CTOR by lazy {
+        okhttp3.Request::class.java.declaredConstructors
+            .first { it.parameterCount == 5 }
+            .apply { isAccessible = true }
+    }
+
+    /**
+     * Constructs an OkHttp [Request] with pre-built [headers], bypassing `Request.Builder`
+     * which otherwise copies through `Headers.newBuilder()` and trims non-ASCII whitespace.
+     */
+    internal fun buildRawRequest(
+        url: okhttp3.HttpUrl,
+        method: String,
+        headers: okhttp3.Headers,
+        body: okhttp3.RequestBody?
+    ): Request = RAW_REQUEST_CTOR.newInstance(url, method, headers, body, emptyMap<Class<*>, Any>()) as Request
+
     suspend fun executeHttp(
         client: OkHttpClient,
         url: String,
@@ -393,19 +452,33 @@ internal object HlsManifestInspectHelper {
         maxBodyBytes: Int = 256 * 1024
     ): HttpPayload? = withTimeoutOrNull(timeoutMs) {
         runCatching {
-            val builder = Request.Builder()
-                .url(url)
-                .header("User-Agent", ProviderCloudSupport.DESKTOP_USER_AGENT)
+            val httpUrl = url.toHttpUrlOrNull() ?: return@runCatching null
+            val userAgent = headers.entries
+                .firstOrNull { it.key.equals("User-Agent", ignoreCase = true) }
+                ?.value
+                ?.takeIf { it.isNotBlank() }
+                ?: ProviderCloudSupport.DESKTOP_USER_AGENT
+            val orderedHeaders = ArrayList<Pair<String, String>>(headers.size + 1)
+            orderedHeaders.add("User-Agent" to userAgent)
             for ((k, v) in headers) {
                 if (!k.equals("User-Agent", ignoreCase = true)) {
-                    builder.header(k, v)
+                    orderedHeaders.add(k to v)
                 }
             }
-            if (method.equals("POST", ignoreCase = true)) {
-                val body = (jsonBody ?: "{}").toRequestBody("application/json; charset=utf-8".toMediaType())
-                builder.post(body)
+            val rawHeaders = buildRawHeaders(orderedHeaders)
+            val isPost = method.equals("POST", ignoreCase = true)
+            val body = if (isPost) {
+                (jsonBody ?: "{}").toRequestBody("application/json; charset=utf-8".toMediaType())
+            } else {
+                null
             }
-            client.newCall(builder.build()).execute().use { resp ->
+            val request = buildRawRequest(
+                url = httpUrl,
+                method = if (isPost) "POST" else "GET",
+                headers = rawHeaders,
+                body = body
+            )
+            client.newCall(request).execute().use { resp ->
                 val raw = readCappedBytes(resp.body?.byteStream(), maxBodyBytes)
                 val hdrMap = LinkedHashMap<String, String>()
                 for (name in resp.headers.names()) {

@@ -705,7 +705,11 @@ fun VideoAiEnhancementsDialog(
     onDismiss: () -> Unit
 ) {
     val context = LocalContext.current
-    val accent = ZenithTheme.colors.accent
+    val zenithColors = ZenithTheme.colors
+    val isDark = zenithColors.isDark
+    val modalTextPrimary = if (isDark) Color.White else zenithColors.textPrimary
+    val modalTextSecondary = if (isDark) Color(0xFFA8A8BE) else zenithColors.textSecondary
+    val accent = zenithColors.accent
 
     LiquidGlassModalOverlay(
         backdrop = backdrop,
@@ -734,7 +738,7 @@ fun VideoAiEnhancementsDialog(
                     Spacer(modifier = Modifier.width(8.dp))
                     Text(
                         text = "AI Video Studio",
-                        color = Color.White,
+                        color = modalTextPrimary,
                         fontSize = 17.sp,
                         fontWeight = FontWeight.Bold
                     )
@@ -750,8 +754,9 @@ fun VideoAiEnhancementsDialog(
                     },
                     size = 34.dp,
                     iconSize = 18.dp,
-                    surfaceTint = Color(0xFF1C1E2B).copy(alpha = 0.56f),
-                    fallbackTint = Color(0xFF1C1E2B).copy(alpha = 0.88f),
+                    tint = modalTextPrimary,
+                    surfaceTint = if (isDark) Color(0xFF1C1E2B).copy(alpha = 0.56f) else zenithColors.glassSurfaceTint,
+                    fallbackTint = if (isDark) Color(0xFF1C1E2B).copy(alpha = 0.88f) else zenithColors.glassFallbackTint,
                     modifier = Modifier.align(Alignment.CenterEnd)
                 )
             }
@@ -759,12 +764,12 @@ fun VideoAiEnhancementsDialog(
             if (performanceModeEnabled) {
                 Surface(
                     shape = RoundedCornerShape(10.dp),
-                    color = Color(0xFFFFB74D).copy(alpha = 0.14f),
+                    color = Color(0xFFFFB74D).copy(alpha = if (isDark) 0.14f else 0.18f),
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     Text(
                         text = "Performance Mode is ON — GPU shaders work on demand, though extra battery may be used.",
-                        color = Color(0xFFFFD180),
+                        color = if (isDark) Color(0xFFFFD180) else Color(0xFFB45309),
                         fontSize = 11.5.sp,
                         modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
                     )
@@ -811,13 +816,13 @@ fun VideoAiEnhancementsDialog(
                             Column {
                                 Text(
                                     text = "GPU Video Sharpening (CAS)",
-                                    color = Color.White,
+                                    color = modalTextPrimary,
                                     fontSize = 14.sp,
                                     fontWeight = FontWeight.Bold
                                 )
                                 Text(
                                     text = "Contrast-adaptive shader crisps 480p/720p details in real time",
-                                    color = Color(0xFFA8A8BE),
+                                    color = modalTextSecondary,
                                     fontSize = 11.sp
                                 )
                             }
@@ -851,13 +856,23 @@ fun VideoAiEnhancementsDialog(
                                     },
                                     shape = RoundedCornerShape(10.dp),
                                     isPrimaryGlass = selected,
-                                    surfaceTint = if (selected) accent.copy(alpha = 0.42f) else Color(0xFF1F2232).copy(alpha = 0.45f),
-                                    fallbackTint = if (selected) accent.copy(alpha = 0.72f) else Color(0xFF1F2232).copy(alpha = 0.85f),
+                                    surfaceTint = when {
+                                        selected && isDark -> accent.copy(alpha = 0.42f)
+                                        selected -> accent
+                                        isDark -> Color(0xFF1F2232).copy(alpha = 0.45f)
+                                        else -> zenithColors.chipUnselected
+                                    },
+                                    fallbackTint = when {
+                                        selected && isDark -> accent.copy(alpha = 0.72f)
+                                        selected -> accent
+                                        isDark -> Color(0xFF1F2232).copy(alpha = 0.85f)
+                                        else -> zenithColors.surfaceVariant
+                                    },
                                     modifier = Modifier.weight(1f)
                                 ) {
                                     Text(
                                         text = preset.label,
-                                        color = if (selected) Color.White else Color(0xFFC2C2D6),
+                                        color = if (selected) Color.White else if (isDark) Color(0xFFC2C2D6) else modalTextPrimary,
                                         fontSize = 12.sp,
                                         fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium
                                     )
@@ -908,13 +923,13 @@ fun VideoAiEnhancementsDialog(
                             Column {
                                 Text(
                                     text = "Cinema Ambilight Glow",
-                                    color = Color.White,
+                                    color = modalTextPrimary,
                                     fontSize = 14.sp,
                                     fontWeight = FontWeight.Bold
                                 )
                                 Text(
                                     text = "Samples live frame edges behind widescreen letterbox bars",
-                                    color = Color(0xFFA8A8BE),
+                                    color = modalTextSecondary,
                                     fontSize = 11.sp
                                 )
                             }
@@ -948,13 +963,23 @@ fun VideoAiEnhancementsDialog(
                                     },
                                     shape = RoundedCornerShape(10.dp),
                                     isPrimaryGlass = selected,
-                                    surfaceTint = if (selected) accent.copy(alpha = 0.42f) else Color(0xFF1F2232).copy(alpha = 0.45f),
-                                    fallbackTint = if (selected) accent.copy(alpha = 0.72f) else Color(0xFF1F2232).copy(alpha = 0.85f),
+                                    surfaceTint = when {
+                                        selected && isDark -> accent.copy(alpha = 0.42f)
+                                        selected -> accent
+                                        isDark -> Color(0xFF1F2232).copy(alpha = 0.45f)
+                                        else -> zenithColors.chipUnselected
+                                    },
+                                    fallbackTint = when {
+                                        selected && isDark -> accent.copy(alpha = 0.72f)
+                                        selected -> accent
+                                        isDark -> Color(0xFF1F2232).copy(alpha = 0.85f)
+                                        else -> zenithColors.surfaceVariant
+                                    },
                                     modifier = Modifier.weight(1f)
                                 ) {
                                     Text(
                                         text = preset.label,
-                                        color = if (selected) Color.White else Color(0xFFC2C2D6),
+                                        color = if (selected) Color.White else if (isDark) Color(0xFFC2C2D6) else modalTextPrimary,
                                         fontSize = 12.sp,
                                         fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium
                                     )

@@ -100,6 +100,8 @@ object StreamCacheManager {
     }
 
     private val providerLinkCache = ConcurrentHashMap<String, CacheEntry>()
+    private val downloadPrimaryCache = ConcurrentHashMap<String, CacheEntry>()
+    private val downloadFallbackCache = ConcurrentHashMap<String, CacheEntry>()
 
     private fun makeProviderKey(providerId: String, link: String): String =
         "${providerId.lowercase()}_${link.trim().hashCode()}"
@@ -124,11 +126,47 @@ object StreamCacheManager {
         providerLinkCache.remove(makeProviderKey(providerId, link))
     }
 
+    fun getDownloadPrimary(tmdbId: Int, isTv: Boolean, season: Int, episode: Int): List<StreamItem>? {
+        val key = makeKey(tmdbId, isTv, season, episode)
+        val entry = downloadPrimaryCache[key] ?: return null
+        if (System.currentTimeMillis() - entry.timestamp > TTL_MS) {
+            downloadPrimaryCache.remove(key)
+            return null
+        }
+        return entry.streams.filter { it.url.startsWith("http", ignoreCase = true) }
+    }
+
+    fun putDownloadPrimary(tmdbId: Int, isTv: Boolean, season: Int, episode: Int, streams: List<StreamItem>) {
+        val key = makeKey(tmdbId, isTv, season, episode)
+        val valid = streams.filter { it.url.startsWith("http", ignoreCase = true) }.distinctBy { it.url }
+        downloadPrimaryCache[key] = CacheEntry(valid)
+    }
+
+    fun getDownloadFallback(tmdbId: Int, isTv: Boolean, season: Int, episode: Int): List<StreamItem>? {
+        val key = makeKey(tmdbId, isTv, season, episode)
+        val entry = downloadFallbackCache[key] ?: return null
+        if (System.currentTimeMillis() - entry.timestamp > TTL_MS) {
+            downloadFallbackCache.remove(key)
+            return null
+        }
+        return entry.streams.filter { it.url.startsWith("http", ignoreCase = true) }.takeIf { it.isNotEmpty() }
+    }
+
+    fun putDownloadFallback(tmdbId: Int, isTv: Boolean, season: Int, episode: Int, streams: List<StreamItem>) {
+        val key = makeKey(tmdbId, isTv, season, episode)
+        val valid = streams.filter { it.url.startsWith("http", ignoreCase = true) }.distinctBy { it.url }
+        if (valid.isEmpty()) return
+        val existing = downloadFallbackCache[key]?.streams.orEmpty()
+        downloadFallbackCache[key] = CacheEntry((existing + valid).distinctBy { it.url })
+    }
+
     /**
      * Clears all cached stream URLs.
      */
     fun clear() {
         cache.clear()
         providerLinkCache.clear()
+        downloadPrimaryCache.clear()
+        downloadFallbackCache.clear()
     }
 }

@@ -186,6 +186,38 @@ class WatchProgressRepository(context: Context) {
         }
     }
 
+    /**
+     * Removes a specific Continue Watching entry (supporting both TMDB titles and provider-only posts).
+     */
+    fun clearProgressItem(item: WatchProgressItem) {
+        val targetKey = itemStorageKey(item)
+        val cleanProviderId = item.providerId?.trim()?.lowercase()?.takeIf { it.isNotBlank() }
+        val cleanPostLink = item.providerPostLink?.trim()?.takeIf { it.isNotBlank() }
+        scope.launch {
+            val currentMap = getStoredMap().toMutableMap()
+            val keysToRemove = currentMap.entries.filter { (key, existing) ->
+                key == targetKey ||
+                    (cleanProviderId != null &&
+                        cleanPostLink != null &&
+                        existing.providerId?.trim()?.lowercase() == cleanProviderId &&
+                        existing.providerPostLink?.trim() == cleanPostLink) ||
+                    (cleanProviderId == null && item.tmdbId > 0 && (
+                        (item.isTv && key.startsWith("tv_${item.tmdbId}_")) ||
+                            (!item.isTv && key == "movie_${item.tmdbId}")
+                        ))
+            }.map { it.key }
+            keysToRemove.forEach { currentMap.remove(it) }
+
+            val json = gson.toJson(currentMap)
+            prefs.edit().putString(KEY_WATCH_PROGRESS, json).apply()
+            saveToPersistentBackupFile(json)
+
+            _continueWatchingList.value = currentMap.values
+                .filter { isEligibleForContinueWatching(it) }
+                .sortedByDescending { it.updatedAt }
+        }
+    }
+
     private fun getStoredMap(): Map<String, WatchProgressItem> {
         val json = prefs.getString(KEY_WATCH_PROGRESS, null) ?: return emptyMap()
         return try {

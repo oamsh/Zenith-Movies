@@ -1,5 +1,8 @@
 package com.oam.zenithmovies.ui.screens.details
 
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.spring
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -61,13 +64,15 @@ import kotlinx.coroutines.withContext
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
-import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.shadow
 import androidx.compose.foundation.layout.fillMaxHeight
 import com.kyant.backdrop.backdrops.layerBackdrop
 import com.kyant.backdrop.backdrops.rememberLayerBackdrop
@@ -112,8 +117,16 @@ import com.oam.zenithmovies.data.repository.PlaybackServerPreferenceManager
 import com.oam.zenithmovies.streaming.model.StreamItem
 import com.oam.zenithmovies.streaming.model.StreamMediaType
 import com.oam.zenithmovies.ui.screens.player.DownloadDialog
+import com.oam.zenithmovies.ui.screens.player.InlineActionButtonsVisibility
+import com.oam.zenithmovies.ui.screens.player.InlineHeroTransitionBox
+import com.oam.zenithmovies.ui.screens.player.InlinePlayerDetailsScaffold
+import com.oam.zenithmovies.ui.screens.player.InlinePlayerSpec
+import com.oam.zenithmovies.ui.screens.player.InlinePortraitStatusBarSpacer
 import com.oam.zenithmovies.ui.screens.player.PlayerActivity
+import com.oam.zenithmovies.ui.screens.player.inlineHeroFrameModifier
+import com.oam.zenithmovies.ui.screens.player.rememberInlineHeroHeight
 import kotlinx.coroutines.joinAll
+import kotlinx.coroutines.launch
 
 @Composable
 fun MovieDetailsScreen(
@@ -334,10 +347,11 @@ fun MovieDetailsScreen(
 
     val details = movieDetails
     if (details == null) {
+        val zenithColors = ZenithTheme.colors
         Box(
             modifier = Modifier
                 .fillMaxSize()
-                .background(Color.Black)
+                .background(zenithColors.background)
                 .statusBarsPadding(),
             contentAlignment = Alignment.Center
         ) {
@@ -350,13 +364,13 @@ fun MovieDetailsScreen(
                 Icon(
                     imageVector = TablerIcons.ArrowLeft,
                     contentDescription = "Back",
-                    tint = Color.White,
+                    tint = zenithColors.textPrimary,
                     modifier = Modifier.size(24.dp)
                 )
             }
             Text(
                 text = errorMessage ?: "Movie details unavailable",
-                color = Color(0xFFA0A0B0),
+                color = zenithColors.textSecondary,
                 fontSize = 14.sp
             )
         }
@@ -417,12 +431,63 @@ fun MovieDetailsScreen(
     }
 
     val modalBackdrop = rememberLayerBackdrop()
-    Box(modifier = Modifier.fillMaxSize()) {
+    val uiScope = rememberCoroutineScope()
+    var inlinePlayerSpec by remember(movieId) { mutableStateOf<InlinePlayerSpec?>(null) }
+    var isInlineFullscreen by remember(movieId) { mutableStateOf(false) }
+    var inlineRequestSeq by remember(movieId) { mutableLongStateOf(0L) }
+    val launchInlinePlayer: (Long, StreamItem?) -> Unit = { startPosMs, chosenStream ->
+        if (chosenStream != null) {
+            PlaybackServerPreferenceManager.getInstance(context).savePreferredServer(
+                tmdbId = details.id,
+                isTv = false,
+                season = 1,
+                episode = 1,
+                stream = chosenStream
+            )
+        }
+        val pool = buildList {
+            if (chosenStream != null) add(chosenStream)
+            addAll(availableReleases.filter { it.url.startsWith("http", ignoreCase = true) })
+        }.distinctBy { it.url }
+        inlineRequestSeq += 1L
+        isInlineFullscreen = false
+        inlinePlayerSpec = InlinePlayerSpec(
+            tmdbId = details.id,
+            title = details.title,
+            cleanTitle = details.title,
+            isTv = false,
+            startPositionMs = startPosMs,
+            posterUrl = details.fullPosterUrl,
+            backdropUrl = details.fullBackdropUrl,
+            initialStream = chosenStream,
+            initialStreamsPool = pool,
+            imdbId = details.imdbId,
+            releaseYear = details.releaseDate?.take(4),
+            isUnreleased = isMovieUnreleased,
+            releaseDateLabel = releaseDateLabel,
+            requestKey = inlineRequestSeq
+        )
+        uiScope.launch {
+            scrollState.animateScrollTo(0)
+        }
+    }
+    val isDarkDetails = ZenithTheme.colors.isDark
+    InlinePlayerDetailsScaffold(
+        inlineSpec = inlinePlayerSpec,
+        isFullscreenLandscape = isInlineFullscreen,
+        isDarkDetails = isDarkDetails,
+        onToggleFullscreen = { isInlineFullscreen = !isInlineFullscreen },
+        onClosePlayer = {
+            isInlineFullscreen = false
+            inlinePlayerSpec = null
+        }
+    ) { heroPlayerSlot ->
         AmbientPosterBackdropContainer(
             imageUrl = activePosterUrl ?: details.fullPosterUrl ?: details.fullBackdropUrl,
             config = ambientConfig,
             heroHeight = 450.dp,
             scrollOffsetPx = { scrollState.value },
+            ambientVisible = inlinePlayerSpec == null,
             modifier = Modifier
                 .fillMaxSize()
                 .layerBackdrop(modalBackdrop)
@@ -434,147 +499,215 @@ fun MovieDetailsScreen(
                 .navigationBarsPadding()
                 .padding(bottom = 16.dp)
         ) {
-        // 1. Hero Section — Large Cinematic Movie Poster + Floating Liquid Glass Buttons
+        val detailsCardShape = RoundedCornerShape(26.dp)
+        val activeInlineSpec = inlinePlayerSpec
+        val heroHeight = rememberInlineHeroHeight(
+            isInlineActive = activeInlineSpec != null,
+            isDarkDetails = isDarkDetails,
+            posterHeightDark = 450.dp,
+            posterHeightLight = 420.dp
+        )
+        // 1. Hero Section — Morphs smoothly between Poster and 16:9 Inline Portrait Player
         val posterBackdrop = rememberLayerBackdrop()
+        InlinePortraitStatusBarSpacer(
+            isInlineActive = activeInlineSpec != null,
+            isDarkDetails = isDarkDetails
+        )
         Box(
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(450.dp)
+            modifier = inlineHeroFrameModifier(
+                heroHeight = heroHeight,
+                isInlineActive = activeInlineSpec != null,
+                isDarkDetails = isDarkDetails,
+                cardShape = detailsCardShape
+            )
         ) {
-            Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .layerBackdrop(posterBackdrop)
+            InlineHeroTransitionBox(
+                inlineSpec = activeInlineSpec,
+                heroPlayerSlot = heroPlayerSlot,
+                modifier = Modifier.fillMaxSize()
             ) {
-                DetailsPosterSlideshow(
-                    posterUrls = galleryPosterUrls,
-                    contentDescription = details.title,
-                    scrollState = scrollState,
-                    heroHeight = 450.dp,
-                    ambientEnabled = ambientConfig.enabled,
-                    performanceMode = ZenithTheme.colors.performanceMode,
-                    onActivePosterChanged = { nextUrl ->
-                        if (!nextUrl.isNullOrBlank()) {
-                            activePosterUrl = nextUrl
+                    Box(modifier = Modifier.fillMaxSize()) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .layerBackdrop(posterBackdrop)
+                        ) {
+                            DetailsPosterSlideshow(
+                                posterUrls = galleryPosterUrls,
+                                contentDescription = details.title,
+                                scrollState = scrollState,
+                                heroHeight = if (isDarkDetails) 450.dp else 420.dp,
+                                ambientEnabled = ambientConfig.enabled,
+                                performanceMode = ZenithTheme.colors.performanceMode,
+                                onActivePosterChanged = { nextUrl ->
+                                    if (!nextUrl.isNullOrBlank()) {
+                                        activePosterUrl = nextUrl
+                                    }
+                                }
+                            )
+
+                            // Top status bar gradient scrim for clear Back button visibility (Dark edge-to-edge only)
+                            if (isDarkDetails) {
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .height(115.dp)
+                                        .background(
+                                            Brush.verticalGradient(
+                                                colors = listOf(
+                                                    Color.Black.copy(alpha = 0.75f),
+                                                    Color.Black.copy(alpha = 0.35f),
+                                                    Color.Transparent
+                                                )
+                                            )
+                                        )
+                                )
+                            }
+
+                            // Deep bottom fade-to-black / Contained dark card scrim
+                            HeroBottomAmbientScrim(
+                                ambientEnabled = ambientConfig.enabled,
+                                containedCardScrim = !isDarkDetails
+                            )
+                        }
+
+                        // Floating Liquid Glass Back Button (Top-Left)
+                        LiquidGlassIconButton(
+                            icon = TablerIcons.ArrowLeft,
+                            contentDescription = "Back",
+                            backdrop = posterBackdrop,
+                            onClick = {
+                                ZenithHaptics.tick(context, isNav = true)
+                                onBackClick()
+                            },
+                            size = 42.dp,
+                            iconSize = 22.dp,
+                            modifier = Modifier
+                                .align(Alignment.TopStart)
+                                .then(if (isDarkDetails) Modifier.statusBarsPadding() else Modifier)
+                                .padding(start = 12.dp, top = if (isDarkDetails) 8.dp else 12.dp)
+                        )
+
+                        // Floating Liquid Glass Download Button (Top-Right of Movie Poster)
+                        LiquidGlassIconButton(
+                            icon = TablerIcons.Download,
+                            contentDescription = "Download Movie",
+                            backdrop = posterBackdrop,
+                            onClick = {
+                                ZenithHaptics.click(context)
+                                showDownloadDialog = true
+                            },
+                            size = 42.dp,
+                            iconSize = 22.dp,
+                            modifier = Modifier
+                                .align(Alignment.TopEnd)
+                                .then(if (isDarkDetails) Modifier.statusBarsPadding() else Modifier)
+                                .padding(end = 12.dp, top = if (isDarkDetails) 8.dp else 12.dp)
+                        )
+
+                        // Real Official Movie Title Logo (& Metadata inside Dark Hero; in Light Mode metadata sits cleanly below card)
+                        Column(
+                            modifier = Modifier
+                                .align(Alignment.BottomStart)
+                                .fillMaxWidth()
+                                .padding(horizontal = 18.dp, vertical = if (isDarkDetails) 6.dp else 16.dp)
+                        ) {
+                            com.oam.zenithmovies.ui.common.OfficialMovieLogoTitle(
+                                title = details.title,
+                                logoUrl = details.fullLogoUrl,
+                                maxLogoHeight = 92.dp,
+                                maxLogoWidth = 295.dp
+                            )
+
+                            if (isDarkDetails) {
+                                Spacer(modifier = Modifier.height(10.dp))
+
+                                // 2. Movie Information: Genre(s) • Release Date • Runtime + Rating/HD Badges
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    val genresStr = details.genres
+                                        ?.take(2)
+                                        ?.joinToString(" • ") { it.name }
+                                        ?.takeIf { it.isNotBlank() }
+                                        ?: "Movie"
+
+                                    val releaseDateStr = details.releaseDate?.takeIf { it.isNotBlank() } ?: "N/A"
+                                    val hasKnownRuntime = (details.runtime ?: 0) > 0
+                                    val metaText = if (!isMovieUnreleased || hasKnownRuntime) {
+                                        "$genresStr • $releaseDateStr • ${formatMovieRuntime(details.runtime)}"
+                                    } else {
+                                        "$genresStr • $releaseDateStr"
+                                    }
+
+                                    Text(
+                                        text = metaText,
+                                        color = Color(0xFFB8B8C0),
+                                        fontSize = 13.sp,
+                                        fontWeight = FontWeight.Medium,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.weight(1f, fill = false)
+                                    )
+
+                                    Spacer(modifier = Modifier.width(4.dp))
+
+                            MetadataBadge(text = details.certification)
+                            MetadataBadge(text = if (isMovieUnreleased && !hasPlayableStreams) "SOON" else "HD")
                         }
                     }
-                )
-
-                // Top status bar gradient scrim for clear Back button visibility
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(115.dp)
-                        .background(
-                            Brush.verticalGradient(
-                                colors = listOf(
-                                    Color.Black.copy(alpha = 0.75f),
-                                    Color.Black.copy(alpha = 0.35f),
-                                    Color.Transparent
-                                )
-                            )
-                        )
-                )
-
-                // Deep bottom fade-to-black / ambient melt gradient blending seamlessly into details section
-                HeroBottomAmbientScrim(ambientEnabled = ambientConfig.enabled)
-            }
-
-            // Floating Liquid Glass Back Button (Top-Left)
-            LiquidGlassIconButton(
-                icon = TablerIcons.ArrowLeft,
-                contentDescription = "Back",
-                backdrop = posterBackdrop,
-                onClick = {
-                    ZenithHaptics.tick(context, isNav = true)
-                    onBackClick()
-                },
-                size = 42.dp,
-                iconSize = 22.dp,
-                modifier = Modifier
-                    .align(Alignment.TopStart)
-                    .statusBarsPadding()
-                    .padding(start = 12.dp, top = 8.dp)
-            )
-
-            // Floating Liquid Glass Download Button (Top-Right of Movie Poster)
-            LiquidGlassIconButton(
-                icon = TablerIcons.Download,
-                contentDescription = "Download Movie",
-                backdrop = posterBackdrop,
-                onClick = {
-                    ZenithHaptics.click(context)
-                    showDownloadDialog = true
-                },
-                size = 42.dp,
-                iconSize = 22.dp,
-                modifier = Modifier
-                    .align(Alignment.TopEnd)
-                    .statusBarsPadding()
-                    .padding(end = 12.dp, top = 8.dp)
-            )
-
-            // Real Official Movie Title Logo & Metadata at the bottom of the Hero Section
-            Column(
-                modifier = Modifier
-                    .align(Alignment.BottomStart)
-                    .fillMaxWidth()
-                    .padding(horizontal = 18.dp, vertical = 6.dp)
-            ) {
-                com.oam.zenithmovies.ui.common.OfficialMovieLogoTitle(
-                    title = details.title,
-                    logoUrl = details.fullLogoUrl,
-                    maxLogoHeight = 92.dp,
-                    maxLogoWidth = 295.dp
-                )
-
-                Spacer(modifier = Modifier.height(10.dp))
-
-                // 2. Movie Information: Genre(s) • Release Date • Runtime + Rating/HD Badges
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    val genresStr = details.genres
-                        ?.take(2)
-                        ?.joinToString(" • ") { it.name }
-                        ?.takeIf { it.isNotBlank() }
-                        ?: "Movie"
-
-                    val releaseDateStr = details.releaseDate?.takeIf { it.isNotBlank() } ?: "N/A"
-                    val hasKnownRuntime = (details.runtime ?: 0) > 0
-                    val metaText = if (!isMovieUnreleased || hasKnownRuntime) {
-                        "$genresStr • $releaseDateStr • ${formatMovieRuntime(details.runtime)}"
-                    } else {
-                        "$genresStr • $releaseDateStr"
-                    }
-
-                    Text(
-                        text = metaText,
-                        color = Color(0xFFB8B8C0),
-                        fontSize = 13.sp,
-                        fontWeight = FontWeight.Medium,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.weight(1f, fill = false)
-                    )
-
-                    Spacer(modifier = Modifier.width(4.dp))
-
-                    // Certification Badge (e.g. R, PG-13)
-                    MetadataBadge(text = details.certification)
-
-                    // Status / Quality Badge
-                    MetadataBadge(text = if (isMovieUnreleased && !hasPlayableStreams) "SOON" else "HD")
                 }
+            }
             }
         }
 
-        Spacer(modifier = Modifier.height(14.dp))
+        if (!isDarkDetails) {
+            Spacer(modifier = Modifier.height(12.dp))
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 18.dp)
+            ) {
+                val genresStr = details.genres
+                    ?.take(2)
+                    ?.joinToString(" • ") { it.name }
+                    ?.takeIf { it.isNotBlank() }
+                    ?: "Movie"
 
-        val progress = watchProgress
-        if (progress != null && progress.lastPositionMs > 5_000L) {
+                val releaseDateStr = details.releaseDate?.takeIf { it.isNotBlank() } ?: "N/A"
+                val hasKnownRuntime = (details.runtime ?: 0) > 0
+                val metaText = if (!isMovieUnreleased || hasKnownRuntime) {
+                    "$genresStr • $releaseDateStr • ${formatMovieRuntime(details.runtime)}"
+                } else {
+                    "$genresStr • $releaseDateStr"
+                }
+
+                Text(
+                    text = metaText,
+                    color = ZenithTheme.colors.textSecondary,
+                    fontSize = 13.5.sp,
+                    fontWeight = FontWeight.Medium,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f, fill = false)
+                )
+
+                Spacer(modifier = Modifier.width(4.dp))
+
+                MetadataBadge(text = details.certification)
+                MetadataBadge(text = if (isMovieUnreleased && !hasPlayableStreams) "SOON" else "HD")
+            }
+        }
+
+        InlineActionButtonsVisibility(visible = activeInlineSpec == null) {
+            Spacer(modifier = Modifier.height(14.dp))
+
+            val progress = watchProgress
+            if (progress != null && progress.lastPositionMs > 5_000L) {
             // Watched Progress Bar & Timestamp Indicator
             Column(
                 modifier = Modifier
@@ -634,28 +767,7 @@ fun MovieDetailsScreen(
                         val playStream = (if (currentRelease?.url?.startsWith("http") == true) currentRelease else null)
                             ?: availableReleases.firstOrNull { it.url.startsWith("http") }
                             ?: com.oam.zenithmovies.data.provider.StreamCacheManager.get(details.id, false, 1, 1)?.firstOrNull()
-                        if (playStream != null) {
-                            PlaybackServerPreferenceManager.getInstance(context).savePreferredServer(
-                                tmdbId = details.id,
-                                isTv = false,
-                                season = 1,
-                                episode = 1,
-                                stream = playStream
-                            )
-                        }
-                        PlayerActivity.launch(
-                            context = context,
-                            tmdbId = details.id,
-                            title = details.title,
-                            isTv = false,
-                            startPositionMs = progress.lastPositionMs,
-                            posterUrl = details.fullPosterUrl,
-                            backdropUrl = details.fullBackdropUrl,
-                            selectedStream = playStream,
-                            imdbId = details.imdbId,
-                            releaseYear = details.releaseDate?.take(4),
-                            cleanTitle = details.title
-                        )
+                        launchInlinePlayer(progress.lastPositionMs, playStream)
                     },
                     isPrimaryGlass = true,
                     shape = RoundedCornerShape(24.dp),
@@ -686,28 +798,7 @@ fun MovieDetailsScreen(
                         val playStream = (if (currentRelease?.url?.startsWith("http") == true) currentRelease else null)
                             ?: availableReleases.firstOrNull { it.url.startsWith("http") }
                             ?: com.oam.zenithmovies.data.provider.StreamCacheManager.get(details.id, false, 1, 1)?.firstOrNull()
-                        if (playStream != null) {
-                            PlaybackServerPreferenceManager.getInstance(context).savePreferredServer(
-                                tmdbId = details.id,
-                                isTv = false,
-                                season = 1,
-                                episode = 1,
-                                stream = playStream
-                            )
-                        }
-                        PlayerActivity.launch(
-                            context = context,
-                            tmdbId = details.id,
-                            title = details.title,
-                            isTv = false,
-                            startPositionMs = 0L,
-                            posterUrl = details.fullPosterUrl,
-                            backdropUrl = details.fullBackdropUrl,
-                            selectedStream = playStream,
-                            imdbId = details.imdbId,
-                            releaseYear = details.releaseDate?.take(4),
-                            cleanTitle = details.title
-                        )
+                        launchInlinePlayer(0L, playStream)
                     },
                     isPrimaryGlass = false,
                     shape = RoundedCornerShape(24.dp),
@@ -796,30 +887,7 @@ fun MovieDetailsScreen(
                     val playStream = (if (currentRelease?.url?.startsWith("http") == true) currentRelease else null)
                         ?: availableReleases.firstOrNull { it.url.startsWith("http") }
                         ?: com.oam.zenithmovies.data.provider.StreamCacheManager.get(details.id, false, 1, 1)?.firstOrNull()
-                    if (playStream != null) {
-                        PlaybackServerPreferenceManager.getInstance(context).savePreferredServer(
-                            tmdbId = details.id,
-                            isTv = false,
-                            season = 1,
-                            episode = 1,
-                            stream = playStream
-                        )
-                    }
-                    PlayerActivity.launch(
-                        context = context,
-                        tmdbId = details.id,
-                        title = details.title,
-                        isTv = false,
-                        startPositionMs = 0L,
-                        posterUrl = details.fullPosterUrl,
-                        backdropUrl = details.fullBackdropUrl,
-                        selectedStream = playStream,
-                        imdbId = details.imdbId,
-                        releaseYear = details.releaseDate?.take(4),
-                        cleanTitle = details.title,
-                        isUnreleased = isMovieUnreleased,
-                        releaseDateLabel = releaseDateLabel
-                    )
+                    launchInlinePlayer(0L, playStream)
                 },
                 isPrimaryGlass = true,
                 shape = RoundedCornerShape(24.dp),
@@ -866,8 +934,9 @@ fun MovieDetailsScreen(
                 )
             }
         )
+        }
 
-        Spacer(modifier = Modifier.height(20.dp))
+        Spacer(modifier = Modifier.height(if (activeInlineSpec != null) 16.dp else 20.dp))
 
         // 5. Movie Details and Credits (Synopsis + Director, Writers, Stars, Other Credits)
         Column(
@@ -986,6 +1055,7 @@ fun MovieDetailsScreen(
 
         if (showDownloadDialog) {
             val activeStream = currentRelease ?: availableReleases.firstOrNull()
+            val prefersHindi = details.originalLanguage?.equals("hi", ignoreCase = true) == true
             DownloadDialog(
                 movieTitle = details.title,
                 stream = activeStream,
@@ -995,6 +1065,16 @@ fun MovieDetailsScreen(
                 isLoading = !details.isEarlyProduction && isReleasesLoading && availableReleases.isEmpty(),
                 isUnreleased = isMovieUnreleased,
                 releaseDateLabel = releaseDateLabel,
+                downloadTarget = com.oam.zenithmovies.streaming.download.DownloadTarget(
+                    tmdbId = movieId,
+                    title = details.title,
+                    isTv = false,
+                    season = 1,
+                    episode = 1,
+                    imdbId = details.imdbId,
+                    releaseYear = details.releaseDate?.take(4),
+                    preferredAudio = if (prefersHindi) "Hindi" else "English"
+                ),
                 backdrop = modalBackdrop,
                 onDismiss = { showDownloadDialog = false }
             )
@@ -1047,13 +1127,15 @@ internal fun StylishHeroTitle(title: String) {
 
 @Composable
 internal fun MetadataBadge(text: String) {
+    val zenithColors = ZenithTheme.colors
     Surface(
-        color = Color(0xFF181822).copy(alpha = 0.78f),
+        color = if (zenithColors.isDark) Color(0xFF181822).copy(alpha = 0.78f) else zenithColors.surfaceVariant,
+        border = if (zenithColors.isDark) null else BorderStroke(0.85.dp, zenithColors.cardBorder),
         shape = RoundedCornerShape(4.dp)
     ) {
         Text(
             text = text,
-            color = Color.White,
+            color = if (zenithColors.isDark) Color.White else zenithColors.textPrimary,
             fontSize = 11.sp,
             fontWeight = FontWeight.Bold,
             modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)

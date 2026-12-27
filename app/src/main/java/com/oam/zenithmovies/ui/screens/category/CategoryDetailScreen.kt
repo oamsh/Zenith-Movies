@@ -76,9 +76,13 @@ fun CategoryDetailScreen(
     val gridMotion = rememberScrollMotionState(gridState.isScrollInProgress, scrollAnimConfig.enabled)
 
     val zenithColors = ZenithTheme.colors
+    val quickMenuBackdrop = rememberLayerBackdrop()
+    var quickMenuTarget by remember { mutableStateOf<com.oam.zenithmovies.ui.common.PosterQuickMenuTarget?>(null) }
+    Box(modifier = Modifier.fillMaxSize()) {
     Box(
         modifier = Modifier
             .fillMaxSize()
+            .layerBackdrop(quickMenuBackdrop)
             .background(zenithColors.background)
     ) {
         // Full Vertical Scrolling Grid (3 Columns) captured for floating Liquid Glass Back button
@@ -120,6 +124,9 @@ fun CategoryDetailScreen(
                         cardWidth = 110.dp,
                         onClick = {
                             if (item.isTv) onTvClick(item.id) else onMovieClick(item.id)
+                        },
+                        onLongClick = {
+                            quickMenuTarget = com.oam.zenithmovies.ui.common.PosterQuickMenuTarget.fromHomeMedia(item)
                         }
                     )
                 }
@@ -177,6 +184,18 @@ fun CategoryDetailScreen(
                 }
             }
         }
+    }
+
+    com.oam.zenithmovies.ui.common.PosterQuickMenuHost(
+        target = quickMenuTarget,
+        backdrop = quickMenuBackdrop,
+        onDismiss = { quickMenuTarget = null },
+        onViewDetails = { target ->
+            if (target.tmdbId > 0) {
+                if (target.isTv) onTvClick(target.tmdbId) else onMovieClick(target.tmdbId)
+            }
+        }
+    )
     }
 }
 
@@ -302,9 +321,13 @@ fun VegaCategoryDetailScreen(
     }
 
     val zenithColors = ZenithTheme.colors
+    val quickMenuBackdrop = rememberLayerBackdrop()
+    var quickMenuTarget by remember { mutableStateOf<com.oam.zenithmovies.ui.common.PosterQuickMenuTarget?>(null) }
+    Box(modifier = Modifier.fillMaxSize()) {
     Box(
         modifier = Modifier
             .fillMaxSize()
+            .layerBackdrop(quickMenuBackdrop)
             .background(zenithColors.background)
     ) {
         if (isLoading && posts.isEmpty()) {
@@ -349,7 +372,10 @@ fun VegaCategoryDetailScreen(
                         VegaPostCard(
                             post = post,
                             cardWidth = 110.dp,
-                            onClick = { onPostClick(post) }
+                            onClick = { onPostClick(post) },
+                            onLongClick = {
+                                quickMenuTarget = com.oam.zenithmovies.ui.common.PosterQuickMenuTarget.fromVegaPost(post)
+                            }
                         )
                     }
                 }
@@ -422,5 +448,15 @@ fun VegaCategoryDetailScreen(
                 }
             }
         }
+    }
+
+    com.oam.zenithmovies.ui.common.PosterQuickMenuHost(
+        target = quickMenuTarget,
+        backdrop = quickMenuBackdrop,
+        onDismiss = { quickMenuTarget = null },
+        onViewDetails = { target ->
+            target.vegaPost?.let(onPostClick)
+        }
+    )
     }
 }

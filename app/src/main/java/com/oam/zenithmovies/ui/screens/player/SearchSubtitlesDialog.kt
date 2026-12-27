@@ -58,10 +58,13 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.media3.common.MimeTypes
+import com.kyant.backdrop.backdrops.LayerBackdrop
 import com.oam.zenithmovies.core.haptics.ZenithHaptics
 import com.oam.zenithmovies.data.repository.SubtitleRepository
 import com.oam.zenithmovies.streaming.model.SubtitleItem
 import com.oam.zenithmovies.streaming.model.SubtitleSource
+import com.oam.zenithmovies.ui.common.LiquidGlassModalOverlay
+import com.oam.zenithmovies.ui.theme.ZenithTheme
 import kotlinx.coroutines.launch
 
 /**
@@ -75,11 +78,18 @@ fun SearchSubtitlesDialog(
     isTv: Boolean,
     currentSeason: Int,
     currentEpisode: Int,
+    backdrop: LayerBackdrop? = null,
     onSubtitleSelected: (SubtitleItem) -> Unit,
     onDismiss: () -> Unit
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
+    val zenithColors = ZenithTheme.colors
+    val isDark = zenithColors.isDark
+    val modalTextPrimary = if (isDark) Color.White else zenithColors.textPrimary
+    val modalTextSecondary = if (isDark) Color(0xFFA0A0B8) else zenithColors.textSecondary
+    val fieldBg = if (isDark) Color(0xFF282836) else zenithColors.surfaceVariant
+    val fieldBorder = if (isDark) Color(0xFF3E3E52) else zenithColors.cardBorder
 
     var searchQuery by remember { mutableStateOf(imdbId?.takeIf { it.isNotBlank() } ?: initialTitle) }
     var selectedLanguageCode by remember { mutableStateOf("all") }
@@ -126,9 +136,19 @@ fun SearchSubtitlesDialog(
         performSearch()
     }
 
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = {
+    LiquidGlassModalOverlay(
+        backdrop = backdrop,
+        onDismiss = onDismiss,
+        shape = RoundedCornerShape(22.dp),
+        overlayPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 16.dp, vertical = 16.dp),
+        blurRadius = 24.dp,
+        refractionHeight = 14.dp,
+        refractionAmount = 28.dp,
+        surfaceTint = zenithColors.glassModalTint,
+        fallbackTint = zenithColors.glassModalFallbackTint,
+        cardModifier = Modifier.fillMaxWidth(0.94f)
+    ) {
+        Column(modifier = Modifier.fillMaxWidth().padding(18.dp)) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
@@ -138,7 +158,7 @@ fun SearchSubtitlesDialog(
                     Icon(
                         imageVector = Icons.Default.TravelExplore,
                         contentDescription = null,
-                        tint = MaterialTheme.colorScheme.primary,
+                        tint = zenithColors.accent,
                         modifier = Modifier.size(24.dp)
                     )
                     Spacer(modifier = Modifier.width(10.dp))
@@ -146,12 +166,12 @@ fun SearchSubtitlesDialog(
                         Text(
                             text = "Search Subtitles",
                             fontWeight = FontWeight.Bold,
-                            color = Color.White,
+                            color = modalTextPrimary,
                             fontSize = 18.sp
                         )
                         Text(
                             text = "OpenSubtitles Global Community Index",
-                            color = Color(0xFFA0A0B8),
+                            color = modalTextSecondary,
                             fontSize = 11.sp
                         )
                     }
@@ -163,12 +183,11 @@ fun SearchSubtitlesDialog(
                     Icon(
                         imageVector = Icons.Default.Close,
                         contentDescription = "Close",
-                        tint = Color(0xFFA0A0B0)
+                        tint = modalTextSecondary
                     )
                 }
             }
-        },
-        text = {
+            Spacer(modifier = Modifier.height(12.dp))
             Column(modifier = Modifier.fillMaxWidth()) {
                 // Search Input Field
                 OutlinedTextField(
@@ -176,18 +195,18 @@ fun SearchSubtitlesDialog(
                     onValueChange = { searchQuery = it },
                     label = { Text("Title or IMDb ID (e.g. tt1234567)") },
                     leadingIcon = {
-                        Icon(Icons.Default.Search, contentDescription = null, tint = Color(0xFFA0A0B8))
+                        Icon(Icons.Default.Search, contentDescription = null, tint = modalTextSecondary)
                     },
                     singleLine = true,
                     keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
                     keyboardActions = KeyboardActions(onSearch = { performSearch() }),
                     colors = OutlinedTextFieldDefaults.colors(
-                        focusedBorderColor = MaterialTheme.colorScheme.primary,
-                        unfocusedBorderColor = Color(0xFF38384A),
-                        focusedTextColor = Color.White,
-                        unfocusedTextColor = Color.White,
-                        focusedLabelColor = MaterialTheme.colorScheme.primary,
-                        unfocusedLabelColor = Color(0xFFA0A0B0)
+                        focusedBorderColor = zenithColors.accent,
+                        unfocusedBorderColor = fieldBorder,
+                        focusedTextColor = modalTextPrimary,
+                        unfocusedTextColor = modalTextPrimary,
+                        focusedLabelColor = zenithColors.accent,
+                        unfocusedLabelColor = modalTextSecondary
                     ),
                     modifier = Modifier.fillMaxWidth()
                 )
@@ -208,8 +227,8 @@ fun SearchSubtitlesDialog(
                                 languageMenuExpanded = true
                             },
                             shape = RoundedCornerShape(10.dp),
-                            color = Color(0xFF282836),
-                            border = BorderStroke(1.dp, Color(0xFF3E3E52)),
+                            color = fieldBg,
+                            border = BorderStroke(1.dp, fieldBorder),
                             modifier = Modifier.fillMaxWidth().height(48.dp)
                         ) {
                             Row(
@@ -219,23 +238,23 @@ fun SearchSubtitlesDialog(
                             ) {
                                 Text(
                                     text = selectedLanguageLabel,
-                                    color = Color.White,
+                                    color = modalTextPrimary,
                                     fontSize = 13.sp,
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis
                                 )
-                                Icon(Icons.Default.ArrowDropDown, contentDescription = null, tint = Color(0xFFA0A0B0))
+                                Icon(Icons.Default.ArrowDropDown, contentDescription = null, tint = modalTextSecondary)
                             }
                         }
 
                         DropdownMenu(
                             expanded = languageMenuExpanded,
                             onDismissRequest = { languageMenuExpanded = false },
-                            modifier = Modifier.background(Color(0xFF222230)).heightIn(max = 280.dp)
+                            modifier = Modifier.background(zenithColors.surface).heightIn(max = 280.dp)
                         ) {
                             SubtitleRepository.supportedLanguages.forEach { (code, name) ->
                                 DropdownMenuItem(
-                                    text = { Text(name, color = Color.White, fontSize = 13.sp) },
+                                    text = { Text(name, color = modalTextPrimary, fontSize = 13.sp) },
                                     onClick = {
                                         ZenithHaptics.tick(context)
                                         selectedLanguageCode = code
@@ -257,10 +276,10 @@ fun SearchSubtitlesDialog(
                             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number, imeAction = ImeAction.Search),
                             keyboardActions = KeyboardActions(onSearch = { performSearch() }),
                             colors = OutlinedTextFieldDefaults.colors(
-                                focusedBorderColor = MaterialTheme.colorScheme.primary,
-                                unfocusedBorderColor = Color(0xFF38384A),
-                                focusedTextColor = Color.White,
-                                unfocusedTextColor = Color.White
+                                focusedBorderColor = zenithColors.accent,
+                                unfocusedBorderColor = fieldBorder,
+                                focusedTextColor = modalTextPrimary,
+                                unfocusedTextColor = modalTextPrimary
                             ),
                             modifier = Modifier.width(60.dp).height(54.dp)
                         )
@@ -272,10 +291,10 @@ fun SearchSubtitlesDialog(
                             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number, imeAction = ImeAction.Search),
                             keyboardActions = KeyboardActions(onSearch = { performSearch() }),
                             colors = OutlinedTextFieldDefaults.colors(
-                                focusedBorderColor = MaterialTheme.colorScheme.primary,
-                                unfocusedBorderColor = Color(0xFF38384A),
-                                focusedTextColor = Color.White,
-                                unfocusedTextColor = Color.White
+                                focusedBorderColor = zenithColors.accent,
+                                unfocusedBorderColor = fieldBorder,
+                                focusedTextColor = modalTextPrimary,
+                                unfocusedTextColor = modalTextPrimary
                             ),
                             modifier = Modifier.width(60.dp).height(54.dp)
                         )
@@ -289,7 +308,8 @@ fun SearchSubtitlesDialog(
                         enabled = !isLoading && searchQuery.isNotBlank(),
                         shape = RoundedCornerShape(10.dp),
                         colors = ButtonDefaults.buttonColors(
-                            containerColor = MaterialTheme.colorScheme.primary
+                            containerColor = zenithColors.accent,
+                            contentColor = zenithColors.onAccent
                         ),
                         modifier = Modifier.height(48.dp)
                     ) {
@@ -309,21 +329,21 @@ fun SearchSubtitlesDialog(
                     when {
                         isLoading -> {
                             Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                                CircularProgressIndicator(color = MaterialTheme.colorScheme.primary)
+                                CircularProgressIndicator(color = zenithColors.accent)
                                 Spacer(modifier = Modifier.height(10.dp))
-                                Text("Searching OpenSubtitles repository...", color = Color(0xFFA0A0B8), fontSize = 12.sp)
+                                Text("Searching OpenSubtitles repository...", color = modalTextSecondary, fontSize = 12.sp)
                             }
                         }
                         errorMessage != null -> {
                             Text(
                                 text = errorMessage ?: "No results",
-                                color = Color(0xFFFFB300),
+                                color = if (isDark) Color(0xFFFFB300) else Color(0xFFB45309),
                                 fontSize = 13.sp,
                                 modifier = Modifier.padding(16.dp)
                             )
                         }
                         searchResults.isEmpty() && hasSearched -> {
-                            Text("No subtitles found. Try searching for a different release.", color = Color(0xFFA0A0B8), fontSize = 13.sp)
+                            Text("No subtitles found. Try searching for a different release.", color = modalTextSecondary, fontSize = 13.sp)
                         }
                         else -> {
                             LazyColumn(
@@ -356,8 +376,8 @@ fun SearchSubtitlesDialog(
                                             onDismiss()
                                         },
                                         shape = RoundedCornerShape(12.dp),
-                                        color = Color(0xFF262634),
-                                        border = BorderStroke(1.dp, Color(0xFF38384A)),
+                                        color = if (isDark) Color(0xFF262634).copy(alpha = 0.78f) else zenithColors.surface.copy(alpha = 0.84f),
+                                        border = BorderStroke(1.dp, fieldBorder),
                                         modifier = Modifier.fillMaxWidth()
                                     ) {
                                         Row(
@@ -367,12 +387,12 @@ fun SearchSubtitlesDialog(
                                             // Language Badge
                                             Box(
                                                 modifier = Modifier
-                                                    .background(Color(0xFF673AB7).copy(alpha = 0.25f), RoundedCornerShape(6.dp))
+                                                    .background(zenithColors.accent.copy(alpha = if (isDark) 0.25f else 0.14f), RoundedCornerShape(6.dp))
                                                     .padding(horizontal = 8.dp, vertical = 4.dp)
                                             ) {
                                                 Text(
                                                     text = result.languageCode.uppercase(),
-                                                    color = Color(0xFFD1C4E9),
+                                                    color = zenithColors.accent,
                                                     fontSize = 11.sp,
                                                     fontWeight = FontWeight.Bold
                                                 )
@@ -383,7 +403,7 @@ fun SearchSubtitlesDialog(
                                             Column(modifier = Modifier.weight(1f)) {
                                                 Text(
                                                     text = result.releaseName,
-                                                    color = Color.White,
+                                                    color = modalTextPrimary,
                                                     fontSize = 13.sp,
                                                     fontWeight = FontWeight.SemiBold,
                                                     maxLines = 1,
@@ -396,7 +416,7 @@ fun SearchSubtitlesDialog(
                                                         result.uploader.takeIf { it.isNotBlank() },
                                                         result.format.uppercase()
                                                     ).filterNotNull().joinToString(" • "),
-                                                    color = Color(0xFFA0A0B8),
+                                                    color = modalTextSecondary,
                                                     fontSize = 11.sp
                                                 )
                                             }
@@ -404,7 +424,7 @@ fun SearchSubtitlesDialog(
                                             Icon(
                                                 imageVector = Icons.Default.Add,
                                                 contentDescription = "Add Subtitle",
-                                                tint = MaterialTheme.colorScheme.primary,
+                                                tint = zenithColors.accent,
                                                 modifier = Modifier.size(20.dp)
                                             )
                                         }
@@ -415,16 +435,18 @@ fun SearchSubtitlesDialog(
                     }
                 }
             }
-        },
-        confirmButton = {
-            TextButton(onClick = {
-                ZenithHaptics.click(context)
-                onDismiss()
-            }) {
-                Text("Close", color = MaterialTheme.colorScheme.primary)
+            Spacer(modifier = Modifier.height(6.dp))
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.End
+            ) {
+                TextButton(onClick = {
+                    ZenithHaptics.click(context)
+                    onDismiss()
+                }) {
+                    Text("Close", color = zenithColors.accent, fontWeight = FontWeight.Bold)
+                }
             }
-        },
-        containerColor = Color(0xFF1C1C26),
-        shape = RoundedCornerShape(18.dp)
-    )
+        }
+    }
 }

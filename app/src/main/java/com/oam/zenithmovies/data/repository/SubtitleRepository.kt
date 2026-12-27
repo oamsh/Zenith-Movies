@@ -8,6 +8,7 @@ import com.google.gson.annotations.SerializedName
 import com.google.gson.reflect.TypeToken
 import com.oam.zenithmovies.core.network.NetworkClient
 import com.oam.zenithmovies.data.api.TmdbApiService
+import com.oam.zenithmovies.data.provider.VidRiftProvider
 import com.oam.zenithmovies.streaming.model.SubtitleItem
 import com.oam.zenithmovies.streaming.model.SubtitleSource
 import kotlinx.coroutines.Dispatchers
@@ -527,6 +528,8 @@ object SubtitleRepository {
             val reqBuilder = Request.Builder()
                 .url(sub.url)
                 .header("Accept", "*/*")
+            val isVidRiftSub = sub.url.contains("vidrift.net", ignoreCase = true) ||
+                sub.url.contains("vidrift.in", ignoreCase = true)
             if (headers.isNotEmpty()) {
                 headers.forEach { (k, v) ->
                     if (k.isNotBlank() && v.isNotBlank() &&
@@ -536,11 +539,27 @@ object SubtitleRepository {
                         reqBuilder.header(k, v)
                     }
                 }
-                if (headers.keys.none { it.equals("User-Agent", ignoreCase = true) }) {
+                if (isVidRiftSub) {
+                    if (headers.keys.none { it.equals("Referer", ignoreCase = true) }) {
+                        reqBuilder.header("Referer", "https://embed.vidrift.net/")
+                    }
+                    if (headers.keys.none { it.equals("Sec-Fetch-Site", ignoreCase = true) }) {
+                        reqBuilder.header("Sec-Fetch-Site", "same-origin")
+                    }
+                    if (headers.keys.none { it.equals("User-Agent", ignoreCase = true) }) {
+                        reqBuilder.header("User-Agent", VidRiftProvider.CHROME_USER_AGENT)
+                    }
+                } else if (headers.keys.none { it.equals("User-Agent", ignoreCase = true) }) {
                     reqBuilder.header("User-Agent", USER_AGENT_VLSUB)
                 }
             } else {
-                reqBuilder.header("User-Agent", USER_AGENT_VLSUB)
+                if (isVidRiftSub) {
+                    reqBuilder.header("Referer", "https://embed.vidrift.net/")
+                    reqBuilder.header("Sec-Fetch-Site", "same-origin")
+                    reqBuilder.header("User-Agent", VidRiftProvider.CHROME_USER_AGENT)
+                } else {
+                    reqBuilder.header("User-Agent", USER_AGENT_VLSUB)
+                }
             }
 
             val response = fastClient.newCall(reqBuilder.build()).execute()

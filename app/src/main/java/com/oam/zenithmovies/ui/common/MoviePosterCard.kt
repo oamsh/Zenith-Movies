@@ -1,6 +1,7 @@
 package com.oam.zenithmovies.ui.common
 
-import androidx.compose.foundation.clickable
+import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -43,6 +44,7 @@ import com.oam.zenithmovies.ui.theme.ZenithTheme
  * Shared internal poster card renderer to keep Movie, TV, and mixed Home cards visually consistent
  * without duplicating badge/layout markup.
  */
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun PosterCardContent(
     title: String,
@@ -51,17 +53,26 @@ private fun PosterCardContent(
     voteAverage: Double,
     isTop10: Boolean,
     cardWidth: Dp,
-    onClick: () -> Unit
+    onClick: () -> Unit,
+    onLongClick: (() -> Unit)? = null
 ) {
     val context = LocalContext.current
     val zenithColors = ZenithTheme.colors
     Column(
         modifier = Modifier
             .width(cardWidth)
-            .clickable {
-                ZenithHaptics.click(context)
-                onClick()
-            }
+            .combinedClickable(
+                onClick = {
+                    ZenithHaptics.click(context)
+                    onClick()
+                },
+                onLongClick = onLongClick?.let { longPress ->
+                    {
+                        ZenithHaptics.heavyClick(context)
+                        longPress()
+                    }
+                }
+            )
     ) {
         Card(
             shape = RoundedCornerShape(8.dp),
@@ -164,7 +175,8 @@ fun MoviePosterCard(
     movie: MovieDto,
     isTop10: Boolean = false,
     cardWidth: Dp = 124.dp,
-    onClick: () -> Unit
+    onClick: () -> Unit,
+    onLongClick: (() -> Unit)? = null
 ) {
     PosterCardContent(
         title = movie.title,
@@ -173,7 +185,8 @@ fun MoviePosterCard(
         voteAverage = movie.voteAverage,
         isTop10 = isTop10,
         cardWidth = cardWidth,
-        onClick = onClick
+        onClick = onClick,
+        onLongClick = onLongClick
     )
 }
 
@@ -185,7 +198,8 @@ fun TvPosterCard(
     tvShow: TvDto,
     isTop10: Boolean = false,
     cardWidth: Dp = 124.dp,
-    onClick: () -> Unit
+    onClick: () -> Unit,
+    onLongClick: (() -> Unit)? = null
 ) {
     PosterCardContent(
         title = tvShow.name,
@@ -194,7 +208,8 @@ fun TvPosterCard(
         voteAverage = tvShow.voteAverage,
         isTop10 = isTop10,
         cardWidth = cardWidth,
-        onClick = onClick
+        onClick = onClick,
+        onLongClick = onLongClick
     )
 }
 
@@ -206,7 +221,8 @@ fun HomeMediaPosterCard(
     item: HomeMediaItem,
     isTop10: Boolean = false,
     cardWidth: Dp = 124.dp,
-    onClick: () -> Unit
+    onClick: () -> Unit,
+    onLongClick: (() -> Unit)? = null
 ) {
     val year = item.releaseDate?.take(4)?.takeIf { it.isNotBlank() }
     val subtitle = when {
@@ -222,7 +238,8 @@ fun HomeMediaPosterCard(
         voteAverage = item.voteAverage,
         isTop10 = isTop10,
         cardWidth = cardWidth,
-        onClick = onClick
+        onClick = onClick,
+        onLongClick = onLongClick
     )
 }
 
@@ -234,7 +251,8 @@ fun VegaPostCard(
     post: VegaPost,
     isTop10: Boolean = false,
     cardWidth: Dp = 124.dp,
-    onClick: () -> Unit
+    onClick: () -> Unit,
+    onLongClick: (() -> Unit)? = null
 ) {
     val platformFallback = post.durationText?.takeIf { it.isNotBlank() }
     val hasRealTitle = post.title.isNotBlank() && !post.title.equals(platformFallback, ignoreCase = true)
@@ -254,6 +272,7 @@ fun VegaPostCard(
         voteAverage = 0.0,
         isTop10 = isTop10,
         cardWidth = cardWidth,
-        onClick = onClick
+        onClick = onClick,
+        onLongClick = onLongClick
     )
 }

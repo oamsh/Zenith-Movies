@@ -3,8 +3,10 @@ package com.oam.zenithmovies.ui.theme
 import androidx.compose.ui.graphics.Color
 import com.oam.zenithmovies.core.haptics.HapticConfig
 import com.oam.zenithmovies.data.repository.AppAccentMode
+import com.oam.zenithmovies.data.repository.AppThemeMode
 import com.oam.zenithmovies.data.repository.AppearancePreferencesConfig
 import com.oam.zenithmovies.data.repository.AppearancePreferencesManager
+import com.oam.zenithmovies.data.repository.GlassStylePreset
 import com.oam.zenithmovies.data.repository.PerformanceModePolicy
 import com.oam.zenithmovies.data.repository.PlayerSeekbarStyle
 import com.oam.zenithmovies.data.repository.ScrollAnimationStyle
@@ -272,5 +274,97 @@ class AppearancePreferencesAndThemeTest {
             heroHeightPx = 1000f
         )
         assertEquals(0f, posterScrolledPast.alpha, 0.0001f)
+    }
+
+    @Test
+    fun themeMode_autoDarkLightAndPorcelainColorsWorkProperly() {
+        val defaults = AppearancePreferencesConfig()
+        assertEquals(AppThemeMode.DARK, defaults.themeMode)
+
+        assertEquals(AppThemeMode.AUTO, AppThemeMode.fromId("auto"))
+        assertEquals(AppThemeMode.DARK, AppThemeMode.fromId("dark"))
+        assertEquals(AppThemeMode.LIGHT, AppThemeMode.fromId("light"))
+        assertEquals(AppThemeMode.DARK, AppThemeMode.fromId("invalid_mode"))
+
+        val lightParsed = AppearancePreferencesManager.parseConfig(
+            immersiveStickyScroll = false,
+            themeModeId = AppThemeMode.LIGHT.id
+        )
+        assertEquals(AppThemeMode.LIGHT, lightParsed.themeMode)
+
+        val autoParsed = AppearancePreferencesManager.parseConfig(
+            immersiveStickyScroll = false,
+            themeModeId = AppThemeMode.AUTO.id
+        )
+        assertEquals(AppThemeMode.AUTO, autoParsed.themeMode)
+
+        assertFalse(LightZenithColors.isDark)
+        assertEquals(Color(0xFFF3F5FA), LightZenithColors.background)
+        assertEquals(Color.White, LightZenithColors.surface)
+        assertEquals(Color(0xFF0E111A), LightZenithColors.textPrimary)
+
+        val builtLight = buildLightZenithColors(
+            accent = Color(0xFF2979FF),
+            onAccent = Color.White,
+            accentMode = AppAccentMode.CUSTOM,
+            liquidGlassEnabled = true,
+            performanceMode = false
+        )
+        assertFalse(builtLight.isDark)
+        assertEquals(Color(0xFF2979FF), builtLight.accent)
+        assertTrue(builtLight.liquidGlassEnabled)
+
+        // Very pale yellow/white custom accents must remain crisp and visible on Light surfaces
+        val harmonizedLight = MaterialYouAccentResolver.harmonizeAccentForLightUi(0xFFFFFFCC.toInt())
+        assertTrue(MaterialYouAccentResolver.rgbToHsv(harmonizedLight)[2] <= 0.80f)
+    }
+
+    @Test
+    fun glassPresetsAndSliders_clampAndModulateLightAndDarkGlass() {
+        val defaults = AppearancePreferencesConfig()
+        assertEquals(GlassStylePreset.FROSTED_SILK, defaults.glassPreset)
+        assertEquals(5, GlassStylePreset.selectablePresets.size)
+
+        for (preset in GlassStylePreset.selectablePresets) {
+            assertEquals(preset, GlassStylePreset.fromId(preset.id))
+            assertEquals(preset, GlassStylePreset.matchingPresetOrCustom(preset.blurAmount, preset.glassEffectAmount))
+        }
+        assertEquals(GlassStylePreset.CUSTOM, GlassStylePreset.matchingPresetOrCustom(0.11f, 0.77f))
+
+        val clamped = AppearancePreferencesManager.parseConfig(
+            immersiveStickyScroll = false,
+            blurAmount = 1.6f,
+            glassEffectAmount = -0.4f
+        )
+        assertEquals(1f, clamped.blurAmount, 0.0001f)
+        assertEquals(0f, clamped.glassEffectAmount, 0.0001f)
+        assertEquals(GlassStylePreset.CUSTOM, clamped.glassPreset)
+
+        // Higher glassEffectAmount produces more translucent modal & surface tints in both Light & Dark Mode
+        val lightMinimal = buildLightZenithColors(
+            glassPreset = GlassStylePreset.MINIMAL_FROST,
+            blurAmount = GlassStylePreset.MINIMAL_FROST.blurAmount,
+            glassEffectAmount = GlassStylePreset.MINIMAL_FROST.glassEffectAmount
+        )
+        val lightPrism = buildLightZenithColors(
+            glassPreset = GlassStylePreset.PRISM_LIQUID,
+            blurAmount = GlassStylePreset.PRISM_LIQUID.blurAmount,
+            glassEffectAmount = GlassStylePreset.PRISM_LIQUID.glassEffectAmount
+        )
+        assertTrue(lightPrism.glassModalTint.alpha < lightMinimal.glassModalTint.alpha)
+        assertTrue(lightPrism.glassSurfaceTint.alpha < lightMinimal.glassSurfaceTint.alpha)
+
+        val darkMinimal = buildDarkZenithColors(
+            glassPreset = GlassStylePreset.MINIMAL_FROST,
+            blurAmount = GlassStylePreset.MINIMAL_FROST.blurAmount,
+            glassEffectAmount = GlassStylePreset.MINIMAL_FROST.glassEffectAmount
+        )
+        val darkPrism = buildDarkZenithColors(
+            glassPreset = GlassStylePreset.PRISM_LIQUID,
+            blurAmount = GlassStylePreset.PRISM_LIQUID.blurAmount,
+            glassEffectAmount = GlassStylePreset.PRISM_LIQUID.glassEffectAmount
+        )
+        assertTrue(darkPrism.glassModalTint.alpha < darkMinimal.glassModalTint.alpha)
+        assertTrue(darkPrism.glassSurfaceTint.alpha < darkMinimal.glassSurfaceTint.alpha)
     }
 }

@@ -39,6 +39,8 @@ import com.oam.zenithmovies.core.network.CookieSyncManager
 import com.oam.zenithmovies.core.network.NetworkClient
 import com.oam.zenithmovies.core.network.RemoteSourceFailures
 import com.oam.zenithmovies.core.network.UserAgent
+import com.oam.zenithmovies.data.provider.BingeApiProvider
+import com.oam.zenithmovies.data.provider.VidSrcMovProvider
 import com.oam.zenithmovies.data.repository.AppearancePreferencesManager
 import com.oam.zenithmovies.data.repository.PerformanceModePolicy
 import com.oam.zenithmovies.data.repository.PlaybackServerPreferenceManager
@@ -995,6 +997,7 @@ class NativePlayerEngine(
                 val timeoutMs = when {
                     preservePositionMs > 0L -> 18_000L
                     isDirect -> 15_000L
+                    stream.providerId == "bingeapi" -> 14_000L
                     else -> 10_000L
                 }
                 delay(timeoutMs)
@@ -1378,10 +1381,16 @@ class NativePlayerEngine(
             targetHost.contains("goldenkite") ||
             targetHost.contains("liquidrocket") ||
             streamReferer.contains("vidy", ignoreCase = true)
+        val extraInterceptors = when (stream.providerId) {
+            BingeApiProvider.PROVIDER_ID -> listOf(BingeApiProvider.createMediaInterceptor())
+            VidSrcMovProvider.PROVIDER_ID -> listOf(VidSrcMovProvider.createMediaInterceptor())
+            else -> emptyList()
+        }
         val okHttpClient = NetworkClient.createMediaOkHttpClient(
             headers = mergedHeaders,
             telemetryContext = telemetryContext,
-            useSystemDns = useSystemDns
+            useSystemDns = useSystemDns,
+            extraInterceptors = extraInterceptors
         )
         val okHttpFactory = OkHttpDataSource.Factory(okHttpClient)
             .setUserAgent(mergedHeaders["User-Agent"] ?: UserAgent.MODERN_MOBILE_CHROME)
@@ -2055,11 +2064,16 @@ class NativePlayerEngine(
         if (oldListener != null) {
             runCatching { readyStagingPlayer.removeListener(oldListener) }
         }
-        oldPlayer?.let {
+        // Detach and release oldPlayer BEFORE binding readyStagingPlayer to TextureView/PlayerView
+        // so concurrent MediaCodec instances never collide on BufferQueueProducer (frozen video / audio-only).
+        if (oldPlayer != null) {
             runCatching {
-                it.removeAnalyticsListener(diagnosticAnalyticsListener)
-                it.removeListener(playerListener)
-                it.clearVideoSurface()
+                onActivePlayerChanged?.invoke(null, oldPlayer)
+                oldPlayer.removeAnalyticsListener(diagnosticAnalyticsListener)
+                oldPlayer.removeListener(playerListener)
+                oldPlayer.clearVideoSurface()
+                oldPlayer.stop()
+                oldPlayer.release()
             }
         }
 
@@ -2068,7 +2082,7 @@ class NativePlayerEngine(
         }
         readyStagingPlayer.setPlaybackSpeed(_uiState.value.playbackSpeed)
         readyStagingPlayer.volume = 1f
-        readyStagingPlayer.playWhenReady = wasPlaying
+        readyStagingPlayer.playWhenReady = false
 
         startupWatchdogJob?.cancel()
         startupWatchdogJob = null
@@ -2128,7 +2142,8 @@ class NativePlayerEngine(
         readyStagingPlayer.addListener(playerListener)
         readyStagingPlayer.addAnalyticsListener(diagnosticAnalyticsListener)
         _activePlayerState.value = readyStagingPlayer
-        onActivePlayerChanged?.invoke(readyStagingPlayer, oldPlayer)
+        onActivePlayerChanged?.invoke(readyStagingPlayer, null)
+        readyStagingPlayer.playWhenReady = wasPlaying
 
         if (candidate.subtitles.isNotEmpty()) {
             availableExternalSubtitles = (candidate.subtitles + availableExternalSubtitles).distinctBy { it.url }
@@ -2144,13 +2159,6 @@ class NativePlayerEngine(
 
         onSwitchCommitted(candidate)
         Log.i(TAG, "Seamless hot-swap complete [${candidate.qualityBadge} / ${candidate.serverName}] in ${switchElapsedMs}ms at ${livePosMs}ms")
-
-        oldPlayer?.let {
-            runCatching {
-                it.stop()
-                it.release()
-            }
-        }
     }
 
     fun noteProgressiveQualitySwitch(fromQuality: String, toStream: StreamItem) {

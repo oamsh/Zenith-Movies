@@ -28,6 +28,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.CircleShape
@@ -79,7 +80,9 @@ fun SniffingLoadingView(
     onCancel: () -> Unit,
     providerName: String = "Zenith Cloud Engine",
     secondsRemaining: Int = 10,
-    onDirectFallbackToWeb: () -> Unit = {}
+    onDirectFallbackToWeb: () -> Unit = {},
+    compact: Boolean = false,
+    applyStatusBarInset: Boolean = false
 ) {
     val artUrl = remember(backdropUrl, posterUrl) {
         backdropUrl?.takeIf { it.isNotBlank() } ?: posterUrl?.takeIf { it.isNotBlank() }
@@ -210,21 +213,29 @@ fun SniffingLoadingView(
             contentDescription = "Cancel",
             backdrop = artBackdrop,
             onClick = onCancel,
+            size = if (compact) 38.dp else 44.dp,
+            iconSize = if (compact) 20.dp else 22.dp,
             modifier = Modifier
                 .align(Alignment.TopStart)
-                .displayCutoutPadding()
-                .padding(20.dp)
+                .then(
+                    if (compact) {
+                        if (applyStatusBarInset) Modifier.statusBarsPadding().padding(10.dp)
+                        else Modifier.padding(10.dp)
+                    } else {
+                        Modifier.displayCutoutPadding().padding(20.dp)
+                    }
+                )
         )
 
-        // Central Frosted Liquid Glass Connecting Card
+        // Center loading card: compact horizontal layout inside 16:9 Portrait hero slot; rich vertical layout fullscreen
         Box(
             modifier = Modifier
                 .align(Alignment.Center)
-                .padding(horizontal = 24.dp)
-                .widthIn(min = 300.dp, max = 460.dp)
+                .padding(horizontal = if (compact) 14.dp else 24.dp)
+                .widthIn(min = if (compact) 240.dp else 300.dp, max = 460.dp)
                 .liquidGlassSurface(
                     backdrop = artBackdrop,
-                    shape = RoundedCornerShape(26.dp),
+                    shape = RoundedCornerShape(if (compact) 18.dp else 26.dp),
                     blurRadius = 20.dp,
                     refractionHeight = 14.dp,
                     refractionAmount = 26.dp,
@@ -235,8 +246,90 @@ fun SniffingLoadingView(
                     shadowAlpha = 0.58f,
                     innerShadowColor = Color.White.copy(alpha = 0.14f)
                 )
-                .padding(horizontal = 24.dp, vertical = 22.dp)
+                .padding(horizontal = if (compact) 14.dp else 24.dp, vertical = if (compact) 12.dp else 22.dp)
         ) {
+            if (compact) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    if (thumbUrl != null) {
+                        AsyncImage(
+                            model = thumbUrl,
+                            contentDescription = title,
+                            contentScale = ContentScale.Crop,
+                            modifier = Modifier
+                                .size(width = 40.dp, height = 58.dp)
+                                .shadow(8.dp, RoundedCornerShape(9.dp))
+                                .clip(RoundedCornerShape(9.dp))
+                                .border(1.dp, Color.White.copy(alpha = 0.24f), RoundedCornerShape(9.dp))
+                        )
+                    }
+
+                    Box(
+                        contentAlignment = Alignment.Center,
+                        modifier = Modifier.size(46.dp)
+                    ) {
+                        Canvas(modifier = Modifier.fillMaxSize()) {
+                            val centerRadius = size.minDimension / 2f
+                            listOf(rippleOne, rippleTwo).forEach { progress ->
+                                val r = centerRadius * (0.58f + 0.42f * progress)
+                                drawCircle(
+                                    color = accent.copy(alpha = (1f - progress) * 0.42f),
+                                    radius = r,
+                                    style = Stroke(width = 1.6.dp.toPx())
+                                )
+                            }
+                            rotate(radarRotation) {
+                                drawArc(
+                                    brush = Brush.sweepGradient(
+                                        0.0f to Color.Transparent,
+                                        0.45f to accent.copy(alpha = 0.25f),
+                                        0.85f to accent,
+                                        1.0f to Color.White.copy(alpha = 0.95f)
+                                    ),
+                                    startAngle = 0f,
+                                    sweepAngle = 270f,
+                                    useCenter = false,
+                                    style = Stroke(width = 2.6.dp.toPx(), cap = StrokeCap.Round),
+                                    topLeft = androidx.compose.ui.geometry.Offset(5.dp.toPx(), 5.dp.toPx()),
+                                    size = androidx.compose.ui.geometry.Size(
+                                        size.width - 10.dp.toPx(),
+                                        size.height - 10.dp.toPx()
+                                    )
+                                )
+                            }
+                        }
+                        Icon(
+                            imageVector = Icons.Default.Sensors,
+                            contentDescription = null,
+                            tint = Color.White,
+                            modifier = Modifier.size(18.dp)
+                        )
+                    }
+
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = title,
+                            color = Color.White,
+                            fontSize = 14.5.sp,
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        Spacer(modifier = Modifier.height(3.dp))
+                        Text(
+                            text = activeMessage,
+                            color = Color(0xFFD6D8E4),
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Medium,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
+            } else {
             Column(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalAlignment = Alignment.CenterHorizontally
@@ -253,18 +346,18 @@ fun SniffingLoadingView(
                             contentDescription = title,
                             contentScale = ContentScale.Crop,
                             modifier = Modifier
-                                .size(width = 66.dp, height = 96.dp)
+                                .size(width = if (compact) 48.dp else 66.dp, height = if (compact) 70.dp else 96.dp)
                                 .shadow(12.dp, RoundedCornerShape(12.dp))
                                 .clip(RoundedCornerShape(12.dp))
                                 .border(1.dp, Color.White.copy(alpha = 0.24f), RoundedCornerShape(12.dp))
                         )
-                        Spacer(modifier = Modifier.width(18.dp))
+                        Spacer(modifier = Modifier.width(if (compact) 14.dp else 18.dp))
                     }
 
                     // Live Radar / Sonar Search Animation
                     Box(
                         contentAlignment = Alignment.Center,
-                        modifier = Modifier.size(92.dp)
+                        modifier = Modifier.size(if (compact) 70.dp else 92.dp)
                     ) {
                         Canvas(modifier = Modifier.fillMaxSize()) {
                             val centerRadius = size.minDimension / 2f
@@ -306,7 +399,7 @@ fun SniffingLoadingView(
                         Box(
                             contentAlignment = Alignment.Center,
                             modifier = Modifier
-                                .size(50.dp)
+                                .size(if (compact) 40.dp else 50.dp)
                                 .background(
                                     color = Color.White.copy(alpha = 0.12f),
                                     shape = CircleShape
@@ -317,25 +410,25 @@ fun SniffingLoadingView(
                                 imageVector = Icons.Default.Sensors,
                                 contentDescription = null,
                                 tint = Color.White,
-                                modifier = Modifier.size(26.dp)
+                                modifier = Modifier.size(if (compact) 21.dp else 26.dp)
                             )
                         }
                     }
                 }
 
-                Spacer(modifier = Modifier.height(16.dp))
+                Spacer(modifier = Modifier.height(if (compact) 10.dp else 16.dp))
 
                 Text(
                     text = title,
                     color = Color.White,
-                    fontSize = 19.sp,
+                    fontSize = if (compact) 16.sp else 19.sp,
                     fontWeight = FontWeight.Bold,
                     textAlign = TextAlign.Center,
-                    maxLines = 2,
+                    maxLines = if (compact) 1 else 2,
                     overflow = TextOverflow.Ellipsis
                 )
 
-                Spacer(modifier = Modifier.height(10.dp))
+                Spacer(modifier = Modifier.height(if (compact) 6.dp else 10.dp))
 
                 // Live Search Status Pill (pulsing dot + elapsed counter)
                 Surface(
@@ -385,6 +478,7 @@ fun SniffingLoadingView(
                         overflow = TextOverflow.Ellipsis
                     )
                 }
+            }
             }
         }
     }

@@ -56,14 +56,14 @@ object PerformanceModePolicy {
         return if (performanceMode) {
             ImageLoaderProfile(
                 memoryCachePercent = 0.12,
-                diskCacheMaxBytes = 120L * 1024L * 1024L,
+                diskCacheMaxBytes = 50L * 1024L * 1024L,
                 allowRgb565 = true,
                 crossfadeEnabled = false
             )
         } else {
             ImageLoaderProfile(
                 memoryCachePercent = 0.25,
-                diskCacheMaxBytes = 250L * 1024L * 1024L,
+                diskCacheMaxBytes = 100L * 1024L * 1024L,
                 allowRgb565 = false,
                 crossfadeEnabled = true
             )

@@ -20,6 +20,9 @@ import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import com.oam.zenithmovies.ui.common.GridPageSkeleton
 import com.oam.zenithmovies.ui.common.LiquidGlassFilterChipBar
 import com.oam.zenithmovies.ui.common.LiquidGlassSearchField
+import com.oam.zenithmovies.ui.common.ScreenHeaderPill
+import compose.icons.TablerIcons
+import compose.icons.tablericons.DeviceTv
 import com.oam.zenithmovies.ui.common.animatedGridCard
 import com.oam.zenithmovies.ui.common.rememberEffectiveScrollAnimationConfig
 import com.oam.zenithmovies.ui.common.rememberScrollMotionState
@@ -227,6 +230,8 @@ fun TvShowsScreen(
 
     val density = LocalDensity.current
     val gridBackdrop = rememberLayerBackdrop()
+    val quickMenuBackdrop = rememberLayerBackdrop()
+    var quickMenuTarget by remember { mutableStateOf<com.oam.zenithmovies.ui.common.PosterQuickMenuTarget?>(null) }
     val genreNames = remember { TV_GENRES.map { it.name } }
     val statusBarTop = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
     var headerHeightDp by remember { mutableStateOf(statusBarTop + 148.dp) }
@@ -238,9 +243,11 @@ fun TvShowsScreen(
     }
 
     val zenithColors = ZenithTheme.colors
+    Box(modifier = Modifier.fillMaxSize()) {
     Box(
         modifier = Modifier
             .fillMaxSize()
+            .layerBackdrop(quickMenuBackdrop)
             .background(zenithColors.background)
     ) {
         if (isLoading && displayList.isEmpty()) {
@@ -291,6 +298,9 @@ fun TvShowsScreen(
                             cardWidth = 110.dp,
                             onClick = {
                                 onTvClick(tvShow.id)
+                            },
+                            onLongClick = {
+                                quickMenuTarget = com.oam.zenithmovies.ui.common.PosterQuickMenuTarget.fromTvShow(tvShow)
                             }
                         )
                     }
@@ -336,11 +346,10 @@ fun TvShowsScreen(
                 .statusBarsPadding()
                 .padding(bottom = 8.dp)
         ) {
-            Text(
-                text = "TV Shows",
-                color = zenithColors.textPrimary,
-                fontSize = 24.sp,
-                fontWeight = FontWeight.Bold,
+            ScreenHeaderPill(
+                title = "TV Shows",
+                icon = TablerIcons.DeviceTv,
+                backdrop = gridBackdrop,
                 modifier = Modifier.padding(start = 16.dp, top = 12.dp, bottom = 6.dp)
             )
 
@@ -380,5 +389,15 @@ fun TvShowsScreen(
                 )
             }
         }
+    }
+
+    com.oam.zenithmovies.ui.common.PosterQuickMenuHost(
+        target = quickMenuTarget,
+        backdrop = quickMenuBackdrop,
+        onDismiss = { quickMenuTarget = null },
+        onViewDetails = { target ->
+            if (target.tmdbId > 0) onTvClick(target.tmdbId)
+        }
+    )
     }
 }

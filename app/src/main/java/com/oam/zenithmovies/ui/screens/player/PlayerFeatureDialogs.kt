@@ -129,6 +129,12 @@ fun PlaybackSpeedDialog(
     onDismiss: () -> Unit
 ) {
     val context = LocalContext.current
+    val zenithColors = ZenithTheme.colors
+    val isDark = zenithColors.isDark
+    val modalTextPrimary = if (isDark) Color.White else zenithColors.textPrimary
+    val modalTextSecondary = if (isDark) Color(0xFF9E9EB2) else zenithColors.textSecondary
+    val stepSurface = if (isDark) Color(0xFF282A3B).copy(alpha = 0.56f) else zenithColors.chipUnselected
+    val stepFallback = if (isDark) Color(0xFF282A3B).copy(alpha = 0.90f) else zenithColors.surfaceVariant
     val presets = listOf(0.5f, 0.75f, 1.0f, 1.25f, 1.5f, 1.75f, 2.0f, 2.5f)
 
     LiquidGlassModalOverlay(
@@ -157,7 +163,7 @@ fun PlaybackSpeedDialog(
                     Spacer(modifier = Modifier.width(8.dp))
                     Text(
                         text = "Playback Speed",
-                        color = Color.White,
+                        color = modalTextPrimary,
                         fontSize = 17.sp,
                         fontWeight = FontWeight.Bold
                     )
@@ -173,8 +179,9 @@ fun PlaybackSpeedDialog(
                     },
                     size = 34.dp,
                     iconSize = 18.dp,
-                    surfaceTint = Color(0xFF1C1E2B).copy(alpha = 0.56f),
-                    fallbackTint = Color(0xFF1C1E2B).copy(alpha = 0.88f),
+                    tint = modalTextPrimary,
+                    surfaceTint = if (isDark) Color(0xFF1C1E2B).copy(alpha = 0.56f) else zenithColors.glassSurfaceTint,
+                    fallbackTint = if (isDark) Color(0xFF1C1E2B).copy(alpha = 0.88f) else zenithColors.glassFallbackTint,
                     modifier = Modifier.align(Alignment.CenterEnd)
                 )
             }
@@ -198,13 +205,13 @@ fun PlaybackSpeedDialog(
                     Column {
                         Text(
                             text = formatSpeedLabel(currentSpeed),
-                            color = Color.White,
+                            color = modalTextPrimary,
                             fontSize = 22.sp,
                             fontWeight = FontWeight.ExtraBold
                         )
                         Text(
                             text = if (currentSpeed == 1.0f) "Normal Speed" else "Custom Playback Rate",
-                            color = Color(0xFF9E9EB2),
+                            color = modalTextSecondary,
                             fontSize = 11.5.sp
                         )
                     }
@@ -223,8 +230,9 @@ fun PlaybackSpeedDialog(
                             },
                             size = 34.dp,
                             iconSize = 16.dp,
-                            surfaceTint = Color(0xFF282A3B).copy(alpha = 0.56f),
-                            fallbackTint = Color(0xFF282A3B).copy(alpha = 0.90f)
+                            tint = modalTextPrimary,
+                            surfaceTint = stepSurface,
+                            fallbackTint = stepFallback
                         )
 
                         if (currentSpeed != 1.0f) {
@@ -236,13 +244,13 @@ fun PlaybackSpeedDialog(
                                 },
                                 shape = RoundedCornerShape(10.dp),
                                 isPrimaryGlass = true,
-                                surfaceTint = Color(0xFF281F4D).copy(alpha = 0.56f),
-                                fallbackTint = Color(0xFF281F4D).copy(alpha = 0.90f),
+                                surfaceTint = if (isDark) Color(0xFF281F4D).copy(alpha = 0.56f) else zenithColors.accent,
+                                fallbackTint = if (isDark) Color(0xFF281F4D).copy(alpha = 0.90f) else zenithColors.accent,
                                 contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp)
                             ) {
                                 Text(
                                     text = "Reset",
-                                    color = lerp(ZenithTheme.colors.accent, Color.White, 0.72f),
+                                    color = if (isDark) lerp(ZenithTheme.colors.accent, Color.White, 0.72f) else zenithColors.onAccent,
                                     fontSize = 12.sp,
                                     fontWeight = FontWeight.SemiBold
                                 )
@@ -259,8 +267,9 @@ fun PlaybackSpeedDialog(
                             },
                             size = 34.dp,
                             iconSize = 16.dp,
-                            surfaceTint = Color(0xFF282A3B).copy(alpha = 0.56f),
-                            fallbackTint = Color(0xFF282A3B).copy(alpha = 0.90f)
+                            tint = modalTextPrimary,
+                            surfaceTint = stepSurface,
+                            fallbackTint = stepFallback
                         )
                     }
                 }
@@ -298,7 +307,7 @@ fun PlaybackSpeedDialog(
                                 ) {
                                     Text(
                                         text = formatSpeedLabel(preset),
-                                        color = if (isSelected) Color.White else Color(0xFFD0D0DC),
+                                        color = if (isSelected) modalTextPrimary else if (isDark) Color(0xFFD0D0DC) else zenithColors.textSecondary,
                                         fontSize = 13.5.sp,
                                         fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium
                                     )
@@ -365,6 +374,10 @@ fun EpisodesSelectionDialog(
                 .fillMaxSize()
                 .padding(horizontal = 18.dp, vertical = 14.dp)
         ) {
+            val zenithColors = ZenithTheme.colors
+            val isDark = zenithColors.isDark
+            val modalTextPrimary = if (isDark) Color.White else zenithColors.textPrimary
+            val modalTextSecondary = if (isDark) Color(0xFFB4B4CA) else zenithColors.textSecondary
             // Header Row
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -374,13 +387,13 @@ fun EpisodesSelectionDialog(
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
                         text = "Episodes",
-                        color = Color.White,
+                        color = modalTextPrimary,
                         fontSize = 18.sp,
                         fontWeight = FontWeight.Bold
                     )
                     Text(
                         text = "$seriesTitle • Season $browsedSeason",
-                        color = Color(0xFFB4B4CA),
+                        color = modalTextSecondary,
                         fontSize = 12.sp,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
@@ -397,8 +410,9 @@ fun EpisodesSelectionDialog(
                     },
                     size = 34.dp,
                     iconSize = 18.dp,
-                    surfaceTint = Color(0xFF1C1E2B).copy(alpha = 0.56f),
-                    fallbackTint = Color(0xFF1C1E2B).copy(alpha = 0.88f)
+                    tint = modalTextPrimary,
+                    surfaceTint = if (isDark) Color(0xFF1C1E2B).copy(alpha = 0.56f) else zenithColors.glassSurfaceTint,
+                    fallbackTint = if (isDark) Color(0xFF1C1E2B).copy(alpha = 0.88f) else zenithColors.glassFallbackTint
                 )
             }
 
@@ -423,7 +437,7 @@ fun EpisodesSelectionDialog(
                         ) {
                             Text(
                                 text = "Season ${season.seasonNumber}",
-                                color = if (isSelected) Color.White else Color(0xFFC8C8DC),
+                                color = if (isSelected) modalTextPrimary else if (isDark) Color(0xFFC8C8DC) else zenithColors.textSecondary,
                                 fontSize = 12.5.sp,
                                 fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
                                 modifier = Modifier.padding(horizontal = 14.dp, vertical = 7.dp)
@@ -510,12 +524,16 @@ private fun EpisodeRowCard(
     backdrop: Backdrop,
     onClick: () -> Unit
 ) {
+    val zenithColors = ZenithTheme.colors
+    val isDark = zenithColors.isDark
+    val rowTextPrimary = if (isDark) Color.White else zenithColors.textPrimary
+    val rowTextSecondary = if (isDark) Color(0xFF9E9EB4) else zenithColors.textSecondary
     LiquidGlassCardItem(
         backdrop = backdrop,
         shape = RoundedCornerShape(14.dp),
         isSelected = isCurrent,
         accentColor = AccentPurple,
-        selectedTint = Color(0xFF281F4D).copy(alpha = 0.60f),
+        selectedTint = if (isDark) Color(0xFF281F4D).copy(alpha = 0.60f) else lerp(AccentPurple, Color.White, 0.84f).copy(alpha = 0.92f),
         onClick = onClick,
         modifier = Modifier.fillMaxWidth()
     ) {
@@ -590,7 +608,7 @@ private fun EpisodeRowCard(
                 ) {
                     Text(
                         text = "$episodeNumber. $title",
-                        color = Color.White,
+                        color = rowTextPrimary,
                         fontSize = 14.sp,
                         fontWeight = if (isCurrent) FontWeight.Bold else FontWeight.SemiBold,
                         maxLines = 1,
@@ -600,12 +618,12 @@ private fun EpisodeRowCard(
                     if (isCurrent) {
                         Surface(
                             shape = RoundedCornerShape(6.dp),
-                            color = AccentPurple.copy(alpha = 0.26f),
+                            color = AccentPurple.copy(alpha = if (isDark) 0.26f else 0.14f),
                             border = BorderStroke(1.dp, AccentPurple.copy(alpha = 0.65f))
                         ) {
                             Text(
                                 text = "Playing",
-                                color = lerp(ZenithTheme.colors.accent, Color.White, 0.72f),
+                                color = if (isDark) lerp(ZenithTheme.colors.accent, Color.White, 0.72f) else zenithColors.accent,
                                 fontSize = 10.sp,
                                 fontWeight = FontWeight.Bold,
                                 modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp)
@@ -618,7 +636,7 @@ private fun EpisodeRowCard(
                     Spacer(modifier = Modifier.height(2.dp))
                     Text(
                         text = "${runtimeMin} min",
-                        color = Color(0xFFA8A8C0),
+                        color = rowTextSecondary,
                         fontSize = 11.sp,
                         fontWeight = FontWeight.Medium
                     )
@@ -628,7 +646,7 @@ private fun EpisodeRowCard(
                     Spacer(modifier = Modifier.height(3.dp))
                     Text(
                         text = overview,
-                        color = Color(0xFF9E9EB4),
+                        color = rowTextSecondary,
                         fontSize = 11.5.sp,
                         lineHeight = 15.sp,
                         maxLines = 2,
@@ -651,6 +669,10 @@ fun CastDevicesDialog(
     onDismiss: () -> Unit
 ) {
     val context = LocalContext.current
+    val zenithColors = ZenithTheme.colors
+    val isDark = zenithColors.isDark
+    val modalTextPrimary = if (isDark) Color.White else zenithColors.textPrimary
+    val modalTextSecondary = if (isDark) Color(0xFFA8A8BE) else zenithColors.textSecondary
     val castState by castManager.state.collectAsState()
 
     LaunchedEffect(Unit) {
@@ -695,13 +717,13 @@ fun CastDevicesDialog(
                     Column {
                         Text(
                             text = if (castState.connectedDevice != null) "Casting Active" else "Cast to TV / Device",
-                            color = Color.White,
+                            color = modalTextPrimary,
                             fontSize = 17.sp,
                             fontWeight = FontWeight.Bold
                         )
                         Text(
                             text = title,
-                            color = Color(0xFFA8A8BE),
+                            color = modalTextSecondary,
                             fontSize = 11.5.sp,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
@@ -724,8 +746,9 @@ fun CastDevicesDialog(
                             },
                             size = 34.dp,
                             iconSize = 18.dp,
-                            surfaceTint = Color(0xFF1C1E2B).copy(alpha = 0.56f),
-                            fallbackTint = Color(0xFF1C1E2B).copy(alpha = 0.88f)
+                            tint = modalTextPrimary,
+                            surfaceTint = if (isDark) Color(0xFF1C1E2B).copy(alpha = 0.56f) else zenithColors.glassSurfaceTint,
+                            fallbackTint = if (isDark) Color(0xFF1C1E2B).copy(alpha = 0.88f) else zenithColors.glassFallbackTint
                         )
                     }
                     LiquidGlassIconButton(
@@ -738,8 +761,9 @@ fun CastDevicesDialog(
                         },
                         size = 34.dp,
                         iconSize = 18.dp,
-                        surfaceTint = Color(0xFF1C1E2B).copy(alpha = 0.56f),
-                        fallbackTint = Color(0xFF1C1E2B).copy(alpha = 0.88f)
+                        tint = modalTextPrimary,
+                        surfaceTint = if (isDark) Color(0xFF1C1E2B).copy(alpha = 0.56f) else zenithColors.glassSurfaceTint,
+                        fallbackTint = if (isDark) Color(0xFF1C1E2B).copy(alpha = 0.88f) else zenithColors.glassFallbackTint
                     )
                 }
             }
@@ -760,7 +784,7 @@ fun CastDevicesDialog(
                         shape = RoundedCornerShape(16.dp),
                         isSelected = true,
                         accentColor = AccentPurple,
-                        selectedTint = Color(0xFF281F4D).copy(alpha = 0.58f),
+                        selectedTint = if (isDark) Color(0xFF281F4D).copy(alpha = 0.58f) else lerp(AccentPurple, Color.White, 0.86f).copy(alpha = 0.94f),
                         modifier = Modifier.fillMaxWidth()
                     ) {
                         Column(
@@ -778,13 +802,13 @@ fun CastDevicesDialog(
                             Spacer(modifier = Modifier.height(6.dp))
                             Text(
                                 text = connected.name,
-                                color = Color.White,
+                                color = modalTextPrimary,
                                 fontSize = 16.sp,
                                 fontWeight = FontWeight.Bold
                             )
                             Text(
                                 text = "${connected.model} • ${connected.ipAddress}",
-                                color = Color(0xFFC4BED8),
+                                color = modalTextSecondary,
                                 fontSize = 12.sp
                             )
 
@@ -792,7 +816,7 @@ fun CastDevicesDialog(
 
                             Text(
                                 text = "${formatDuration(castState.castPositionMs)} / ${formatDuration(castState.castDurationMs)}",
-                                color = Color.White,
+                                color = modalTextPrimary,
                                 fontSize = 13.sp,
                                 fontWeight = FontWeight.SemiBold
                             )
@@ -813,8 +837,9 @@ fun CastDevicesDialog(
                                     },
                                     size = 44.dp,
                                     iconSize = 22.dp,
-                                    surfaceTint = Color.White.copy(alpha = 0.14f),
-                                    fallbackTint = Color(0xFF2B2840)
+                                    tint = modalTextPrimary,
+                                    surfaceTint = if (isDark) Color.White.copy(alpha = 0.14f) else zenithColors.chipUnselected,
+                                    fallbackTint = if (isDark) Color(0xFF2B2840) else zenithColors.surfaceVariant
                                 )
 
                                 LiquidGlassIconButton(
@@ -827,7 +852,8 @@ fun CastDevicesDialog(
                                     },
                                     size = 56.dp,
                                     iconSize = 28.dp,
-                                    surfaceTint = AccentPurple.copy(alpha = 0.62f),
+                                    tint = Color.White,
+                                    surfaceTint = AccentPurple.copy(alpha = 0.88f),
                                     fallbackTint = AccentPurple
                                 )
 
@@ -841,8 +867,9 @@ fun CastDevicesDialog(
                                     },
                                     size = 44.dp,
                                     iconSize = 22.dp,
-                                    surfaceTint = Color.White.copy(alpha = 0.14f),
-                                    fallbackTint = Color(0xFF2B2840)
+                                    tint = modalTextPrimary,
+                                    surfaceTint = if (isDark) Color.White.copy(alpha = 0.14f) else zenithColors.chipUnselected,
+                                    fallbackTint = if (isDark) Color(0xFF2B2840) else zenithColors.surfaceVariant
                                 )
                             }
 
@@ -852,7 +879,7 @@ fun CastDevicesDialog(
                                 backdrop = innerBackdrop,
                                 shape = RoundedCornerShape(10.dp),
                                 isSelected = false,
-                                defaultTint = Color(0xFF3E1820).copy(alpha = 0.50f),
+                                defaultTint = if (isDark) Color(0xFF3E1820).copy(alpha = 0.50f) else Color(0xFFFEE2E2).copy(alpha = 0.90f),
                                 defaultBorderColor = Color(0xFFFF6B6B).copy(alpha = 0.72f),
                                 onClick = {
                                     ZenithHaptics.heavyClick(context)
@@ -868,7 +895,7 @@ fun CastDevicesDialog(
                                 ) {
                                     Text(
                                         text = "Disconnect Cast",
-                                        color = Color(0xFFFF9898),
+                                        color = if (isDark) Color(0xFFFF9898) else Color(0xFFB91C1C),
                                         fontWeight = FontWeight.SemiBold,
                                         fontSize = 13.sp
                                     )
@@ -890,13 +917,13 @@ fun CastDevicesDialog(
                         LiquidGlassCardItem(
                             backdrop = innerBackdrop,
                             shape = RoundedCornerShape(10.dp),
-                            defaultTint = Color(0xFF3A1F24).copy(alpha = 0.56f),
+                            defaultTint = if (isDark) Color(0xFF3A1F24).copy(alpha = 0.56f) else Color(0xFFFEE2E2).copy(alpha = 0.92f),
                             defaultBorderColor = Color(0xFFE55353).copy(alpha = 0.55f),
                             modifier = Modifier.fillMaxWidth()
                         ) {
                             Text(
                                 text = castState.errorMessage.orEmpty(),
-                                color = Color(0xFFFFB4B4),
+                                color = if (isDark) Color(0xFFFFB4B4) else Color(0xFFB91C1C),
                                 fontSize = 12.sp,
                                 modifier = Modifier.padding(10.dp)
                             )
@@ -917,7 +944,7 @@ fun CastDevicesDialog(
                                 Spacer(modifier = Modifier.width(12.dp))
                                 Text(
                                     text = castState.statusMessage ?: "Connecting to TV...",
-                                    color = Color.White,
+                                    color = modalTextPrimary,
                                     fontSize = 13.sp
                                 )
                             }
@@ -932,7 +959,7 @@ fun CastDevicesDialog(
                     ) {
                         Text(
                             text = "NEARBY WI-FI DEVICES",
-                            color = Color(0xFF9EA0B8),
+                            color = modalTextSecondary,
                             fontSize = 11.sp,
                             fontWeight = FontWeight.Bold,
                             letterSpacing = 0.6.sp
@@ -966,7 +993,7 @@ fun CastDevicesDialog(
                                 } else {
                                     "No DLNA/Chromecast receivers detected automatically on Wi-Fi. You can still use System Wireless Display or an External Cast App below."
                                 },
-                                color = Color(0xFFA6A8BC),
+                                color = modalTextSecondary,
                                 fontSize = 12.sp,
                                 lineHeight = 17.sp,
                                 modifier = Modifier.padding(12.dp)
@@ -1006,7 +1033,7 @@ fun CastDevicesDialog(
 
                     Text(
                         text = "MORE CASTING OPTIONS",
-                        color = Color(0xFF9EA0B8),
+                        color = modalTextSecondary,
                         fontSize = 11.sp,
                         fontWeight = FontWeight.Bold,
                         letterSpacing = 0.6.sp
@@ -1066,6 +1093,10 @@ private fun CastDeviceRow(
     backdrop: Backdrop,
     onClick: () -> Unit
 ) {
+    val zenithColors = ZenithTheme.colors
+    val isDark = zenithColors.isDark
+    val rowTextPrimary = if (isDark) Color.White else zenithColors.textPrimary
+    val rowTextSecondary = if (isDark) Color(0xFFA0A0B6) else zenithColors.textSecondary
     LiquidGlassCardItem(
         backdrop = backdrop,
         shape = RoundedCornerShape(12.dp),
@@ -1082,7 +1113,7 @@ private fun CastDeviceRow(
             Box(
                 modifier = Modifier
                     .size(38.dp)
-                    .background(AccentPurple.copy(alpha = 0.22f), RoundedCornerShape(10.dp)),
+                    .background(AccentPurple.copy(alpha = if (isDark) 0.22f else 0.14f), RoundedCornerShape(10.dp)),
                 contentAlignment = Alignment.Center
             ) {
                 Icon(
@@ -1096,7 +1127,7 @@ private fun CastDeviceRow(
             Column(modifier = Modifier.weight(1f)) {
                 Text(
                     text = device.name,
-                    color = Color.White,
+                    color = rowTextPrimary,
                     fontSize = 14.sp,
                     fontWeight = FontWeight.SemiBold,
                     maxLines = 1,
@@ -1104,7 +1135,7 @@ private fun CastDeviceRow(
                 )
                 Text(
                     text = "${device.model} • ${device.ipAddress}",
-                    color = Color(0xFFA0A0B6),
+                    color = rowTextSecondary,
                     fontSize = 11.5.sp,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
@@ -1112,11 +1143,11 @@ private fun CastDeviceRow(
             }
             Surface(
                 shape = RoundedCornerShape(6.dp),
-                color = AccentPurple.copy(alpha = 0.22f)
+                color = AccentPurple.copy(alpha = if (isDark) 0.22f else 0.14f)
             ) {
                 Text(
                     text = if (device.type == CastDeviceType.DLNA_TV) "DLNA" else "Cast",
-                    color = lerp(ZenithTheme.colors.accent, Color.White, 0.72f),
+                    color = if (isDark) lerp(ZenithTheme.colors.accent, Color.White, 0.72f) else zenithColors.accent,
                     fontSize = 10.sp,
                     fontWeight = FontWeight.Bold,
                     modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
@@ -1134,6 +1165,10 @@ private fun CastOptionActionRow(
     backdrop: Backdrop,
     onClick: () -> Unit
 ) {
+    val zenithColors = ZenithTheme.colors
+    val isDark = zenithColors.isDark
+    val rowTextPrimary = if (isDark) Color.White else zenithColors.textPrimary
+    val rowTextSecondary = if (isDark) Color(0xFF9898AE) else zenithColors.textSecondary
     LiquidGlassCardItem(
         backdrop = backdrop,
         shape = RoundedCornerShape(12.dp),
@@ -1150,20 +1185,20 @@ private fun CastOptionActionRow(
             Icon(
                 imageVector = icon,
                 contentDescription = null,
-                tint = Color.White.copy(alpha = 0.88f),
+                tint = rowTextPrimary.copy(alpha = 0.88f),
                 modifier = Modifier.size(20.dp)
             )
             Spacer(modifier = Modifier.width(12.dp))
             Column(modifier = Modifier.weight(1f)) {
                 Text(
                     text = title,
-                    color = Color.White,
+                    color = rowTextPrimary,
                     fontSize = 13.5.sp,
                     fontWeight = FontWeight.SemiBold
                 )
                 Text(
                     text = subtitle,
-                    color = Color(0xFF9898AE),
+                    color = rowTextSecondary,
                     fontSize = 11.sp,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis

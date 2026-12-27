@@ -334,4 +334,54 @@ class OnDeviceRecommendationEngineTest {
         val titles = section?.items?.map { it.item.title }.orEmpty()
         assertEquals(listOf("Gullak", "Kota Factory", "Aspirants"), titles)
     }
+
+    @Test
+    fun `BecauseYouWatched switches to newly watched title instead of freezing on older heavy anchor`() {
+        val now = 1_750_000_000_000L
+        val seed1 = HomeMediaItem(901, "Strange Darling", "", "/sd.jpg", null, "2024-08-23", 6.9, 100, false, listOf(27), "en")
+        val seed2 = HomeMediaItem(902, "Ginger Snaps", "", "/gs.jpg", null, "2000-05-18", 7.0, 200, false, listOf(27), "en")
+        val seed3 = HomeMediaItem(903, "Southbound", "", "/sb.jpg", null, "2015-02-05", 5.9, 150, false, listOf(27), "en")
+
+        val newSeed1 = HomeMediaItem(911, "Drishyam", "", "/dr.jpg", null, "2015-07-31", 8.2, 500, false, listOf(53, 80), "hi")
+        val newSeed2 = HomeMediaItem(912, "Talvar", "", "/tl.jpg", null, "2015-10-02", 8.1, 300, false, listOf(53, 80), "hi")
+        val newSeed3 = HomeMediaItem(913, "Ratsasan", "", "/rt.jpg", null, "2018-10-05", 8.3, 400, false, listOf(53, 80), "ta")
+
+        // Old heavily-accumulated anchor (weight 3.5, 15 minutes ago)
+        val oldSubstance = UserAffinitySignal(
+            uniqueKey = "mv_933260",
+            tmdbId = 933260,
+            title = "The Substance",
+            isTv = false,
+            genreIds = listOf(27, 878),
+            originalLanguage = "en",
+            seededCandidates = listOf(seed1, seed2, seed3),
+            isWatchAnchored = true,
+            hasDetailedEnrichment = true,
+            enrichmentVersion = 2,
+            weight = 3.5,
+            timestampMs = now - 15 * 60_000L
+        )
+
+        // Newly watched movie (single watch, 1 minute ago)
+        val freshAndhadhun = UserAffinitySignal(
+            uniqueKey = "mv_534780",
+            tmdbId = 534780,
+            title = "Andhadhun",
+            isTv = false,
+            genreIds = listOf(53, 80),
+            originalLanguage = "hi",
+            seededCandidates = listOf(newSeed1, newSeed2, newSeed3),
+            isWatchAnchored = true,
+            hasDetailedEnrichment = true,
+            enrichmentVersion = 2,
+            weight = 1.35,
+            timestampMs = now - 60_000L
+        )
+
+        val section = OnDeviceRecommendationScorer.buildBecauseYouWatchedSection(
+            signals = listOf(oldSubstance, freshAndhadhun),
+            nowMs = now
+        )
+        assertEquals("Andhadhun", section?.anchorTitle)
+    }
 }

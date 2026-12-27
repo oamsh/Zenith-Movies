@@ -1,9 +1,7 @@
 package com.oam.zenithmovies.ui.theme
 
 import org.junit.Assert.assertEquals
-import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
-import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -52,6 +50,67 @@ class MaterialYouAccentResolverTest {
     }
 
     @Test
+    fun hyperOsStuckDefaultBlue_rejectsMismatchAndUsesActualWallpaperColor() {
+        // Simulates Xiaomi HyperOS leaving system_accent1 stuck at static Xiaomi blue (#ACC7FF / #0B57D0)
+        // while the user's wallpaper is warm crimson/gold.
+        val darkResult = MaterialYouAccentResolver.selectDynamicAccentFromInputs(
+            monetPrimaryArgb = 0xFFACC7FF.toInt(),
+            overlaySeedArgb = null,
+            wallpaperSeedCandidates = listOf(0xFF181414.toInt(), 0xFFE53935.toInt()),
+            oemUiLabel = "HyperOS / MIUI",
+            isSystemWallpaperSupported = true,
+            isDark = true,
+            overlayColorSource = "home_wallpaper"
+        )
+        assertEquals("Wallpaper Colors", darkResult.sourceLabel)
+        val darkHue = MaterialYouAccentResolver.rgbToHsv(darkResult.accentArgb)[0]
+        assertTrue("Expected red hue near 0/360, got $darkHue", darkHue <= 20f || darkHue >= 340f)
+
+        val lightResult = MaterialYouAccentResolver.selectDynamicAccentFromInputs(
+            monetPrimaryArgb = 0xFF0B57D0.toInt(),
+            overlaySeedArgb = null,
+            wallpaperSeedCandidates = listOf(0xFF2E7D32.toInt()),
+            oemUiLabel = "HyperOS / MIUI",
+            isSystemWallpaperSupported = true,
+            isDark = false
+        )
+        assertEquals("Wallpaper Colors", lightResult.sourceLabel)
+        val lightHue = MaterialYouAccentResolver.rgbToHsv(lightResult.accentArgb)[0]
+        assertTrue("Expected green hue 100..150, got $lightHue", lightHue in 100f..150f)
+    }
+
+    @Test
+    fun explicitSystemPresetOnCustomOs_overridesStuckMonet() {
+        val result = MaterialYouAccentResolver.selectDynamicAccentFromInputs(
+            monetPrimaryArgb = 0xFFACC7FF.toInt(), // Stuck OEM blue
+            overlaySeedArgb = 0xFFFF9800.toInt(), // User preset amber
+            wallpaperSeedCandidates = listOf(0xFF37474F.toInt()),
+            oemUiLabel = "HyperOS / MIUI",
+            isSystemWallpaperSupported = true,
+            overlayColorSource = "preset"
+        )
+
+        assertEquals("System Theme Palette", result.sourceLabel)
+        val hue = MaterialYouAccentResolver.rgbToHsv(result.accentArgb)[0]
+        assertTrue("Expected amber hue 25..50, got $hue", hue in 25f..50f)
+    }
+
+    @Test
+    fun extractSeedColorsFromPixels_ignoresAmlpBlackAndFindsVividDominantHue() {
+        val pixels = IntArray(100) { idx ->
+            when {
+                idx < 70 -> 0xFF050507.toInt() // Dark AMOLED background
+                idx < 90 -> 0xFF00C853.toInt() // Vivid Emerald subject
+                else -> 0xFF2196F3.toInt()     // Secondary Blue glow
+            }
+        }
+        val seeds = MaterialYouAccentResolver.extractSeedColorsFromPixels(pixels)
+        assertTrue("Expected >= 2 distinct hue clusters, got $seeds", seeds.size >= 2)
+        val primaryHue = MaterialYouAccentResolver.rgbToHsv(seeds.first())[0]
+        assertTrue("Expected dominant emerald hue 115..165, got $primaryHue", primaryHue in 115f..165f)
+    }
+
+    @Test
     fun genuinePurpleWallpaper_keepsPurpleMonetWithoutFalseRejection() {
         val result = MaterialYouAccentResolver.selectDynamicAccentFromInputs(
             monetPrimaryArgb = 0xFFD0BCFF.toInt(),
@@ -74,10 +133,9 @@ class MaterialYouAccentResolverTest {
               "android.theme.customization.color_source": "preset"
             }
         """.trimIndent()
-        assertEquals(
-            0xFF2979FF.toInt(),
-            MaterialYouAccentResolver.extractSeedFromThemeOverlayJson(standardJson)
-        )
+        val info = MaterialYouAccentResolver.extractThemeOverlayInfo(standardJson)
+        assertEquals(0xFF2979FF.toInt(), info.seedArgb)
+        assertEquals("preset", info.colorSource)
 
         val accentJson = """
             {
@@ -95,15 +153,12 @@ class MaterialYouAccentResolverTest {
 
     @Test
     fun contrastAndDarkSafety_computeReadableOnAccentColors() {
-        // Bright yellow/mint wallpaper accent -> dark ink foreground
         val brightYellow = 0xFFFFEB3B.toInt()
         assertEquals(0xFF0B0C10.toInt(), MaterialYouAccentResolver.computeOnAccentArgb(brightYellow))
 
-        // Deep red / indigo -> crisp white foreground
         val deepRed = 0xFFE50914.toInt()
         assertEquals(0xFFFFFFFF.toInt(), MaterialYouAccentResolver.computeOnAccentArgb(deepRed))
 
-        // Very dark wallpaper seed is lifted to dark-UI readable luminance
         val lifted = MaterialYouAccentResolver.harmonizeAccentForDarkUi(0xFF0D2B45.toInt())
         val hsv = MaterialYouAccentResolver.rgbToHsv(lifted)
         assertTrue("Expected lifted value >= 0.70, got ${hsv[2]}", hsv[2] >= 0.70f)

@@ -99,12 +99,14 @@ import com.oam.zenithmovies.ui.screens.home.HomeScreen
 import com.oam.zenithmovies.ui.screens.movies.MoviesScreen
 import com.oam.zenithmovies.ui.screens.settings.SettingsScreen
 import com.oam.zenithmovies.ui.screens.tvshows.TvShowsScreen
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Download
+import androidx.compose.material.icons.rounded.Home
+import androidx.compose.material.icons.rounded.LiveTv
+import androidx.compose.material.icons.rounded.Movie
+import androidx.compose.material.icons.rounded.Settings
 import compose.icons.TablerIcons
 import compose.icons.tablericons.DeviceTv
-import compose.icons.tablericons.Download
-import compose.icons.tablericons.Home
-import compose.icons.tablericons.Movie
-import compose.icons.tablericons.Settings
 import com.kyant.backdrop.backdrops.layerBackdrop
 import com.kyant.backdrop.backdrops.rememberLayerBackdrop
 
@@ -112,11 +114,11 @@ enum class BottomNavTab(
     val title: String,
     val icon: ImageVector
 ) {
-    HOME("Home", TablerIcons.Home),
-    MOVIES("Movies", TablerIcons.Movie),
-    TV_SHOWS("TV Shows", TablerIcons.DeviceTv),
-    DOWNLOADS("Downloads", TablerIcons.Download),
-    SETTINGS("Settings", TablerIcons.Settings)
+    HOME("Home", Icons.Rounded.Home),
+    MOVIES("Movies", Icons.Rounded.Movie),
+    TV_SHOWS("TV Shows", Icons.Rounded.LiveTv),
+    DOWNLOADS("Downloads", Icons.Rounded.Download),
+    SETTINGS("Settings", Icons.Rounded.Settings)
 }
 
 private sealed interface DetailRoute {
@@ -677,13 +679,22 @@ private fun HomeModeSwitchFloatingPill(
         animationSpec = if (animateTransitions) spring(dampingRatio = 0.72f, stiffness = 440f) else snap(),
         label = "HomeModeSwitchThumb"
     )
+    val isDark = zenithColors.isDark
     val trackColor by animateColorAsState(
-        targetValue = if (isInOttMode) zenithColors.accent else Color.White.copy(alpha = 0.24f),
+        targetValue = when {
+            isInOttMode -> zenithColors.accent
+            isDark -> Color.White.copy(alpha = 0.24f)
+            else -> Color(0xFFB3BDD4)
+        },
         animationSpec = if (animateTransitions) tween(durationMillis = 200) else snap(),
         label = "HomeModeSwitchTrack"
     )
     val borderColor by animateColorAsState(
-        targetValue = if (isInOttMode) zenithColors.accent.copy(alpha = 0.55f) else Color.White.copy(alpha = 0.24f),
+        targetValue = when {
+            isInOttMode -> zenithColors.accent.copy(alpha = 0.55f)
+            isDark -> Color.White.copy(alpha = 0.24f)
+            else -> Color(0xFFCFD7EA)
+        },
         animationSpec = if (animateTransitions) tween(durationMillis = 200) else snap(),
         label = "HomeModePillBorder"
     )
@@ -705,12 +716,12 @@ private fun HomeModeSwitchFloatingPill(
                 blurRadius = 11.dp,
                 refractionHeight = 10.dp,
                 refractionAmount = 18.dp,
-                surfaceTint = Color(0xFF141622).copy(alpha = 0.52f),
-                fallbackTint = Color(0xFF141622).copy(alpha = 0.88f),
-                highlightAlpha = 0.62f,
+                surfaceTint = zenithColors.glassSurfaceTint,
+                fallbackTint = zenithColors.glassFallbackTint,
+                highlightAlpha = if (isDark) 0.62f else 0.45f,
                 shadowRadius = 16.dp,
-                shadowAlpha = 0.45f,
-                innerShadowColor = Color.White.copy(alpha = 0.16f)
+                shadowAlpha = if (isDark) 0.45f else 0.16f,
+                innerShadowColor = if (isDark) Color.White.copy(alpha = 0.16f) else Color.White.copy(alpha = 0.55f)
             )
             .border(BorderStroke(0.9.dp, borderColor), pillShape)
             .clip(pillShape)

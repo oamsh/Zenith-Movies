@@ -26,12 +26,11 @@ import javax.crypto.Cipher
 import javax.crypto.spec.IvParameterSpec
 import javax.crypto.spec.SecretKeySpec
 
-class DuloAndZxcStreamProvidersTest {
+class ZxcStreamProviderTest {
 
     @Before
     fun setUp() {
         MultiProviderResolver.clearAllEmbedProbeStateForTest()
-        DuloProvider.resetForTest()
         ZxcStreamProvider.resetForTest()
         ProviderHealthInspector.resetForTest()
     }
@@ -39,7 +38,6 @@ class DuloAndZxcStreamProvidersTest {
     @After
     fun tearDown() {
         MultiProviderResolver.clearAllEmbedProbeStateForTest()
-        DuloProvider.resetForTest()
         ZxcStreamProvider.resetForTest()
         ProviderHealthInspector.resetForTest()
     }
@@ -62,112 +60,13 @@ class DuloAndZxcStreamProvidersTest {
     }
 
     @Test
-    fun duloPollsPendingTokenFiltersDeadCdnAndMergesSubtitles() = runBlocking {
-        val resolveCalls = AtomicInteger(0)
-        var secondResolveSawToken = false
-
-        val mockClient = OkHttpClient.Builder()
-            .addInterceptor { chain ->
-                val req = chain.request()
-                val url = req.url.toString()
-                when {
-                    url.startsWith("https://dulo.mock/api/streams/resolve") -> {
-                        val callNum = resolveCalls.incrementAndGet()
-                        if (callNum == 1) {
-                            val json = """
-                                {
-                                  "found": true,
-                                  "pending": true,
-                                  "sources": [
-                                    { "label": "Lotus Antler · 1080p", "url": "https://cdn.dulo.mock/lotus/index.m3u8" }
-                                  ]
-                                }
-                            """.trimIndent()
-                            buildResponse(req, 200, json.toByteArray(), "application/json", mapOf("X-Token" to "tok-123"))
-                        } else {
-                            secondResolveSawToken = req.header("X-Token") == "tok-123"
-                            val json = """
-                                {
-                                  "found": true,
-                                  "pending": false,
-                                  "sources": [
-                                    {
-                                      "label": "Lotus Antler · 1080p",
-                                      "url": "https://cdn.dulo.mock/lotus/index.m3u8"
-                                    },
-                                    {
-                                      "label": "Lilac Jade · 1080p",
-                                      "url": "https://cdn.dulo.mock/lilac/index.m3u8",
-                                      "captions": [
-                                        { "id": "en", "url": "https://sub.dulo.mock/en.vtt", "language": "en", "display": "English", "format": "vtt" }
-                                      ]
-                                    },
-                                    {
-                                      "label": "Ivy Antler · 720p",
-                                      "url": "https://cdn.dulo.mock/ivy/index.m3u8"
-                                    }
-                                  ]
-                                }
-                            """.trimIndent()
-                            buildResponse(req, 200, json.toByteArray(), "application/json")
-                        }
-                    }
-                    url.startsWith("https://dulo.mock/api/subtitles/search") -> {
-                        val subsJson = """
-                            [
-                              { "url": "https://cache.vdrk.site/hi.vtt", "language": "hi", "display": "Hindi", "format": "vtt" },
-                              { "url": "https://cache.vdrk.site/en.srt", "language": "en", "display": "English (CC)", "format": "srt" }
-                            ]
-                        """.trimIndent()
-                        buildResponse(req, 200, subsJson.toByteArray(), "application/json")
-                    }
-                    url == "https://cdn.dulo.mock/lotus/index.m3u8" ||
-                        url == "https://cdn.dulo.mock/lilac/index.m3u8" ||
-                        url == "https://cdn.dulo.mock/ivy/index.m3u8" -> {
-                        val pathSeg = url.substringBeforeLast('/') + "/seg0.ts"
-                        val m3u = "#EXTM3U\n#EXT-X-TARGETDURATION:10\n#EXTINF:10.0,\n$pathSeg\n#EXT-X-ENDLIST"
-                        buildResponse(req, 200, m3u.toByteArray(), "application/vnd.apple.mpegurl")
-                    }
-                    url == "https://cdn.dulo.mock/lotus/seg0.ts" -> {
-                        buildResponse(req, 403, """{"error":"forbidden"}""".toByteArray(), "application/json")
-                    }
-                    url == "https://cdn.dulo.mock/lilac/seg0.ts" || url == "https://cdn.dulo.mock/ivy/seg0.ts" -> {
-                        val fakeTs = byteArrayOf(0x47, 0x40, 0x11, 0x10)
-                        buildResponse(req, 206, fakeTs, "image/jpeg")
-                    }
-                    else -> buildResponse(req, 404, ByteArray(0), "text/plain")
-                }
-            }
-            .build()
-
-        DuloProvider.httpClientOverrideForTest = mockClient
-        DuloProvider.baseUrlOverrideForTest = "https://dulo.mock"
-
-        val streams = DuloProvider.extractStreams(
-            tmdbId = 27205,
-            title = "Inception",
-            year = "2010",
-            imdbId = "tt1375666",
-            isTv = false
-        )
-
-        assertTrue(secondResolveSawToken)
-        assertEquals(2, streams.size)
-        assertEquals(listOf("1080p", "720p"), streams.map { it.qualityBadge })
-        assertTrue(streams.none { it.serverName.contains("Lotus") })
-        assertTrue(streams.all { it.stripDefaultReferer && it.headers["Origin"] == "https://dulo.mock" })
-        val subs = streams.first().subtitles
-        assertEquals(3, subs.size)
-        assertTrue(subs.any { it.language == "hi" && it.mimeType == MimeTypes.TEXT_VTT })
-        assertTrue(subs.any { it.url.endsWith("en.srt") && it.mimeType == MimeTypes.APPLICATION_SUBRIP })
-    }
-
-    @Test
     fun zxcStreamDecryptsOpenSslAndV3LinksQueriesHindiDubsAndOmitsRefererOnHakunaymatata() = runBlocking {
         val passphrase = "7f4c9e2a81d63b05c4f7a9e8126d3b50e1a8c7f23d9465ab0c6e9f1d4a7b832c"
         val vidKey = "33f073c55f6d79123165c2153a4cd578"
         var gayIdWasString = false
         var hakunaymatataSawReferer = false
+        var seenMediaOrigin: String? = null
+        var seenPlayerSource: String? = null
 
         fun encryptV3(plaintext: String): String {
             val iv = ByteArray(16).also { SecureRandom().nextBytes(it) }
@@ -189,7 +88,7 @@ class DuloAndZxcStreamProvidersTest {
                         val buf = Buffer()
                         req.body!!.writeTo(buf)
                         val bodyJson = JsonParser.parseString(buf.readUtf8()).asJsonObject
-                        val idEl = bodyJson.get("a8f31c9e72d64b05f341a3ecb310")
+                        val idEl = bodyJson.get("a8f31c9e72d64b0125233a3b1")
                         gayIdWasString = idEl != null && idEl.isJsonPrimitive && idEl.asJsonPrimitive.isString
                         val json = """{"token":"tok-zxc","ts":1798200000000}"""
                         buildResponse(req, 200, json.toByteArray(), "application/json")
@@ -224,7 +123,11 @@ class DuloAndZxcStreamProvidersTest {
                     url.startsWith("https://zxc.mock/backend_/sources/") -> {
                         buildResponse(req, 404, """{"success":false}""".toByteArray(), "application/json")
                     }
-                    url == "https://vidstuck.mock/backend/happynewyear" -> {
+                    url == "https://vidstuck.mock/backend/techies" -> {
+                        val buf = Buffer()
+                        req.body!!.writeTo(buf)
+                        val bodyJson = JsonParser.parseString(buf.readUtf8()).asJsonObject
+                        assertTrue(bodyJson.has("terrorblade"))
                         val json = """{"token":"tok-vid","ts":1798200000001,"sessionId":"sess-1"}"""
                         buildResponse(req, 200, json.toByteArray(), "application/json")
                     }
@@ -242,6 +145,8 @@ class DuloAndZxcStreamProvidersTest {
                         buildResponse(req, 200, m3u.toByteArray(), "application/vnd.apple.mpegurl")
                     }
                     url.startsWith("https://vidstuck.mock/backend/servers/daedalus?") -> {
+                        seenMediaOrigin = req.header("x-media-origin")
+                        seenPlayerSource = req.header("x-player-source")
                         val encDash = encryptV3("https://cdn.vidstuck.mock/dash/manifest.mpd")
                         val json = """{"success":true,"links":[{"type":"dash","link":"$encDash","resolution":1080}]}"""
                         buildResponse(req, 200, json.toByteArray(), "application/json")
@@ -286,6 +191,8 @@ class DuloAndZxcStreamProvidersTest {
 
         assertTrue(gayIdWasString)
         assertFalse("hakunaymatata URLs must strip Referer/Origin", hakunaymatataSawReferer)
+        assertEquals("streamgate\u00a0", seenMediaOrigin)
+        assertEquals("videngine\u00a0", seenPlayerSource)
         assertEquals(
             "Got streams: ${streams.map { "${it.serverName}:${it.qualityBadge}:${it.mediaType}:${it.url}" }}",
             5,
@@ -301,25 +208,21 @@ class DuloAndZxcStreamProvidersTest {
     }
 
     @Test
-    fun registryHealthAndDisplayNamesIncludeBothProviders() = runBlocking {
-        assertTrue(StreamPreferencePolicy.DEFAULT_PROVIDER_ORDER.containsAll(listOf("dulo", "zxcstream")))
-        assertEquals("Dulo", RemoteJsProviderRunner.displayNameForProvider("dulo"))
+    fun registryHealthAndDisplayNamesIncludeZxcStream() = runBlocking {
+        assertTrue(StreamPreferencePolicy.DEFAULT_PROVIDER_ORDER.contains("zxcstream"))
         assertEquals("ZxcStream", RemoteJsProviderRunner.displayNameForProvider("zxcstream"))
 
         val fakeStream = StreamItem(
             url = "https://example.com/ok.m3u8",
             title = "Inception",
-            providerId = "dulo",
-            providerName = "Dulo",
+            providerId = "zxcstream",
+            providerName = "ZxcStream",
             qualityBadge = "1080p"
         )
-        DuloProvider.extractionOverrideForTest = { _, _, _, _, _ -> listOf(fakeStream) }
-        ZxcStreamProvider.extractionOverrideForTest = { _, _, _, _, _ -> listOf(fakeStream.copy(providerId = "zxcstream")) }
+        ZxcStreamProvider.extractionOverrideForTest = { _, _, _, _, _ -> listOf(fakeStream) }
 
-        for (id in listOf("dulo", "zxcstream")) {
-            val report = ProviderHealthInspector.inspectSingleProvider(id)
-            assertNotNull(report)
-            assertTrue(report.streamCount == 1)
-        }
+        val report = ProviderHealthInspector.inspectSingleProvider("zxcstream")
+        assertNotNull(report)
+        assertTrue(report.streamCount == 1)
     }
 }

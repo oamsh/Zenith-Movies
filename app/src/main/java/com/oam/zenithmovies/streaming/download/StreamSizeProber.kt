@@ -15,7 +15,9 @@ import kotlin.math.roundToLong
 
 data class ProbedSizeResult(
     val bytes: Long,
-    val isExact: Boolean
+    val isExact: Boolean,
+    val httpStatus: Int = 0,
+    val isReachableMedia: Boolean = true
 )
 
 data class ProbedHlsVariant(
@@ -57,6 +59,9 @@ object StreamSizeProber {
 
     private const val TAG = "StreamSizeProber"
 
+    @Volatile
+    internal var probeClientOverrideForTest: OkHttpClient? = null
+
     private val probeClient: OkHttpClient by lazy {
         NetworkClient.defaultOkHttpClient.newBuilder()
             .connectTimeout(4, TimeUnit.SECONDS)
@@ -65,6 +70,8 @@ object StreamSizeProber {
             .followSslRedirects(true)
             .build()
     }
+
+    private fun activeClient(): OkHttpClient = probeClientOverrideForTest ?: probeClient
 
     suspend fun probeProgressiveSize(
         url: String,
@@ -76,21 +83,29 @@ object StreamSizeProber {
         val effectiveHeaders = buildHeaders(headers, cookie)
 
         // 1. Try fast HEAD
-        val headBytes = runCatching {
+        val headResult = runCatching {
             val req = Request.Builder().url(url).head().apply {
                 effectiveHeaders.forEach { (k, v) -> header(k, v) }
             }.build()
-            probeClient.newCall(req).execute().use { resp ->
-                if (!resp.isSuccessful) -1L else resp.header("Content-Length")?.toLongOrNull() ?: -1L
+            activeClient().newCall(req).execute().use { resp ->
+                val ct = (resp.header("Content-Type") ?: resp.body?.contentType()?.toString()).orEmpty().lowercase(Locale.ROOT)
+                val isNonMedia = ct.contains("text/html") || ct.contains("application/json")
+                val len = resp.header("Content-Length")?.toLongOrNull() ?: -1L
+                Triple(resp.code, isNonMedia, if (resp.isSuccessful && !isNonMedia) len else -1L)
             }
-        }.getOrDefault(-1L)
+        }.getOrNull()
 
-        if (headBytes > 0L) {
-            return@withContext ProbedSizeResult(headBytes, isExact = true)
+        if (headResult != null && headResult.third > 0L) {
+            return@withContext ProbedSizeResult(
+                bytes = headResult.third,
+                isExact = true,
+                httpStatus = headResult.first,
+                isReachableMedia = true
+            )
         }
 
-        // 2. Fallback to bounded 1-byte Range GET -> Content-Range total
-        val rangeBytes = runCatching {
+        // 2. Fallback to bounded 1-byte Range GET -> Content-Range total & live health check
+        val rangeResult = runCatching {
             val req = Request.Builder().url(url).get()
                 .header("Range", "bytes=0-0")
                 .header("Accept-Encoding", "identity")
@@ -99,22 +114,26 @@ object StreamSizeProber {
                         if (!k.equals("range", ignoreCase = true)) header(k, v)
                     }
                 }.build()
-            probeClient.newCall(req).execute().use { resp ->
-                if (resp.code == 206) {
-                    parseContentRangeTotal(resp.header("Content-Range"))
+            activeClient().newCall(req).execute().use { resp ->
+                val ct = (resp.header("Content-Type") ?: resp.body?.contentType()?.toString()).orEmpty().lowercase(Locale.ROOT)
+                val isNonMedia = ct.contains("text/html") || ct.contains("application/json")
+                val code = resp.code
+                val deadStatus = code in listOf(403, 404, 410, 429) || code >= 500
+                if (deadStatus || isNonMedia) {
+                    ProbedSizeResult(0L, isExact = false, httpStatus = code, isReachableMedia = false)
+                } else if (code == 206) {
+                    val total = parseContentRangeTotal(resp.header("Content-Range"))
+                    ProbedSizeResult(total.coerceAtLeast(0L), isExact = total > 0L, httpStatus = code, isReachableMedia = true)
                 } else if (resp.isSuccessful) {
-                    resp.header("Content-Length")?.toLongOrNull() ?: -1L
+                    val total = resp.header("Content-Length")?.toLongOrNull() ?: -1L
+                    ProbedSizeResult(total.coerceAtLeast(0L), isExact = total > 0L, httpStatus = code, isReachableMedia = true)
                 } else {
-                    -1L
+                    ProbedSizeResult(0L, isExact = false, httpStatus = code, isReachableMedia = true)
                 }
             }
-        }.getOrDefault(-1L)
+        }.getOrNull()
 
-        if (rangeBytes > 0L) {
-            ProbedSizeResult(rangeBytes, isExact = true)
-        } else {
-            ProbedSizeResult(0L, isExact = false)
-        }
+        rangeResult ?: ProbedSizeResult(0L, isExact = false, httpStatus = headResult?.first ?: 0, isReachableMedia = true)
     }
 
     suspend fun probeHlsMaster(

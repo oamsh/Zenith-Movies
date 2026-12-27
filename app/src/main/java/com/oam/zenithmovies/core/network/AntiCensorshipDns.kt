@@ -114,8 +114,8 @@ object AntiCensorshipDns : Dns {
         OkHttpClient.Builder()
             .dispatcher(dispatcher)
             .connectionPool(dohPool)
-            .connectTimeout(6, TimeUnit.SECONDS)
-            .readTimeout(6, TimeUnit.SECONDS)
+            .connectTimeout(2_000, TimeUnit.MILLISECONDS)
+            .readTimeout(2_500, TimeUnit.MILLISECONDS)
             .build()
     }
 
@@ -264,7 +264,7 @@ object AntiCensorshipDns : Dns {
         if (activeProvider == DnsProvider.SYSTEM) {
             val systemResult = resolveSystemFiltered(hostname)
             if (systemResult.isNotEmpty()) {
-                val ordered = finalizeCandidateOrder(orderWithNat64(systemResult))
+                val ordered = finalizeCandidateOrder(systemResult)
                 putCache(lowerHost, ordered, DEFAULT_FALLBACK_TTL_MS, now)
                 runCatching {
                     com.oam.zenithmovies.streaming.diagnostics.StreamingDiagnostics.recordDnsResolution(
@@ -282,7 +282,7 @@ object AntiCensorshipDns : Dns {
 
         val dohOutcome = resolveViaDoH(lowerHost)
         if (dohOutcome is DohQueryResult.Resolved) {
-            val ordered = finalizeCandidateOrder(orderWithNat64(dohOutcome.addresses))
+            val ordered = finalizeCandidateOrder(dohOutcome.addresses)
             putCache(lowerHost, ordered, dohOutcome.ttlMs, now)
             runCatching {
                 com.oam.zenithmovies.streaming.diagnostics.StreamingDiagnostics.recordDnsResolution(
@@ -298,7 +298,7 @@ object AntiCensorshipDns : Dns {
         if (dohOutcome is DohQueryResult.Failed || isTargetCensoredDomain) {
             val systemFallback = resolveSystemFiltered(hostname)
             if (systemFallback.isNotEmpty()) {
-                val ordered = finalizeCandidateOrder(orderWithNat64(systemFallback))
+                val ordered = finalizeCandidateOrder(systemFallback)
                 putCache(lowerHost, ordered, DEFAULT_FALLBACK_TTL_MS, now)
                 runCatching {
                     com.oam.zenithmovies.streaming.diagnostics.StreamingDiagnostics.recordDnsResolution(
@@ -354,8 +354,13 @@ object AntiCensorshipDns : Dns {
         }
     }
 
-    private fun finalizeCandidateOrder(addresses: List<InetAddress>): List<InetAddress> {
-        return rankReachableAddresses(addresses) { addr -> probeTcpReachabilityNs(addr, port = 443, timeoutMs = 900) }
+    private fun finalizeCandidateOrder(nativeAddresses: List<InetAddress>): List<InetAddress> {
+        val withNat64 = orderWithNat64(nativeAddresses)
+        val nativeSet = nativeAddresses.toSet()
+        return rankReachableAddresses(
+            addresses = withNat64,
+            nativeAddresses = nativeSet
+        ) { addr -> probeTcpReachabilityNs(addr, port = 443, timeoutMs = 900) }
     }
 
     private fun probeTcpReachabilityNs(addr: InetAddress, port: Int, timeoutMs: Int): Long? {
@@ -374,9 +379,13 @@ object AntiCensorshipDns : Dns {
     /**
      * Ranks multi-IP DNS results by parallel TCP reachability so blackholed edge nodes
      * (common on CDN Anycast/GeoDNS pools) are demoted behind live responsive edges.
+     * When [nativeAddresses] is non-empty, reachable native IPv4/IPv6 edges take precedence
+     * over synthesized NAT64 addresses so dual-stack/Wi-Fi traffic avoids slow NAT64 translation,
+     * while IPv6-only cellular networks still route cleanly via NAT64 when direct IPv4 is unreachable.
      */
     internal fun rankReachableAddresses(
         addresses: List<InetAddress>,
+        nativeAddresses: Set<InetAddress> = emptySet(),
         probe: (InetAddress) -> Long?
     ): List<InetAddress> {
         if (addresses.size <= 1) return addresses
@@ -396,7 +405,11 @@ object AntiCensorshipDns : Dns {
             }
         }
         if (rtts.isEmpty()) return addresses
-        val reachable = addresses.filter { it in rtts }.sortedBy { rtts[it] ?: Long.MAX_VALUE }
+        val reachable = addresses.filter { it in rtts }.sortedWith(
+            compareBy<InetAddress> { addr ->
+                if (nativeAddresses.isNotEmpty() && addr !in nativeAddresses) 1 else 0
+            }.thenBy { rtts[it] ?: Long.MAX_VALUE }
+        )
         val remaining = addresses.filterNot { it in rtts }
         return reachable + remaining
     }

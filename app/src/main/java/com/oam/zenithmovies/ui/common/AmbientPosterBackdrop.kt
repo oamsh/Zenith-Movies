@@ -360,27 +360,53 @@ fun Modifier.heroAmbientEdgeFade(enabled: Boolean): Modifier {
 @Composable
 fun HeroBottomAmbientScrim(
     ambientEnabled: Boolean,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    containedCardScrim: Boolean = false
 ) {
+    val zenithColors = com.oam.zenithmovies.ui.theme.ZenithTheme.colors
+    val isDark = zenithColors.isDark
+    val pageBg = zenithColors.background
     Box(
         modifier = modifier
             .fillMaxSize()
             .background(
-                if (ambientEnabled) {
-                    Brush.verticalGradient(
+                when {
+                    containedCardScrim -> Brush.verticalGradient(
+                        0.0f to Color.Transparent,
+                        0.40f to Color.Transparent,
+                        0.66f to Color.Black.copy(alpha = 0.48f),
+                        0.84f to Color.Black.copy(alpha = 0.72f),
+                        1.0f to Color.Black.copy(alpha = 0.88f)
+                    )
+                    ambientEnabled && isDark -> Brush.verticalGradient(
                         0.0f to Color.Transparent,
                         0.48f to Color.Transparent,
                         0.72f to Color.Black.copy(alpha = 0.40f),
                         0.87f to Color.Black.copy(alpha = 0.56f),
                         1.0f to Color.Transparent
                     )
-                } else {
-                    Brush.verticalGradient(
+                    ambientEnabled && !isDark -> Brush.verticalGradient(
+                        0.0f to Color.Transparent,
+                        0.44f to Color.Transparent,
+                        0.68f to Color.Black.copy(alpha = 0.44f),
+                        0.86f to Color.Black.copy(alpha = 0.62f),
+                        0.96f to pageBg.copy(alpha = 0.85f),
+                        1.0f to pageBg
+                    )
+                    !ambientEnabled && isDark -> Brush.verticalGradient(
                         0.0f to Color.Transparent,
                         0.48f to Color.Transparent,
                         0.72f to Color.Black.copy(alpha = 0.65f),
                         0.90f to Color.Black.copy(alpha = 0.92f),
                         1.0f to Color.Black
+                    )
+                    else -> Brush.verticalGradient(
+                        0.0f to Color.Transparent,
+                        0.44f to Color.Transparent,
+                        0.70f to Color.Black.copy(alpha = 0.52f),
+                        0.88f to Color.Black.copy(alpha = 0.64f),
+                        0.96f to pageBg.copy(alpha = 0.88f),
+                        1.0f to pageBg
                     )
                 }
             )
@@ -403,7 +429,9 @@ fun AmbientPosterBackdropLayer(
     val density = LocalDensity.current
     val heroHeightPx = remember(heroHeight, density) { with(density) { heroHeight.toPx() } }
 
-    val performanceMode = com.oam.zenithmovies.ui.theme.ZenithTheme.colors.performanceMode
+    val zenithColors = com.oam.zenithmovies.ui.theme.ZenithTheme.colors
+    val performanceMode = zenithColors.performanceMode
+    val isDark = zenithColors.isDark
     val effectiveConfig = if (performanceMode) config.copy(enabled = false) else config
 
     val palette = rememberPosterAmbientPalette(
@@ -412,12 +440,12 @@ fun AmbientPosterBackdropLayer(
     )
 
     val animatedPrimary by animateColorAsState(
-        targetValue = if (effectiveConfig.showsColorGlow) Color(palette.primaryRgb) else Color.Black,
+        targetValue = if (effectiveConfig.showsColorGlow) Color(palette.primaryRgb) else zenithColors.background,
         animationSpec = tween(durationMillis = 650, easing = FastOutSlowInEasing),
         label = "ambientPrimaryColor"
     )
     val animatedSecondary by animateColorAsState(
-        targetValue = if (effectiveConfig.showsColorGlow) Color(palette.secondaryRgb) else Color.Black,
+        targetValue = if (effectiveConfig.showsColorGlow) Color(palette.secondaryRgb) else zenithColors.background,
         animationSpec = tween(durationMillis = 650, easing = FastOutSlowInEasing),
         label = "ambientSecondaryColor"
     )
@@ -430,7 +458,7 @@ fun AmbientPosterBackdropLayer(
     Box(
         modifier = modifier
             .fillMaxSize()
-            .background(Color.Black)
+            .background(zenithColors.background)
     ) {
         if (!effectiveConfig.enabled || glowAlphaMultiplier <= 0.01f) return@Box
 
@@ -443,7 +471,7 @@ fun AmbientPosterBackdropLayer(
                     .crossfade(450)
                     .build()
             }
-            val reflectionAlpha = (0.42f * glowAlphaMultiplier).coerceIn(0f, 0.72f)
+            val reflectionAlpha = ((if (isDark) 0.42f else 0.14f) * glowAlphaMultiplier).coerceIn(0f, 0.72f)
             val reflectionHeight = 360.dp
 
             Box(
@@ -518,8 +546,8 @@ fun AmbientPosterBackdropLayer(
                 )
 
                 // Main warm/vibrant halo right behind hero bottom & action buttons / Trending Now
-                val primaryAlphaCenter = (0.40f * glowAlphaMultiplier).coerceIn(0f, 0.62f)
-                val primaryAlphaMid = (0.16f * glowAlphaMultiplier).coerceIn(0f, 0.30f)
+                val primaryAlphaCenter = ((if (isDark) 0.40f else 0.24f) * glowAlphaMultiplier).coerceIn(0f, 0.62f)
+                val primaryAlphaMid = ((if (isDark) 0.16f else 0.10f) * glowAlphaMultiplier).coerceIn(0f, 0.30f)
                 val primaryCenter = Offset(width * 0.36f, seamY)
                 val primaryRadius = width * 1.18f
                 drawCircle(
@@ -537,8 +565,8 @@ fun AmbientPosterBackdropLayer(
                 )
 
                 // Complementary secondary aura offset right & slightly lower for depth
-                val secondaryAlphaCenter = (0.30f * glowAlphaMultiplier).coerceIn(0f, 0.48f)
-                val secondaryAlphaMid = (0.10f * glowAlphaMultiplier).coerceIn(0f, 0.20f)
+                val secondaryAlphaCenter = ((if (isDark) 0.30f else 0.18f) * glowAlphaMultiplier).coerceIn(0f, 0.48f)
+                val secondaryAlphaMid = ((if (isDark) 0.10f else 0.06f) * glowAlphaMultiplier).coerceIn(0f, 0.20f)
                 val secondaryCenter = Offset(width * 0.74f, seamY + heroHeightPx * 0.22f)
                 val secondaryRadius = width * 1.02f
                 drawCircle(
@@ -570,14 +598,16 @@ fun AmbientPosterBackdropContainer(
     config: AmbientBackdropConfig,
     heroHeight: Dp,
     scrollOffsetPx: () -> Int = { 0 },
+    ambientVisible: Boolean = true,
     modifier: Modifier = Modifier,
     content: @Composable (backdrop: LayerBackdrop) -> Unit
 ) {
     val backdrop = rememberLayerBackdrop()
+    val effectiveLayerConfig = if (ambientVisible) config else config.copy(enabled = false)
     Box(modifier = modifier) {
         AmbientPosterBackdropLayer(
             imageUrl = imageUrl,
-            config = config,
+            config = effectiveLayerConfig,
             heroHeight = heroHeight,
             scrollOffsetPx = scrollOffsetPx,
             modifier = Modifier
@@ -659,7 +689,7 @@ fun DetailsPosterSlideshow(
                 heroHeight = heroHeight,
                 performanceMode = performanceMode
             )
-            .heroAmbientEdgeFade(ambientEnabled)
+            .heroAmbientEdgeFade(ambientEnabled && com.oam.zenithmovies.ui.theme.ZenithTheme.colors.isDark)
     ) {
         if (safeUrls.size <= 1) {
             AsyncImage(

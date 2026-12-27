@@ -58,6 +58,7 @@ import com.oam.zenithmovies.ui.common.LiquidGlassCardItem
 import com.oam.zenithmovies.ui.common.LiquidGlassIconButton
 import com.oam.zenithmovies.ui.common.LiquidGlassModalOverlay
 import com.oam.zenithmovies.ui.common.LiquidGlassPillButton
+import com.oam.zenithmovies.ui.theme.ZenithTheme
 
 @Composable
 fun DualSubtitleDialog(
@@ -77,6 +78,11 @@ fun DualSubtitleDialog(
     onDismiss: () -> Unit
 ) {
     val context = LocalContext.current
+    val zenithColors = ZenithTheme.colors
+    val isDark = zenithColors.isDark
+    val modalTextPrimary = if (isDark) Color.White else zenithColors.textPrimary
+    val modalTextSecondary = if (isDark) Color(0xFFA8A8C0) else zenithColors.textSecondary
+    val modalDivider = if (isDark) Color.White.copy(alpha = 0.14f) else zenithColors.divider
     val state by dualSubtitleManager.state.collectAsState()
     val downloadedLangs by SubtitleTranslationManager.downloadedLanguages.collectAsState()
     val downloadingLangs by SubtitleTranslationManager.downloadingLanguages.collectAsState()
@@ -119,12 +125,12 @@ fun DualSubtitleDialog(
                         Text(
                             text = "Auto-Translate Subtitles",
                             fontWeight = FontWeight.Bold,
-                            color = Color.White,
+                            color = modalTextPrimary,
                             fontSize = 16.sp
                         )
                         Text(
                             text = "Instant Offline AI Translation",
-                            color = Color(0xFFA8A8C0),
+                            color = modalTextSecondary,
                             fontSize = 11.sp
                         )
                     }
@@ -140,8 +146,9 @@ fun DualSubtitleDialog(
                     },
                     size = 32.dp,
                     iconSize = 18.dp,
-                    surfaceTint = Color(0xFF1C1E2B).copy(alpha = 0.56f),
-                    fallbackTint = Color(0xFF1C1E2B).copy(alpha = 0.88f)
+                    tint = modalTextPrimary,
+                    surfaceTint = if (isDark) Color(0xFF1C1E2B).copy(alpha = 0.56f) else zenithColors.glassSurfaceTint,
+                    fallbackTint = if (isDark) Color(0xFF1C1E2B).copy(alpha = 0.88f) else zenithColors.glassFallbackTint
                 )
             }
 
@@ -185,7 +192,7 @@ fun DualSubtitleDialog(
                                         Text(
                                             text = "Auto-Translate",
                                             fontWeight = FontWeight.SemiBold,
-                                            color = Color.White,
+                                            color = modalTextPrimary,
                                             fontSize = 13.sp
                                         )
                                         Text(
@@ -193,7 +200,7 @@ fun DualSubtitleDialog(
                                                 "Active • ${state.selectedLanguage?.displayName ?: ""}"
                                             else
                                                 "Select any language",
-                                            color = if (isAutoTranslateActive) MaterialTheme.colorScheme.primary else Color(0xFFA8A8BC),
+                                            color = if (isAutoTranslateActive) MaterialTheme.colorScheme.primary else modalTextSecondary,
                                             fontSize = 10.sp,
                                             maxLines = 1
                                         )
@@ -243,7 +250,7 @@ fun DualSubtitleDialog(
                             ) {
                                 Text(
                                     text = "⚡ Powered by Google ML Kit\n0 Data Usage • 100% Private",
-                                    color = Color(0xFFA0A0B8),
+                                    color = modalTextSecondary,
                                     fontSize = 10.sp,
                                     lineHeight = 13.sp,
                                     modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
@@ -275,7 +282,7 @@ fun DualSubtitleDialog(
                         modifier = Modifier
                             .width(1.dp)
                             .fillMaxHeight()
-                            .background(Color.White.copy(alpha = 0.14f))
+                            .background(modalDivider)
                     )
 
                     // RIGHT PANEL: Full-height Scrollable Languages List
@@ -293,7 +300,7 @@ fun DualSubtitleDialog(
                         ) {
                             Text(
                                 text = "TRANSLATE INTO (${SubtitleTranslationManager.supportedLanguages.size} LANGUAGES)",
-                                color = Color(0xFFA0A0B8),
+                                color = modalTextSecondary,
                                 fontSize = 11.sp,
                                 fontWeight = FontWeight.Bold
                             )
@@ -355,7 +362,7 @@ fun DualSubtitleDialog(
                                 Text(
                                     text = "Enable Auto-Translate",
                                     fontWeight = FontWeight.SemiBold,
-                                    color = Color.White,
+                                    color = modalTextPrimary,
                                     fontSize = 14.sp
                                 )
                                 Text(
@@ -363,7 +370,7 @@ fun DualSubtitleDialog(
                                         "Active • Translating to ${state.selectedLanguage?.displayName ?: "Selected Language"}"
                                     else
                                         "Select any language below to translate instantly",
-                                    color = if (isAutoTranslateActive) MaterialTheme.colorScheme.primary else Color(0xFFA8A8BC),
+                                    color = if (isAutoTranslateActive) MaterialTheme.colorScheme.primary else modalTextSecondary,
                                     fontSize = 11.sp
                                 )
                             }
@@ -418,7 +425,7 @@ fun DualSubtitleDialog(
                         item {
                             Text(
                                 text = "TRANSLATE INTO (${SubtitleTranslationManager.supportedLanguages.size} LANGUAGES)",
-                                color = Color(0xFFA0A0B8),
+                                color = modalTextSecondary,
                                 fontSize = 11.sp,
                                 fontWeight = FontWeight.Bold,
                                 modifier = Modifier.padding(top = 8.dp, bottom = 4.dp, start = 4.dp)
@@ -475,6 +482,10 @@ private fun SubtitleOptionRow(
     onClick: () -> Unit
 ) {
     val context = LocalContext.current
+    val zenithColors = com.oam.zenithmovies.ui.theme.ZenithTheme.colors
+    val isDark = zenithColors.isDark
+    val rowTextPrimary = if (isDark) Color.White else zenithColors.textPrimary
+    val rowTextSecondary = if (isDark) Color(0xFF9C9CB0) else zenithColors.textSecondary
     LiquidGlassCardItem(
         backdrop = backdrop,
         shape = RoundedCornerShape(12.dp),
@@ -500,7 +511,7 @@ private fun SubtitleOptionRow(
                 },
                 colors = RadioButtonDefaults.colors(
                     selectedColor = MaterialTheme.colorScheme.primary,
-                    unselectedColor = Color(0xFF7A7A90)
+                    unselectedColor = if (isDark) Color(0xFF7A7A90) else zenithColors.textMuted
                 ),
                 modifier = Modifier.size(18.dp)
             )
@@ -508,13 +519,13 @@ private fun SubtitleOptionRow(
             Column(modifier = Modifier.weight(1f)) {
                 Text(
                     text = title,
-                    color = if (isSelected) Color.White else Color(0xFFE4E4EE),
+                    color = if (isSelected) rowTextPrimary else if (isDark) Color(0xFFE4E4EE) else zenithColors.textPrimary,
                     fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
                     fontSize = 13.sp
                 )
                 Text(
                     text = subtitle,
-                    color = Color(0xFF9C9CB0),
+                    color = rowTextSecondary,
                     fontSize = 11.sp
                 )
             }
@@ -534,6 +545,9 @@ private fun LanguageOptionRow(
     onClick: () -> Unit
 ) {
     val context = LocalContext.current
+    val zenithColors = com.oam.zenithmovies.ui.theme.ZenithTheme.colors
+    val isDark = zenithColors.isDark
+    val rowTextPrimary = if (isDark) Color.White else zenithColors.textPrimary
     LiquidGlassCardItem(
         backdrop = backdrop,
         shape = RoundedCornerShape(12.dp),
@@ -559,7 +573,7 @@ private fun LanguageOptionRow(
                 },
                 colors = RadioButtonDefaults.colors(
                     selectedColor = MaterialTheme.colorScheme.primary,
-                    unselectedColor = Color(0xFF707086)
+                    unselectedColor = if (isDark) Color(0xFF707086) else zenithColors.textMuted
                 ),
                 modifier = Modifier.size(18.dp)
             )
@@ -568,7 +582,7 @@ private fun LanguageOptionRow(
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Text(
                         text = "${language.flagEmoji}  ${language.displayName}",
-                        color = if (isSelected) Color.White else Color(0xFFE0E0EC),
+                        color = if (isSelected) rowTextPrimary else if (isDark) Color(0xFFE0E0EC) else zenithColors.textPrimary,
                         fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
                         fontSize = 13.sp
                     )
@@ -583,11 +597,11 @@ private fun LanguageOptionRow(
                     else -> "Tap to translate"
                 }
                 val statusColor = when {
-                    isTranslating -> Color(0xFFFFCA28)
-                    isDownloading -> Color(0xFF64B5F6)
+                    isTranslating -> if (isDark) Color(0xFFFFCA28) else Color(0xFFB45309)
+                    isDownloading -> if (isDark) Color(0xFF64B5F6) else Color(0xFF1D4ED8)
                     isSelected -> MaterialTheme.colorScheme.primary
-                    isDownloaded -> Color(0xFF81C784)
-                    else -> Color(0xFF808096)
+                    isDownloaded -> if (isDark) Color(0xFF81C784) else Color(0xFF15803D)
+                    else -> if (isDark) Color(0xFF808096) else zenithColors.textMuted
                 }
                 Text(
                     text = statusText,

@@ -1,5 +1,8 @@
 package com.oam.zenithmovies.ui.screens.details
 
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.spring
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -79,12 +82,15 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
@@ -102,8 +108,16 @@ import com.oam.zenithmovies.data.api.TvSeasonSummaryDto
 import com.oam.zenithmovies.data.api.toHomeMediaItem
 import com.oam.zenithmovies.data.repository.MovieRepository
 import com.oam.zenithmovies.ui.common.detailsPosterScrollEffect
+import com.oam.zenithmovies.ui.screens.player.InlineActionButtonsVisibility
+import com.oam.zenithmovies.ui.screens.player.InlineHeroTransitionBox
+import com.oam.zenithmovies.ui.screens.player.InlinePlayerDetailsScaffold
+import com.oam.zenithmovies.ui.screens.player.InlinePlayerSpec
+import com.oam.zenithmovies.ui.screens.player.InlinePortraitStatusBarSpacer
 import com.oam.zenithmovies.ui.screens.player.PlayerActivity
+import com.oam.zenithmovies.ui.screens.player.inlineHeroFrameModifier
+import com.oam.zenithmovies.ui.screens.player.rememberInlineHeroHeight
 import com.oam.zenithmovies.ui.theme.ZenithTheme
+import kotlinx.coroutines.launch
 
 @Composable
 fun TvShowDetailsScreen(
@@ -132,6 +146,7 @@ fun TvShowDetailsScreen(
     var selectedSeasonNumber by remember(tvId) { mutableIntStateOf(1) }
     var selectedEpisodeNumber by remember(tvId) { mutableIntStateOf(1) }
     var episodes by remember(tvId) { mutableStateOf<List<TvEpisodeDto>>(emptyList()) }
+    var seasonEpisodesMap by remember(tvId) { mutableStateOf<Map<Int, List<TvEpisodeDto>>>(emptyMap()) }
     var isEpisodesLoading by remember(tvId) { mutableStateOf(false) }
 
     var availableReleases by remember(tvId) { mutableStateOf<List<StreamItem>>(emptyList()) }
@@ -219,6 +234,7 @@ fun TvShowDetailsScreen(
             .onSuccess { seasonDetails ->
                 val epList = seasonDetails.episodes.orEmpty()
                 episodes = epList
+                seasonEpisodesMap = seasonEpisodesMap + (selectedSeasonNumber to epList)
                 selectedEpisodeNumber = epList.firstOrNull()?.episodeNumber ?: 1
                 isEpisodesLoading = false
             }
@@ -363,10 +379,11 @@ fun TvShowDetailsScreen(
 
     val details = tvDetails
     if (details == null) {
+        val zenithColors = ZenithTheme.colors
         Box(
             modifier = Modifier
                 .fillMaxSize()
-                .background(Color.Black)
+                .background(zenithColors.background)
                 .statusBarsPadding(),
             contentAlignment = Alignment.Center
         ) {
@@ -379,13 +396,13 @@ fun TvShowDetailsScreen(
                 Icon(
                     imageVector = TablerIcons.ArrowLeft,
                     contentDescription = "Back",
-                    tint = Color.White,
+                    tint = zenithColors.textPrimary,
                     modifier = Modifier.size(24.dp)
                 )
             }
             Text(
                 text = errorMessage ?: "TV show details unavailable",
-                color = Color(0xFFA0A0B0),
+                color = zenithColors.textSecondary,
                 fontSize = 14.sp
             )
         }
@@ -463,12 +480,93 @@ fun TvShowDetailsScreen(
     }
 
     val modalBackdrop = rememberLayerBackdrop()
-    Box(modifier = Modifier.fillMaxSize()) {
+    val uiScope = rememberCoroutineScope()
+    var inlinePlayerSpec by remember(tvId) { mutableStateOf<InlinePlayerSpec?>(null) }
+    var isInlineFullscreen by remember(tvId) { mutableStateOf(false) }
+    var inlineRequestSeq by remember(tvId) { mutableLongStateOf(0L) }
+    val launchInlineTvPlayer: (Int, Int, String?, Int, Long, StreamItem?, String?, Boolean, String?) -> Unit =
+        { targetSeason, targetEpisode, epTitle, totalEps, startPosMs, chosenStream, customBackdrop, unreleasedFlag, relDateLabel ->
+            if (chosenStream != null) {
+                PlaybackServerPreferenceManager.getInstance(context).savePreferredServer(
+                    tmdbId = details.id,
+                    isTv = true,
+                    season = targetSeason,
+                    episode = targetEpisode,
+                    stream = chosenStream
+                )
+            }
+            val epLabel = "S${targetSeason}:E${targetEpisode}"
+            val epNameSuffix = epTitle?.takeIf { it.isNotBlank() }?.let { " - $it" }.orEmpty()
+            val pool = buildList {
+                if (chosenStream != null) add(chosenStream)
+                if (targetSeason == selectedSeasonNumber && targetEpisode == selectedEpisodeNumber) {
+                    addAll(availableReleases.filter { it.url.startsWith("http", ignoreCase = true) })
+                }
+            }.distinctBy { it.url }
+            inlineRequestSeq += 1L
+            isInlineFullscreen = false
+            inlinePlayerSpec = InlinePlayerSpec(
+                tmdbId = details.id,
+                title = "${details.name} ($epLabel)$epNameSuffix",
+                cleanTitle = details.name,
+                isTv = true,
+                season = targetSeason,
+                episode = targetEpisode,
+                episodeTitle = epTitle,
+                totalEpisodes = totalEps.coerceAtLeast(1),
+                startPositionMs = startPosMs,
+                posterUrl = details.fullPosterUrl,
+                backdropUrl = customBackdrop ?: details.fullBackdropUrl,
+                initialStream = chosenStream,
+                initialStreamsPool = pool,
+                imdbId = details.imdbId,
+                releaseYear = details.firstAirDate?.take(4),
+                isUnreleased = unreleasedFlag,
+                releaseDateLabel = relDateLabel,
+                tvSeasons = availableSeasons,
+                seasonEpisodesMap = seasonEpisodesMap,
+                requestKey = inlineRequestSeq
+            )
+            uiScope.launch {
+                scrollState.animateScrollTo(0)
+            }
+        }
+
+    // Keep season map synchronized if user loads a new season while InlinePortraitPlayer is open
+    LaunchedEffect(seasonEpisodesMap, availableSeasons) {
+        val cur = inlinePlayerSpec
+        if (cur != null) {
+            inlinePlayerSpec = cur.copy(
+                tvSeasons = availableSeasons,
+                seasonEpisodesMap = seasonEpisodesMap
+            )
+        }
+    }
+
+    val isDarkDetails = ZenithTheme.colors.isDark
+    InlinePlayerDetailsScaffold(
+        inlineSpec = inlinePlayerSpec,
+        isFullscreenLandscape = isInlineFullscreen,
+        isDarkDetails = isDarkDetails,
+        onToggleFullscreen = { isInlineFullscreen = !isInlineFullscreen },
+        onClosePlayer = {
+            isInlineFullscreen = false
+            inlinePlayerSpec = null
+        },
+        onEpisodeChanged = { sNum, eNum ->
+            selectedSeasonNumber = sNum
+            selectedEpisodeNumber = eNum
+        },
+        onLoadSeasonEpisodes = { sNum ->
+            selectedSeasonNumber = sNum
+        }
+    ) { heroPlayerSlot ->
         AmbientPosterBackdropContainer(
             imageUrl = activePosterUrl ?: details.fullPosterUrl ?: details.fullBackdropUrl,
             config = ambientConfig,
             heroHeight = 450.dp,
             scrollOffsetPx = { scrollState.value },
+            ambientVisible = inlinePlayerSpec == null,
             modifier = Modifier
                 .fillMaxSize()
                 .layerBackdrop(modalBackdrop)
@@ -480,147 +578,222 @@ fun TvShowDetailsScreen(
                 .navigationBarsPadding()
                 .padding(bottom = 16.dp)
         ) {
-        // 1. Hero Section — Large Poster + Floating Liquid Glass Back & Download Buttons
+        val detailsCardShape = RoundedCornerShape(26.dp)
+        val activeInlineSpec = inlinePlayerSpec
+        val heroHeight = rememberInlineHeroHeight(
+            isInlineActive = activeInlineSpec != null,
+            isDarkDetails = isDarkDetails,
+            posterHeightDark = 450.dp,
+            posterHeightLight = 420.dp
+        )
+        // 1. Hero Section — Morphs smoothly between Poster and 16:9 Inline Portrait Player
         val posterBackdrop = rememberLayerBackdrop()
+        InlinePortraitStatusBarSpacer(
+            isInlineActive = activeInlineSpec != null,
+            isDarkDetails = isDarkDetails
+        )
         Box(
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(450.dp)
+            modifier = inlineHeroFrameModifier(
+                heroHeight = heroHeight,
+                isInlineActive = activeInlineSpec != null,
+                isDarkDetails = isDarkDetails,
+                cardShape = detailsCardShape
+            )
         ) {
-            Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .layerBackdrop(posterBackdrop)
+            InlineHeroTransitionBox(
+                inlineSpec = activeInlineSpec,
+                heroPlayerSlot = heroPlayerSlot,
+                modifier = Modifier.fillMaxSize()
             ) {
-                DetailsPosterSlideshow(
-                    posterUrls = galleryPosterUrls,
-                    contentDescription = details.name,
-                    scrollState = scrollState,
-                    heroHeight = 450.dp,
-                    ambientEnabled = ambientConfig.enabled,
-                    performanceMode = ZenithTheme.colors.performanceMode,
-                    onActivePosterChanged = { nextUrl ->
-                        if (!nextUrl.isNullOrBlank()) {
-                            activePosterUrl = nextUrl
+                    Box(modifier = Modifier.fillMaxSize()) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .layerBackdrop(posterBackdrop)
+                        ) {
+                            DetailsPosterSlideshow(
+                                posterUrls = galleryPosterUrls,
+                                contentDescription = details.name,
+                                scrollState = scrollState,
+                                heroHeight = if (isDarkDetails) 450.dp else 420.dp,
+                                ambientEnabled = ambientConfig.enabled,
+                                performanceMode = ZenithTheme.colors.performanceMode,
+                                onActivePosterChanged = { nextUrl ->
+                                    if (!nextUrl.isNullOrBlank()) {
+                                        activePosterUrl = nextUrl
+                                    }
+                                }
+                            )
+
+                            // Top status bar gradient scrim (Dark edge-to-edge only)
+                            if (isDarkDetails) {
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .height(115.dp)
+                                        .background(
+                                            Brush.verticalGradient(
+                                                colors = listOf(
+                                                    Color.Black.copy(alpha = 0.75f),
+                                                    Color.Black.copy(alpha = 0.35f),
+                                                    Color.Transparent
+                                                )
+                                            )
+                                        )
+                                )
+                            }
+
+                            // Bottom fade-to-black / Contained dark card scrim
+                            HeroBottomAmbientScrim(
+                                ambientEnabled = ambientConfig.enabled,
+                                containedCardScrim = !isDarkDetails
+                            )
+                        }
+
+                        // Floating Liquid Glass Back Button (Top-Left)
+                        LiquidGlassIconButton(
+                            icon = TablerIcons.ArrowLeft,
+                            contentDescription = "Back",
+                            backdrop = posterBackdrop,
+                            onClick = {
+                                ZenithHaptics.tick(context, isNav = true)
+                                onBackClick()
+                            },
+                            size = 42.dp,
+                            iconSize = 22.dp,
+                            modifier = Modifier
+                                .align(Alignment.TopStart)
+                                .then(if (isDarkDetails) Modifier.statusBarsPadding() else Modifier)
+                                .padding(start = 12.dp, top = if (isDarkDetails) 8.dp else 12.dp)
+                        )
+
+                        // Floating Liquid Glass Top-Right Download Icon Button
+                        LiquidGlassIconButton(
+                            icon = TablerIcons.Download,
+                            contentDescription = "Download Episodes",
+                            backdrop = posterBackdrop,
+                            onClick = {
+                                ZenithHaptics.click(context)
+                                showDownloadDialog = true
+                            },
+                            size = 42.dp,
+                            iconSize = 22.dp,
+                            modifier = Modifier
+                                .align(Alignment.TopEnd)
+                                .then(if (isDarkDetails) Modifier.statusBarsPadding() else Modifier)
+                                .padding(end = 12.dp, top = if (isDarkDetails) 8.dp else 12.dp)
+                        )
+
+                        // Real Official TV Show Title Logo (& Metadata inside Dark Hero; below card in Light Mode)
+                        Column(
+                            modifier = Modifier
+                                .align(Alignment.BottomStart)
+                                .fillMaxWidth()
+                                .padding(horizontal = 18.dp, vertical = if (isDarkDetails) 6.dp else 16.dp)
+                        ) {
+                            com.oam.zenithmovies.ui.common.OfficialMovieLogoTitle(
+                                title = details.name,
+                                logoUrl = details.fullLogoUrl,
+                                maxLogoHeight = 92.dp,
+                                maxLogoWidth = 295.dp
+                            )
+
+                            if (isDarkDetails) {
+                                Spacer(modifier = Modifier.height(10.dp))
+
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    val genresStr = details.genres
+                                        ?.take(2)
+                                        ?.joinToString(" • ") { it.name }
+                                        ?.takeIf { it.isNotBlank() }
+                                        ?: "TV Series"
+
+                                    val airDateStr = details.firstAirDate?.takeIf { it.isNotBlank() } ?: "N/A"
+                                    val epRuntime = details.episodeRunTime?.firstOrNull()
+                                        ?: selectedEpisodeObj?.runtime
+                                    val runtimeOrSeasonsStr = when {
+                                        epRuntime != null && epRuntime > 0 -> "${epRuntime}m"
+                                        (details.numberOfSeasons ?: 0) > 0 -> "${details.numberOfSeasons} Seasons"
+                                        else -> "Series"
+                                    }
+
+                                    Text(
+                                        text = "$genresStr • $airDateStr • $runtimeOrSeasonsStr",
+                                        color = Color(0xFFB8B8C0),
+                                        fontSize = 13.sp,
+                                        fontWeight = FontWeight.Medium,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.weight(1f, fill = false)
+                                    )
+
+                                    Spacer(modifier = Modifier.width(4.dp))
+
+                                    MetadataBadge(text = details.certification)
+                                    MetadataBadge(text = if (isCurrentEpisodeUnreleased && !hasPlayableStreams) "SOON" else "HD")
+                                    if (currentRelease != null && currentRelease.audioInfo.isNotBlank() && !currentRelease.audioInfo.equals("Original", ignoreCase = true)) {
+                                        MetadataBadge(text = currentRelease.audioInfo)
+                                    }
+                                }
+                            }
                         }
                     }
-                )
-
-                // Top status bar gradient scrim
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(115.dp)
-                        .background(
-                            Brush.verticalGradient(
-                                colors = listOf(
-                                    Color.Black.copy(alpha = 0.75f),
-                                    Color.Black.copy(alpha = 0.35f),
-                                    Color.Transparent
-                                )
-                            )
-                        )
-                )
-
-                // Bottom fade-to-black / ambient melt gradient
-                HeroBottomAmbientScrim(ambientEnabled = ambientConfig.enabled)
             }
+        }
 
-            // Floating Liquid Glass Back Button (Top-Left)
-            LiquidGlassIconButton(
-                icon = TablerIcons.ArrowLeft,
-                contentDescription = "Back",
-                backdrop = posterBackdrop,
-                onClick = {
-                    ZenithHaptics.tick(context, isNav = true)
-                    onBackClick()
-                },
-                size = 42.dp,
-                iconSize = 22.dp,
+        if (!isDarkDetails) {
+            Spacer(modifier = Modifier.height(12.dp))
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
                 modifier = Modifier
-                    .align(Alignment.TopStart)
-                    .statusBarsPadding()
-                    .padding(start = 12.dp, top = 8.dp)
-            )
-
-            // Floating Liquid Glass Top-Right Download Icon Button
-            LiquidGlassIconButton(
-                icon = TablerIcons.Download,
-                contentDescription = "Download Episodes",
-                backdrop = posterBackdrop,
-                onClick = {
-                    ZenithHaptics.click(context)
-                    showDownloadDialog = true
-                },
-                size = 42.dp,
-                iconSize = 22.dp,
-                modifier = Modifier
-                    .align(Alignment.TopEnd)
-                    .statusBarsPadding()
-                    .padding(end = 12.dp, top = 8.dp)
-            )
-
-            // Real Official TV Show Title Logo & Metadata Row
-            Column(
-                modifier = Modifier
-                    .align(Alignment.BottomStart)
                     .fillMaxWidth()
-                    .padding(horizontal = 18.dp, vertical = 6.dp)
+                    .padding(horizontal = 18.dp)
             ) {
-                com.oam.zenithmovies.ui.common.OfficialMovieLogoTitle(
-                    title = details.name,
-                    logoUrl = details.fullLogoUrl,
-                    maxLogoHeight = 92.dp,
-                    maxLogoWidth = 295.dp
+                val genresStr = details.genres
+                    ?.take(2)
+                    ?.joinToString(" • ") { it.name }
+                    ?.takeIf { it.isNotBlank() }
+                    ?: "TV Series"
+
+                val airDateStr = details.firstAirDate?.takeIf { it.isNotBlank() } ?: "N/A"
+                val epRuntime = details.episodeRunTime?.firstOrNull()
+                    ?: selectedEpisodeObj?.runtime
+                val runtimeOrSeasonsStr = when {
+                    epRuntime != null && epRuntime > 0 -> "${epRuntime}m"
+                    (details.numberOfSeasons ?: 0) > 0 -> "${details.numberOfSeasons} Seasons"
+                    else -> "Series"
+                }
+
+                Text(
+                    text = "$genresStr • $airDateStr • $runtimeOrSeasonsStr",
+                    color = ZenithTheme.colors.textSecondary,
+                    fontSize = 13.5.sp,
+                    fontWeight = FontWeight.Medium,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f, fill = false)
                 )
 
-                Spacer(modifier = Modifier.height(10.dp))
+                Spacer(modifier = Modifier.width(4.dp))
 
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    val genresStr = details.genres
-                        ?.take(2)
-                        ?.joinToString(" • ") { it.name }
-                        ?.takeIf { it.isNotBlank() }
-                        ?: "TV Series"
-
-                    val airDateStr = details.firstAirDate?.takeIf { it.isNotBlank() } ?: "N/A"
-                    val epRuntime = details.episodeRunTime?.firstOrNull()
-                        ?: selectedEpisodeObj?.runtime
-                    val runtimeOrSeasonsStr = when {
-                        epRuntime != null && epRuntime > 0 -> "${epRuntime}m"
-                        (details.numberOfSeasons ?: 0) > 0 -> "${details.numberOfSeasons} Seasons"
-                        else -> "Series"
-                    }
-
-                    Text(
-                        text = "$genresStr • $airDateStr • $runtimeOrSeasonsStr",
-                        color = Color(0xFFB8B8C0),
-                        fontSize = 13.sp,
-                        fontWeight = FontWeight.Medium,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.weight(1f, fill = false)
-                    )
-
-                    Spacer(modifier = Modifier.width(4.dp))
-
-                    MetadataBadge(text = details.certification)
-                    MetadataBadge(text = if (isCurrentEpisodeUnreleased && !hasPlayableStreams) "SOON" else "HD")
-                    if (currentRelease != null && currentRelease.audioInfo.isNotBlank() && !currentRelease.audioInfo.equals("Original", ignoreCase = true)) {
-                        MetadataBadge(text = currentRelease.audioInfo)
-                    }
+                MetadataBadge(text = details.certification)
+                MetadataBadge(text = if (isCurrentEpisodeUnreleased && !hasPlayableStreams) "SOON" else "HD")
+                if (currentRelease != null && currentRelease.audioInfo.isNotBlank() && !currentRelease.audioInfo.equals("Original", ignoreCase = true)) {
+                    MetadataBadge(text = currentRelease.audioInfo)
                 }
             }
         }
 
-        Spacer(modifier = Modifier.height(14.dp))
+        InlineActionButtonsVisibility(visible = activeInlineSpec == null) {
+            Spacer(modifier = Modifier.height(14.dp))
 
-        val progress = latestProgress
-        if (progress != null && progress.lastPositionMs > 5_000L) {
+            val progress = latestProgress
+            if (progress != null && progress.lastPositionMs > 5_000L) {
             // Watched Episode Progress Bar & Info
             Column(
                 modifier = Modifier
@@ -684,32 +857,16 @@ fun TvShowDetailsScreen(
                         val playStream = (if (currentRelease?.url?.startsWith("http") == true) currentRelease else null)
                             ?: availableReleases.firstOrNull { it.url.startsWith("http") }
                             ?: com.oam.zenithmovies.data.provider.StreamCacheManager.get(details.id, true, progress.season, progress.episode)?.firstOrNull()
-                        if (playStream != null) {
-                            PlaybackServerPreferenceManager.getInstance(context).savePreferredServer(
-                                tmdbId = details.id,
-                                isTv = true,
-                                season = progress.season,
-                                episode = progress.episode,
-                                stream = playStream
-                            )
-                        }
-                        val epSuffix = progress.episodeTitle?.let { " - $it" }.orEmpty()
-                        PlayerActivity.launch(
-                            context = context,
-                            tmdbId = details.id,
-                            title = "${details.name} (S${progress.season}:E${progress.episode})$epSuffix",
-                            isTv = true,
-                            season = progress.season,
-                            episode = progress.episode,
-                            startPositionMs = progress.lastPositionMs,
-                            posterUrl = details.fullPosterUrl,
-                            backdropUrl = details.fullBackdropUrl,
-                            episodeTitle = progress.episodeTitle,
-                            totalEpisodes = if (episodes.isNotEmpty()) episodes.size else 10,
-                            selectedStream = playStream,
-                            imdbId = details.imdbId,
-                            releaseYear = details.firstAirDate?.take(4),
-                            cleanTitle = details.name
+                        launchInlineTvPlayer(
+                            progress.season,
+                            progress.episode,
+                            progress.episodeTitle,
+                            if (episodes.isNotEmpty()) episodes.size else 10,
+                            progress.lastPositionMs,
+                            playStream,
+                            null,
+                            false,
+                            null
                         )
                     },
                     isPrimaryGlass = true,
@@ -741,32 +898,16 @@ fun TvShowDetailsScreen(
                         val playStream = (if (currentRelease?.url?.startsWith("http") == true) currentRelease else null)
                             ?: availableReleases.firstOrNull { it.url.startsWith("http") }
                             ?: com.oam.zenithmovies.data.provider.StreamCacheManager.get(details.id, true, progress.season, progress.episode)?.firstOrNull()
-                        if (playStream != null) {
-                            PlaybackServerPreferenceManager.getInstance(context).savePreferredServer(
-                                tmdbId = details.id,
-                                isTv = true,
-                                season = progress.season,
-                                episode = progress.episode,
-                                stream = playStream
-                            )
-                        }
-                        val epSuffix = progress.episodeTitle?.let { " - $it" }.orEmpty()
-                        PlayerActivity.launch(
-                            context = context,
-                            tmdbId = details.id,
-                            title = "${details.name} (S${progress.season}:E${progress.episode})$epSuffix",
-                            isTv = true,
-                            season = progress.season,
-                            episode = progress.episode,
-                            startPositionMs = 0L,
-                            posterUrl = details.fullPosterUrl,
-                            backdropUrl = details.fullBackdropUrl,
-                            episodeTitle = progress.episodeTitle,
-                            totalEpisodes = if (episodes.isNotEmpty()) episodes.size else 10,
-                            selectedStream = playStream,
-                            imdbId = details.imdbId,
-                            releaseYear = details.firstAirDate?.take(4),
-                            cleanTitle = details.name
+                        launchInlineTvPlayer(
+                            progress.season,
+                            progress.episode,
+                            progress.episodeTitle,
+                            if (episodes.isNotEmpty()) episodes.size else 10,
+                            0L,
+                            playStream,
+                            null,
+                            false,
+                            null
                         )
                     },
                     isPrimaryGlass = false,
@@ -851,35 +992,16 @@ fun TvShowDetailsScreen(
                     val playStream = (if (currentRelease?.url?.startsWith("http") == true) currentRelease else null)
                         ?: availableReleases.firstOrNull { it.url.startsWith("http") }
                         ?: com.oam.zenithmovies.data.provider.StreamCacheManager.get(details.id, true, selectedSeasonNumber, selectedEpisodeNumber)?.firstOrNull()
-                    if (playStream != null) {
-                        PlaybackServerPreferenceManager.getInstance(context).savePreferredServer(
-                            tmdbId = details.id,
-                            isTv = true,
-                            season = selectedSeasonNumber,
-                            episode = selectedEpisodeNumber,
-                            stream = playStream
-                        )
-                    }
-                    val epLabel = "S${selectedSeasonNumber}:E${selectedEpisodeNumber}"
-                    val epNameSuffix = selectedEpisodeObj?.name?.let { " - $it" }.orEmpty()
-                    PlayerActivity.launch(
-                        context = context,
-                        tmdbId = details.id,
-                        title = "${details.name} ($epLabel)$epNameSuffix",
-                        isTv = true,
-                        season = selectedSeasonNumber,
-                        episode = selectedEpisodeNumber,
-                        startPositionMs = 0L,
-                        posterUrl = details.fullPosterUrl,
-                        backdropUrl = details.fullBackdropUrl,
-                        episodeTitle = selectedEpisodeObj?.name,
-                        totalEpisodes = if (episodes.isNotEmpty()) episodes.size else 10,
-                        selectedStream = playStream,
-                        imdbId = details.imdbId,
-                        releaseYear = details.firstAirDate?.take(4),
-                        cleanTitle = details.name,
-                        isUnreleased = isCurrentEpisodeUnreleased,
-                        releaseDateLabel = currentReleaseDateLabel
+                    launchInlineTvPlayer(
+                        selectedSeasonNumber,
+                        selectedEpisodeNumber,
+                        selectedEpisodeObj?.name,
+                        if (episodes.isNotEmpty()) episodes.size else 10,
+                        0L,
+                        playStream,
+                        null,
+                        isCurrentEpisodeUnreleased,
+                        currentReleaseDateLabel
                     )
                 },
                 isPrimaryGlass = true,
@@ -932,8 +1054,9 @@ fun TvShowDetailsScreen(
                 )
             }
         )
+        }
 
-        Spacer(modifier = Modifier.height(20.dp))
+        Spacer(modifier = Modifier.height(if (activeInlineSpec != null) 16.dp else 20.dp))
 
         // Synopsis & Credits (Director, Writers, Stars, Created By, Studio)
         Column(
@@ -1133,34 +1256,16 @@ fun TvShowDetailsScreen(
                                     return@clickable
                                 }
 
-                                if (playStream != null) {
-                                    PlaybackServerPreferenceManager.getInstance(context).savePreferredServer(
-                                        tmdbId = details.id,
-                                        isTv = true,
-                                        season = selectedSeasonNumber,
-                                        episode = epNum,
-                                        stream = playStream
-                                    )
-                                }
-                                val epLabel = "S${selectedSeasonNumber}:E$epNum"
-                                PlayerActivity.launch(
-                                    context = context,
-                                    tmdbId = details.id,
-                                    title = "${details.name} ($epLabel)",
-                                    isTv = true,
-                                    season = selectedSeasonNumber,
-                                    episode = epNum,
-                                    startPositionMs = 0L,
-                                    posterUrl = details.fullPosterUrl,
-                                    backdropUrl = details.fullBackdropUrl,
-                                    episodeTitle = "Episode $epNum",
-                                    totalEpisodes = fallbackCount,
-                                    selectedStream = playStream,
-                                    imdbId = details.imdbId,
-                                    releaseYear = details.firstAirDate?.take(4),
-                                    cleanTitle = details.name,
-                                    isUnreleased = seasonUnreleased,
-                                    releaseDateLabel = TmdbReleaseHelper.formatDisplayDate(selectedSeasonObj?.airDate) ?: details.formattedReleaseDate
+                                launchInlineTvPlayer(
+                                    selectedSeasonNumber,
+                                    epNum,
+                                    "Episode $epNum",
+                                    fallbackCount,
+                                    0L,
+                                    playStream,
+                                    null,
+                                    seasonUnreleased,
+                                    TmdbReleaseHelper.formatDisplayDate(selectedSeasonObj?.airDate) ?: details.formattedReleaseDate
                                 )
                             }
                         ) {
@@ -1209,35 +1314,16 @@ fun TvShowDetailsScreen(
                                     return@EpisodeSelectorCard
                                 }
 
-                                if (playStream != null) {
-                                    PlaybackServerPreferenceManager.getInstance(context).savePreferredServer(
-                                        tmdbId = details.id,
-                                        isTv = true,
-                                        season = selectedSeasonNumber,
-                                        episode = ep.episodeNumber,
-                                        stream = playStream
-                                    )
-                                }
-                                val epLabel = "S${selectedSeasonNumber}:E${ep.episodeNumber}"
-                                val epNameSuffix = ep.name.takeIf { it.isNotBlank() }?.let { " - $it" }.orEmpty()
-                                PlayerActivity.launch(
-                                    context = context,
-                                    tmdbId = details.id,
-                                    title = "${details.name} ($epLabel)$epNameSuffix",
-                                    isTv = true,
-                                    season = selectedSeasonNumber,
-                                    episode = ep.episodeNumber,
-                                    startPositionMs = 0L,
-                                    posterUrl = details.fullPosterUrl,
-                                    backdropUrl = ep.fullStillUrl ?: details.fullBackdropUrl,
-                                    episodeTitle = ep.name,
-                                    totalEpisodes = episodes.size,
-                                    selectedStream = playStream,
-                                    imdbId = details.imdbId,
-                                    releaseYear = details.firstAirDate?.take(4),
-                                    cleanTitle = details.name,
-                                    isUnreleased = epUnreleased,
-                                    releaseDateLabel = ep.formattedAirDate ?: details.formattedReleaseDate
+                                launchInlineTvPlayer(
+                                    selectedSeasonNumber,
+                                    ep.episodeNumber,
+                                    ep.name,
+                                    episodes.size,
+                                    0L,
+                                    playStream,
+                                    ep.fullStillUrl ?: details.fullBackdropUrl,
+                                    epUnreleased,
+                                    ep.formattedAirDate ?: details.formattedReleaseDate
                                 )
                             }
                         )
@@ -1322,6 +1408,7 @@ fun TvShowDetailsScreen(
         if (showDownloadDialog) {
             val activeStream = currentRelease ?: availableReleases.firstOrNull()
             val epRuntimeMinutes = details.episodeRunTime?.firstOrNull() ?: selectedEpisodeObj?.runtime ?: 45
+            val prefersHindi = details.originalLanguage?.equals("hi", ignoreCase = true) == true
             DownloadDialog(
                 movieTitle = "${details.name} (S${selectedSeasonNumber}:E${selectedEpisodeNumber})",
                 stream = activeStream,
@@ -1331,6 +1418,16 @@ fun TvShowDetailsScreen(
                 isLoading = !details.isEarlyProduction && isReleasesLoading && availableReleases.isEmpty(),
                 isUnreleased = isCurrentEpisodeUnreleased,
                 releaseDateLabel = currentReleaseDateLabel,
+                downloadTarget = com.oam.zenithmovies.streaming.download.DownloadTarget(
+                    tmdbId = tvId,
+                    title = details.name,
+                    isTv = true,
+                    season = selectedSeasonNumber,
+                    episode = selectedEpisodeNumber,
+                    imdbId = details.imdbId,
+                    releaseYear = details.firstAirDate?.take(4),
+                    preferredAudio = if (prefersHindi) "Hindi" else "English"
+                ),
                 backdrop = modalBackdrop,
                 onDismiss = { showDownloadDialog = false }
             )

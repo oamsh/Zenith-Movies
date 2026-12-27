@@ -54,6 +54,9 @@ import com.oam.zenithmovies.data.repository.CatalogProviderManager
 import com.oam.zenithmovies.ui.screens.main.floatingBottomBarClearance
 import com.oam.zenithmovies.ui.screens.movies.PaginationBar
 import com.oam.zenithmovies.ui.theme.ZenithTheme
+import compose.icons.TablerIcons
+import compose.icons.tablericons.DeviceTv
+import compose.icons.tablericons.Movie
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -370,9 +373,13 @@ fun VegaProviderBrowseContent(
     val chipLabels = remember(sections) { sections.map { it.title } }
 
     val zenithColors = ZenithTheme.colors
+    val quickMenuBackdrop = rememberLayerBackdrop()
+    var quickMenuTarget by remember { mutableStateOf<PosterQuickMenuTarget?>(null) }
+    Box(modifier = Modifier.fillMaxSize()) {
     Box(
         modifier = Modifier
             .fillMaxSize()
+            .layerBackdrop(quickMenuBackdrop)
             .background(zenithColors.background)
     ) {
         when {
@@ -478,7 +485,10 @@ fun VegaProviderBrowseContent(
                             VegaPostCard(
                                 post = post,
                                 cardWidth = 110.dp,
-                                onClick = { onPostClick(post) }
+                                onClick = { onPostClick(post) },
+                                onLongClick = {
+                                    quickMenuTarget = PosterQuickMenuTarget.fromVegaPost(post)
+                                }
                             )
                         }
                     }
@@ -521,12 +531,12 @@ fun VegaProviderBrowseContent(
                 .statusBarsPadding()
                 .padding(bottom = 8.dp)
         ) {
-            Text(
-                text = "$screenTitle · $providerName",
-                color = zenithColors.textPrimary,
-                fontSize = 22.sp,
-                fontWeight = FontWeight.Bold,
-                modifier = Modifier.padding(start = 16.dp, top = 12.dp, bottom = 6.dp)
+            ScreenHeaderPill(
+                title = "$screenTitle · $providerName",
+                icon = if (preferTvSections) TablerIcons.DeviceTv else TablerIcons.Movie,
+                fontSize = 18.sp,
+                backdrop = gridBackdrop,
+                modifier = Modifier.padding(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 6.dp)
             )
 
             LiquidGlassSearchField(
@@ -587,5 +597,15 @@ fun VegaProviderBrowseContent(
                 )
             }
         }
+    }
+
+    PosterQuickMenuHost(
+        target = quickMenuTarget,
+        backdrop = quickMenuBackdrop,
+        onDismiss = { quickMenuTarget = null },
+        onViewDetails = { target ->
+            target.vegaPost?.let(onPostClick)
+        }
+    )
     }
 }

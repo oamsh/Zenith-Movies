@@ -53,6 +53,7 @@ class HlsDownloadService : Service() {
         const val EXTRA_SUBTITLE_URL = "extra_subtitle_url"
         const val EXTRA_SUBTITLE_LABEL = "extra_subtitle_label"
         const val EXTRA_MEDIA_TYPE = "extra_media_type"
+        const val EXTRA_FALLBACK_URLS = "extra_fallback_urls"
 
         private const val BASE_NOTIFICATION_ID = 2000
 
@@ -70,7 +71,8 @@ class HlsDownloadService : Service() {
             audioTrackUri: String? = null,
             subtitleUrl: String? = null,
             subtitleLabel: String = "",
-            mediaType: String = DownloadMetadataManager.inferMediaType(movieTitle)
+            mediaType: String = DownloadMetadataManager.inferMediaType(movieTitle),
+            fallbackUrls: List<String> = emptyList()
         ) {
             if (downloadUrl.isBlank() || !downloadUrl.startsWith("http", ignoreCase = true)) {
                 Log.w(TAG, "Rejected startDownload for invalid URL: '$downloadUrl'")
@@ -89,6 +91,9 @@ class HlsDownloadService : Service() {
                 putExtra(EXTRA_SUBTITLE_URL, subtitleUrl.orEmpty())
                 putExtra(EXTRA_SUBTITLE_LABEL, subtitleLabel)
                 putExtra(EXTRA_MEDIA_TYPE, mediaType)
+                if (fallbackUrls.isNotEmpty()) {
+                    putStringArrayListExtra(EXTRA_FALLBACK_URLS, ArrayList(fallbackUrls))
+                }
             }
 
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
@@ -138,6 +143,7 @@ class HlsDownloadService : Service() {
                 val mediaType = intent.getStringExtra(EXTRA_MEDIA_TYPE)
                     ?.takeIf { it.isNotBlank() }
                     ?: DownloadMetadataManager.inferMediaType(title)
+                val fallbackUrls = intent.getStringArrayListExtra(EXTRA_FALLBACK_URLS)?.toList().orEmpty()
 
                 if (url.isNotBlank() && url.startsWith("http", ignoreCase = true)) {
                     handleStartDownload(
@@ -150,7 +156,8 @@ class HlsDownloadService : Service() {
                         audioTrackUri = audioTrackUri,
                         subtitleUrl = subtitleUrl,
                         subtitleLabel = subtitleLabel,
-                        mediaType = mediaType
+                        mediaType = mediaType,
+                        fallbackUrls = fallbackUrls
                     )
                 } else {
                     Log.w(TAG, "Ignored ACTION_START_DOWNLOAD with invalid URL: '$url'")
@@ -190,7 +197,8 @@ class HlsDownloadService : Service() {
         audioTrackUri: String? = null,
         subtitleUrl: String? = null,
         subtitleLabel: String = "",
-        mediaType: String = DownloadMetadataManager.inferMediaType(movieTitle)
+        mediaType: String = DownloadMetadataManager.inferMediaType(movieTitle),
+        fallbackUrls: List<String> = emptyList()
     ) {
         val downloadId = "${movieTitle}_${qualityLabel}"
         val notifId = BASE_NOTIFICATION_ID + kotlin.math.abs(downloadId.hashCode() % 1000)
@@ -270,6 +278,7 @@ class HlsDownloadService : Service() {
                 audioTrackUri = audioTrackUri,
                 subtitleUrl = subtitleUrl,
                 subtitleLabel = subtitleLabel,
+                fallbackUrls = fallbackUrls,
                 onWaitingForNetwork = { waiting, reason ->
                     DownloadTracker.setWaitingForNetwork(downloadId, waiting, reason)
                     val waitStatus = if (waiting) reason else task.lastStatusText

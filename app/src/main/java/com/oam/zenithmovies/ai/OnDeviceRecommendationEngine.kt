@@ -255,113 +255,119 @@ object OnDeviceRecommendationScorer {
             }
             .sortedByDescending { sig ->
                 val ageDays = ((nowMs - sig.timestampMs).coerceAtLeast(0L) / 86_400_000.0)
-                val recency = exp(-ageDays / 10.0)
-                val watchBonus = if (sig.isWatchAnchored == true) 1.6 else 1.0
-                sig.weight * recency * watchBonus
+                // Recency dominates "Because you watched <Title>" (6h time constant + 3% weight tie-breaker)
+                // so any newly watched movie replaces older high-weight titles within minutes.
+                val recency = exp(-ageDays / 0.25)
+                val anchorTierBonus = if (sig.isWatchAnchored == true) 2.0 else 1.0
+                val engagementFactor = 1.0 + 0.03 * (sig.weight.coerceIn(0.2, 3.5) / 3.5)
+                recency * anchorTierBonus * engagementFactor
             }
 
-        val anchor = sortedAnchors.firstOrNull() ?: return null
-        val anchorGenres = canonicalGenreIds(anchor.genreIds.orEmpty())
-        val anchorLang = anchor.originalLanguage?.trim()?.lowercase(Locale.US)?.takeIf { it.isNotBlank() }
-        val anchorCountries = anchor.originCountries.orEmpty()
-            .map { it.trim().uppercase(Locale.US) }
-            .filter { it.isNotBlank() }
-            .ifEmpty {
-                when (anchorLang) {
-                    "hi", "ta", "te", "ml", "kn", "mr", "bn", "pa" -> listOf("IN")
-                    "ko" -> listOf("KR")
-                    "ja" -> listOf("JP")
-                    else -> emptyList()
-                }
-            }
-        val anchorYear = anchor.releaseYear
-        val nonScriptedIds = setOf(10763, 10764, 10767)
-        val anchorHasNonScripted = anchor.genreIds.orEmpty().any { it in nonScriptedIds }
-
-        fun matchesAnchorCulturalContext(item: HomeMediaItem): Boolean {
-            if (anchorLang != null && item.originalLanguage.equals(anchorLang, ignoreCase = true)) return true
-            if (anchorCountries.isNotEmpty() &&
-                item.safeOriginCountry.any { c -> anchorCountries.any { it.equals(c, ignoreCase = true) } }
-            ) {
-                return true
-            }
-            return false
-        }
-
-        val rawCandidates = anchor.seededCandidates.orEmpty()
-            .asSequence()
-            .filter { !it.posterPath.isNullOrBlank() }
-            .filter { it.uniqueKey != anchor.uniqueKey && it.uniqueKey !in excludeUniqueKeys }
-            .filter { item ->
-                anchorHasNonScripted || item.safeGenreIds.none { it in nonScriptedIds }
-            }
-            .distinctBy { it.uniqueKey }
-            .toList()
-
-        // For non-English regional titles (like Hindi show Panchayat), keep strictly culturally-matched shows
-        val isNonEnglishAnchor = anchorLang != null && anchorLang != "en"
-        val culturalMatches = rawCandidates.filter { matchesAnchorCulturalContext(it) }
-        val effectivePool = if (isNonEnglishAnchor && culturalMatches.size >= 3) {
-            culturalMatches
-        } else {
-            rawCandidates
-        }
-
-        val candidates = effectivePool
-            .mapIndexed { idx, item ->
-                val itemGenres = canonicalGenreIds(item.safeGenreIds)
-                val genreOverlap = if (anchorGenres.isEmpty() || itemGenres.isEmpty()) {
-                    0.0
-                } else {
-                    anchorGenres.count { it in itemGenres }.toDouble() / anchorGenres.size.coerceAtLeast(1)
-                }
-                val sameTypeBonus = if (item.isTv == anchor.isTv) 0.45 else -0.35
-                val culturalMatch = matchesAnchorCulturalContext(item)
-                val langCountryBonus = when {
-                    culturalMatch -> 1.45
-                    isNonEnglishAnchor -> -0.95
-                    else -> 0.0
-                }
-                val itemYear = parseReleaseYear(item.releaseDate)
-                val eraPenalty = if (anchorYear != null && anchorYear >= 2008 && itemYear != null && itemYear < 2000) {
-                    -0.75
-                } else {
-                    0.0
-                }
-                val positionPrior = 1.0 - (idx.toDouble() / 24.0).coerceIn(0.0, 0.75)
-                val quality = (item.voteAverage.coerceIn(0.0, 10.0) / 10.0) * 0.25
-                val total = (positionPrior * 0.45) +
-                    (genreOverlap * 0.35) +
-                    sameTypeBonus +
-                    langCountryBonus +
-                    eraPenalty +
-                    quality
-                val reason = when {
-                    culturalMatch && item.isTv && anchorLang != null ->
-                        "${LANGUAGE_NAMES[anchorLang].orEmpty()} Series".trim()
-                    culturalMatch && !item.isTv && anchorLang != null ->
-                        "${LANGUAGE_NAMES[anchorLang].orEmpty()} Movie".trim()
-                    genreOverlap >= 0.45 -> {
-                        val gName = itemGenres.firstOrNull { it in anchorGenres }?.let { GENRE_NAMES[it] }
-                        if (gName != null) "Similar $gName" else "Similar Vibe"
+        for (anchor in sortedAnchors) {
+            val anchorGenres = canonicalGenreIds(anchor.genreIds.orEmpty())
+            val anchorLang = anchor.originalLanguage?.trim()?.lowercase(Locale.US)?.takeIf { it.isNotBlank() }
+            val anchorCountries = anchor.originCountries.orEmpty()
+                .map { it.trim().uppercase(Locale.US) }
+                .filter { it.isNotBlank() }
+                .ifEmpty {
+                    when (anchorLang) {
+                        "hi", "ta", "te", "ml", "kn", "mr", "bn", "pa" -> listOf("IN")
+                        "ko" -> listOf("KR")
+                        "ja" -> listOf("JP")
+                        else -> emptyList()
                     }
-                    item.voteAverage >= 7.8 -> "Top-Rated Match"
-                    else -> "Similar to ${anchor.title}"
                 }
-                RecommendedTitle(item = item, score = total, reason = reason)
-            }
-            .sortedByDescending { it.score }
-            .take(limit)
-            .toList()
+            val anchorYear = anchor.releaseYear
+            val nonScriptedIds = setOf(10763, 10764, 10767)
+            val anchorHasNonScripted = anchor.genreIds.orEmpty().any { it in nonScriptedIds }
 
-        if (candidates.size < 3) return null
-        return BecauseYouWatchedSection(
-            anchorUniqueKey = anchor.uniqueKey,
-            anchorTitle = cleanTitleForSearch(anchor.title).ifBlank { anchor.title },
-            anchorIsTv = anchor.isTv,
-            anchorTmdbId = anchor.tmdbId,
-            items = candidates
-        )
+            fun matchesAnchorCulturalContext(item: HomeMediaItem): Boolean {
+                if (anchorLang != null && item.originalLanguage.equals(anchorLang, ignoreCase = true)) return true
+                if (anchorCountries.isNotEmpty() &&
+                    item.safeOriginCountry.any { c -> anchorCountries.any { it.equals(c, ignoreCase = true) } }
+                ) {
+                    return true
+                }
+                return false
+            }
+
+            val rawCandidates = anchor.seededCandidates.orEmpty()
+                .asSequence()
+                .filter { !it.posterPath.isNullOrBlank() }
+                .filter { it.uniqueKey != anchor.uniqueKey && it.uniqueKey !in excludeUniqueKeys }
+                .filter { item ->
+                    anchorHasNonScripted || item.safeGenreIds.none { it in nonScriptedIds }
+                }
+                .distinctBy { it.uniqueKey }
+                .toList()
+
+            // For non-English regional titles (like Hindi show Panchayat), keep strictly culturally-matched shows
+            val isNonEnglishAnchor = anchorLang != null && anchorLang != "en"
+            val culturalMatches = rawCandidates.filter { matchesAnchorCulturalContext(it) }
+            val effectivePool = if (isNonEnglishAnchor && culturalMatches.size >= 3) {
+                culturalMatches
+            } else {
+                rawCandidates
+            }
+
+            val candidates = effectivePool
+                .mapIndexed { idx, item ->
+                    val itemGenres = canonicalGenreIds(item.safeGenreIds)
+                    val genreOverlap = if (anchorGenres.isEmpty() || itemGenres.isEmpty()) {
+                        0.0
+                    } else {
+                        anchorGenres.count { it in itemGenres }.toDouble() / anchorGenres.size.coerceAtLeast(1)
+                    }
+                    val sameTypeBonus = if (item.isTv == anchor.isTv) 0.45 else -0.35
+                    val culturalMatch = matchesAnchorCulturalContext(item)
+                    val langCountryBonus = when {
+                        culturalMatch -> 1.45
+                        isNonEnglishAnchor -> -0.95
+                        else -> 0.0
+                    }
+                    val itemYear = parseReleaseYear(item.releaseDate)
+                    val eraPenalty = if (anchorYear != null && anchorYear >= 2008 && itemYear != null && itemYear < 2000) {
+                        -0.75
+                    } else {
+                        0.0
+                    }
+                    val positionPrior = 1.0 - (idx.toDouble() / 24.0).coerceIn(0.0, 0.75)
+                    val quality = (item.voteAverage.coerceIn(0.0, 10.0) / 10.0) * 0.25
+                    val total = (positionPrior * 0.45) +
+                        (genreOverlap * 0.35) +
+                        sameTypeBonus +
+                        langCountryBonus +
+                        eraPenalty +
+                        quality
+                    val reason = when {
+                        culturalMatch && item.isTv && anchorLang != null ->
+                            "${LANGUAGE_NAMES[anchorLang].orEmpty()} Series".trim()
+                        culturalMatch && !item.isTv && anchorLang != null ->
+                            "${LANGUAGE_NAMES[anchorLang].orEmpty()} Movie".trim()
+                        genreOverlap >= 0.45 -> {
+                            val gName = itemGenres.firstOrNull { it in anchorGenres }?.let { GENRE_NAMES[it] }
+                            if (gName != null) "Similar $gName" else "Similar Vibe"
+                        }
+                        item.voteAverage >= 7.8 -> "Top-Rated Match"
+                        else -> "Similar to ${anchor.title}"
+                    }
+                    RecommendedTitle(item = item, score = total, reason = reason)
+                }
+                .sortedByDescending { it.score }
+                .take(limit)
+                .toList()
+
+            if (candidates.size >= 3) {
+                return BecauseYouWatchedSection(
+                    anchorUniqueKey = anchor.uniqueKey,
+                    anchorTitle = cleanTitleForSearch(anchor.title).ifBlank { anchor.title },
+                    anchorIsTv = anchor.isTv,
+                    anchorTmdbId = anchor.tmdbId,
+                    items = candidates
+                )
+            }
+        }
+        return null
     }
 
     fun rankRecommendations(
@@ -725,7 +731,8 @@ class OnDeviceRecommendationEngine private constructor(context: Context) {
         isWatchAnchored: Boolean = false,
         hasDetailedEnrichment: Boolean = false,
         enrichmentVersion: Int = if (hasDetailedEnrichment) CURRENT_ENRICHMENT_VERSION else 1,
-        weightIncrement: Double = 0.45
+        weightIncrement: Double = 0.45,
+        preserveTimestamp: Boolean = false
     ) {
         if (title.isBlank()) return
         val cleanTitle = OnDeviceRecommendationScorer.cleanTitleForSearch(title).ifBlank { title.trim() }
@@ -771,7 +778,7 @@ class OnDeviceRecommendationEngine private constructor(context: Context) {
             overviewKeywords = mergedKeywords,
             releaseYear = existing?.releaseYear ?: OnDeviceRecommendationScorer.parseReleaseYear(releaseDate),
             weight = mergedWeight,
-            timestampMs = now,
+            timestampMs = if (preserveTimestamp && existing != null) existing.timestampMs else now,
             originalLanguage = originalLanguage?.takeIf { it.isNotBlank() } ?: existing?.originalLanguage,
             originCountries = mergedCountries,
             castIds = mergedCast,
@@ -790,7 +797,8 @@ class OnDeviceRecommendationEngine private constructor(context: Context) {
         details: MovieDetailsDto,
         smartSeedsOverride: List<HomeMediaItem>? = null,
         isWatchAnchored: Boolean = false,
-        weightIncrement: Double = 0.45
+        weightIncrement: Double = 0.45,
+        preserveTimestamp: Boolean = false
     ) {
         val anchorLang = details.originalLanguage?.trim()?.lowercase(Locale.US)
         val isNonEnglish = !anchorLang.isNullOrBlank() && anchorLang != "en"
@@ -828,7 +836,8 @@ class OnDeviceRecommendationEngine private constructor(context: Context) {
             isWatchAnchored = isWatchAnchored,
             hasDetailedEnrichment = fullyEnriched,
             enrichmentVersion = if (fullyEnriched) CURRENT_ENRICHMENT_VERSION else 1,
-            weightIncrement = weightIncrement
+            weightIncrement = weightIncrement,
+            preserveTimestamp = preserveTimestamp
         )
     }
 
@@ -836,7 +845,8 @@ class OnDeviceRecommendationEngine private constructor(context: Context) {
         details: TvDetailsDto,
         smartSeedsOverride: List<HomeMediaItem>? = null,
         isWatchAnchored: Boolean = false,
-        weightIncrement: Double = 0.45
+        weightIncrement: Double = 0.45,
+        preserveTimestamp: Boolean = false
     ) {
         val anchorLang = details.originalLanguage?.trim()?.lowercase(Locale.US)
         val anchorCountries = details.originCountry.orEmpty()
@@ -890,7 +900,8 @@ class OnDeviceRecommendationEngine private constructor(context: Context) {
             isWatchAnchored = isWatchAnchored,
             hasDetailedEnrichment = fullyEnriched,
             enrichmentVersion = if (fullyEnriched) CURRENT_ENRICHMENT_VERSION else 1,
-            weightIncrement = weightIncrement
+            weightIncrement = weightIncrement,
+            preserveTimestamp = preserveTimestamp
         )
     }
 
@@ -974,7 +985,8 @@ class OnDeviceRecommendationEngine private constructor(context: Context) {
                                 details = tvDet,
                                 smartSeedsOverride = smartSeeds,
                                 isWatchAnchored = sig.isWatchAnchored == true,
-                                weightIncrement = 0.25
+                                weightIncrement = 0.25,
+                                preserveTimestamp = true
                             )
                             enrichedCount++
                         }
@@ -995,7 +1007,8 @@ class OnDeviceRecommendationEngine private constructor(context: Context) {
                                 details = movDet,
                                 smartSeedsOverride = smartSeeds,
                                 isWatchAnchored = sig.isWatchAnchored == true,
-                                weightIncrement = 0.25
+                                weightIncrement = 0.25,
+                                preserveTimestamp = true
                             )
                             enrichedCount++
                         }

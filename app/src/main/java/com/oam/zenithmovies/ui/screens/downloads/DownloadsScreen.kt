@@ -15,6 +15,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -41,6 +42,7 @@ import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Speed
+import androidx.compose.material.icons.filled.Storage
 import androidx.compose.material.icons.filled.Subtitles
 import androidx.compose.material.icons.filled.Timer
 import androidx.compose.material.icons.filled.Wifi
@@ -71,19 +73,28 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.oam.zenithmovies.core.haptics.ZenithHaptics
 import com.oam.zenithmovies.data.repository.AppearancePreferencesManager
+import com.oam.zenithmovies.ui.common.ScreenHeaderPill
 import com.oam.zenithmovies.ui.common.animatedVerticalItem
 import com.oam.zenithmovies.ui.common.rememberEffectiveScrollAnimationConfig
 import com.oam.zenithmovies.ui.common.rememberScrollMotionState
 import com.oam.zenithmovies.ui.screens.main.floatingBottomBarClearance
 import com.oam.zenithmovies.streaming.download.DownloadMetadataManager
 import com.oam.zenithmovies.streaming.download.DownloadTracker
+import com.oam.zenithmovies.streaming.download.InternalStorageHelper
+import com.oam.zenithmovies.streaming.download.InternalStorageStats
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.withContext
 import com.oam.zenithmovies.streaming.model.StreamItem
 import com.oam.zenithmovies.streaming.model.SubtitleItem
 import com.oam.zenithmovies.streaming.model.SubtitleSource
@@ -125,15 +136,20 @@ fun DownloadsScreen(
     var selectedPaths by remember { mutableStateOf<Set<String>>(emptySet()) }
 
     // Scan for finished local downloads in Zenith Movie/Downloads
+    val downloadFolders = remember(context) {
+        listOf(
+            File(Environment.getExternalStorageDirectory(), "Zenith Movie/Downloads"),
+            File(context.getExternalFilesDir(null), "Zenith Movie/Downloads"),
+            File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS), "ZenithMovies")
+        )
+    }
     var completedFiles by remember { mutableStateOf<List<CompletedMovieFile>>(emptyList()) }
+    var storageStats by remember { mutableStateOf<InternalStorageStats?>(null) }
+    var storageRefreshTick by remember { mutableStateOf(0) }
 
     fun refreshCompletedFiles() {
         try {
-            val targetFolders = listOf(
-                File(Environment.getExternalStorageDirectory(), "Zenith Movie/Downloads"),
-                File(context.getExternalFilesDir(null), "Zenith Movie/Downloads"),
-                File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS), "ZenithMovies")
-            )
+            val targetFolders = downloadFolders
 
             val results = mutableListOf<CompletedMovieFile>()
             val seenPaths = mutableSetOf<String>()
@@ -170,10 +186,24 @@ fun DownloadsScreen(
         } catch (_: Exception) {
             completedFiles = emptyList()
         }
+        storageRefreshTick++
     }
 
     LaunchedEffect(activeDownloadsMap) {
         refreshCompletedFiles()
+    }
+
+    val hasActiveTransfers = allActiveDownloads.isNotEmpty()
+    LaunchedEffect(storageRefreshTick, hasActiveTransfers) {
+        storageStats = withContext(Dispatchers.IO) {
+            InternalStorageHelper.readDeviceStorageStats(context, downloadFolders)
+        }
+        while (hasActiveTransfers) {
+            delay(2000L)
+            storageStats = withContext(Dispatchers.IO) {
+                InternalStorageHelper.readDeviceStorageStats(context, downloadFolders)
+            }
+        }
     }
 
     val activeDownloads = remember(allActiveDownloads, selectedTab) {
@@ -207,11 +237,10 @@ fun DownloadsScreen(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween
         ) {
-            Text(
-                text = "Downloads",
-                color = zenithColors.textPrimary,
-                fontSize = 24.sp,
-                fontWeight = FontWeight.Bold
+            ScreenHeaderPill(
+                title = "Downloads",
+                icon = TablerIcons.Download,
+                modifier = Modifier.weight(1f, fill = false)
             )
 
             Row(verticalAlignment = Alignment.CenterVertically) {
@@ -392,8 +421,14 @@ fun DownloadsScreen(
             state = downloadsListState,
             modifier = Modifier.fillMaxSize(),
             contentPadding = PaddingValues(start = 16.dp, end = 16.dp, bottom = floatingBottomBarClearance()),
-            verticalArrangement = Arrangement.spacedBy(16.dp)
+            verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
+            storageStats?.let { stats ->
+                item(key = "internal_storage_summary") {
+                    InternalStorageSummaryCard(stats = stats)
+                }
+            }
+
             // 1. Active In-Progress Downloads (Stylish cards with speed, ETA, %, pause/resume, cancel)
             if (activeDownloads.isNotEmpty()) {
                 item {
@@ -466,10 +501,10 @@ fun DownloadsScreen(
                 items(filteredCompletedFiles, key = { it.path }) { movie ->
                     val isChecked = movie.path in selectedPaths
                     Card(
-                        shape = RoundedCornerShape(12.dp),
+                        shape = RoundedCornerShape(16.dp),
                         colors = CardDefaults.cardColors(containerColor = zenithColors.surface),
                         border = BorderStroke(
-                            width = 0.75.dp,
+                            width = if (isChecked) 1.2.dp else 0.75.dp,
                             color = if (isChecked) zenithColors.accent else zenithColors.cardBorder
                         ),
                         modifier = Modifier
@@ -490,7 +525,7 @@ fun DownloadsScreen(
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .padding(12.dp),
+                                .padding(horizontal = 14.dp, vertical = 11.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             if (selectionMode) {
@@ -499,7 +534,7 @@ fun DownloadsScreen(
                                         ZenithHaptics.tick(context)
                                         selectedPaths = if (isChecked) selectedPaths - movie.path else selectedPaths + movie.path
                                     },
-                                    modifier = Modifier.size(36.dp)
+                                    modifier = Modifier.size(34.dp)
                                 ) {
                                     Icon(
                                         imageVector = if (isChecked) Icons.Default.CheckBox else Icons.Default.CheckBoxOutlineBlank,
@@ -510,15 +545,15 @@ fun DownloadsScreen(
                             } else {
                                 Surface(
                                     shape = CircleShape,
-                                    color = Color(0xFF4CAF50).copy(alpha = 0.16f),
-                                    modifier = Modifier.size(36.dp)
+                                    color = Color(0xFF2E9E44).copy(alpha = 0.14f),
+                                    modifier = Modifier.size(34.dp)
                                 ) {
                                     Box(contentAlignment = Alignment.Center) {
                                         Icon(
                                             imageVector = Icons.Default.CheckCircle,
                                             contentDescription = "Completed",
-                                            tint = Color(0xFF2E9E44),
-                                            modifier = Modifier.size(20.dp)
+                                            tint = Color(0xFF34D399),
+                                            modifier = Modifier.size(18.dp)
                                         )
                                     }
                                 }
@@ -535,44 +570,31 @@ fun DownloadsScreen(
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis
                                 )
-                                Spacer(modifier = Modifier.height(2.dp))
-                                Row(verticalAlignment = Alignment.CenterVertically) {
-                                    Text(
-                                        text = "${movie.sizeText} • ${if (movie.mediaType == "tv") "Series" else "Movie"}",
-                                        color = zenithColors.textSecondary,
-                                        fontSize = 12.sp
-                                    )
+                                Spacer(modifier = Modifier.height(3.dp))
+                                val audioTint = if (zenithColors.isDark) Color(0xFF34D399) else Color(0xFF15803D)
+                                val subTint = if (zenithColors.isDark) Color(0xFF60A5FA) else Color(0xFF1D4ED8)
+                                val metaLine = buildAnnotatedString {
+                                    append("${movie.sizeText} · ${if (movie.mediaType == "tv") "Series" else "Movie"}")
                                     if (movie.audioInfo.isNotBlank()) {
-                                        Spacer(modifier = Modifier.width(6.dp))
-                                        Surface(
-                                            shape = RoundedCornerShape(4.dp),
-                                            color = Color(0xFF1E3A28)
-                                        ) {
-                                            Text(
-                                                text = movie.audioInfo,
-                                                color = Color(0xFF4ADE80),
-                                                fontSize = 10.sp,
-                                                fontWeight = FontWeight.Bold,
-                                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
-                                            )
+                                        append(" · ")
+                                        withStyle(SpanStyle(color = audioTint, fontWeight = FontWeight.SemiBold)) {
+                                            append(movie.audioInfo)
                                         }
                                     }
                                     if (movie.subtitlePath.isNotBlank()) {
-                                        Spacer(modifier = Modifier.width(6.dp))
-                                        Surface(
-                                            shape = RoundedCornerShape(4.dp),
-                                            color = Color(0xFF1E293B)
-                                        ) {
-                                            Text(
-                                                text = "CC",
-                                                color = Color(0xFF60A5FA),
-                                                fontSize = 9.5.sp,
-                                                fontWeight = FontWeight.Bold,
-                                                modifier = Modifier.padding(horizontal = 5.dp, vertical = 2.dp)
-                                            )
+                                        append(" · ")
+                                        withStyle(SpanStyle(color = subTint, fontWeight = FontWeight.SemiBold)) {
+                                            append("CC")
                                         }
                                     }
                                 }
+                                Text(
+                                    text = metaLine,
+                                    color = zenithColors.textSecondary,
+                                    fontSize = 12.sp,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
                             }
 
                             if (!selectionMode) {
@@ -616,13 +638,14 @@ fun DownloadsScreen(
                                                 context.startActivity(intent)
                                             } catch (_: Exception) {}
                                         }
-                                    }
+                                    },
+                                    modifier = Modifier.size(36.dp)
                                 ) {
                                     Icon(
                                         imageVector = TablerIcons.PlayerPlay,
                                         contentDescription = "Play",
                                         tint = zenithColors.textPrimary,
-                                        modifier = Modifier.size(22.dp)
+                                        modifier = Modifier.size(20.dp)
                                     )
                                 }
 
@@ -636,13 +659,14 @@ fun DownloadsScreen(
                                             DownloadMetadataManager.removeMetadataForFile(context, movie.path, f.nameWithoutExtension)
                                             refreshCompletedFiles()
                                         } catch (_: Exception) {}
-                                    }
+                                    },
+                                    modifier = Modifier.size(36.dp)
                                 ) {
                                     Icon(
                                         imageVector = TablerIcons.Trash,
                                         contentDescription = "Delete",
                                         tint = zenithColors.accent,
-                                        modifier = Modifier.size(20.dp)
+                                        modifier = Modifier.size(19.dp)
                                     )
                                 }
                             }
@@ -738,88 +762,107 @@ private fun ActiveDownloadCard(
 ) {
     val context = LocalContext.current
     val zenithColors = ZenithTheme.colors
+    val isDark = zenithColors.isDark
     var expanded by remember { mutableStateOf(false) }
 
-    val badgeBg = when {
-        download.isWaitingForNetwork -> Color(0xFF422A0E)
-        download.isPaused -> Color(0xFF3E3E20)
-        else -> Color(0xFF1E2838)
+    val statusColor = when {
+        download.isWaitingForNetwork -> if (isDark) Color(0xFFFBBF24) else Color(0xFFB45309)
+        download.isPaused -> if (isDark) Color(0xFFFACC15) else Color(0xFFA16207)
+        else -> if (isDark) Color(0xFF60A5FA) else Color(0xFF2563EB)
     }
-    val badgeFg = when {
-        download.isWaitingForNetwork -> Color(0xFFFBBF24)
-        download.isPaused -> Color(0xFFFFD700)
-        else -> Color(0xFF64B5F6)
+    val statusText = when {
+        download.isWaitingForNetwork -> "Waiting Net"
+        download.isPaused -> "Paused"
+        else -> "Downloading"
     }
-    val badgeText = when {
-        download.isWaitingForNetwork -> "WAITING NET"
-        download.isPaused -> "PAUSED"
-        else -> "DOWNLOADING"
+    val cardBorder = if (!download.isPaused && !download.isWaitingForNetwork) {
+        zenithColors.accent.copy(alpha = if (isDark) 0.28f else 0.24f)
+    } else {
+        zenithColors.cardBorder
     }
 
     Card(
-        shape = RoundedCornerShape(14.dp),
+        shape = RoundedCornerShape(16.dp),
         colors = CardDefaults.cardColors(containerColor = zenithColors.surface),
-        border = BorderStroke(0.75.dp, zenithColors.cardBorder),
+        border = BorderStroke(0.9.dp, cardBorder),
         modifier = Modifier
             .fillMaxWidth()
             .clickable { expanded = !expanded }
     ) {
-        Column(modifier = Modifier.padding(14.dp)) {
-            // Header Row: Title + Quality + Status Badge
+        Column(modifier = Modifier.padding(horizontal = 15.dp, vertical = 13.dp)) {
+            // Row 1: Title & clean inline Quality/Audio on Left; compact Status Pill + Chevron on Right
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween
             ) {
-                Column(modifier = Modifier.weight(1f)) {
+                Column(
+                    modifier = Modifier
+                        .weight(1f)
+                        .padding(end = 10.dp)
+                ) {
                     Text(
                         text = download.movieTitle,
                         color = zenithColors.textPrimary,
-                        fontSize = 15.sp,
+                        fontSize = 14.5.sp,
                         fontWeight = FontWeight.Bold,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
-                    Spacer(modifier = Modifier.height(2.dp))
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Text(
-                            text = download.qualityLabel,
-                            color = zenithColors.accent,
-                            fontSize = 12.sp,
-                            fontWeight = FontWeight.SemiBold
-                        )
+                    Spacer(modifier = Modifier.height(3.dp))
+                    val audioTint = if (isDark) Color(0xFF34D399) else Color(0xFF047857)
+                    val tagLine = buildAnnotatedString {
+                        withStyle(SpanStyle(color = zenithColors.accent, fontWeight = FontWeight.Bold)) {
+                            append(download.qualityLabel)
+                        }
                         if (download.audioInfo.isNotBlank()) {
-                            Spacer(modifier = Modifier.width(6.dp))
-                            Surface(
-                                shape = RoundedCornerShape(4.dp),
-                                color = Color(0xFF1E3A28)
-                            ) {
-                                Text(
-                                    text = download.audioInfo,
-                                    color = Color(0xFF4ADE80),
-                                    fontSize = 10.sp,
-                                    fontWeight = FontWeight.Bold,
-                                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
-                                )
+                            append(" · ")
+                            withStyle(SpanStyle(color = audioTint, fontWeight = FontWeight.SemiBold)) {
+                                append(download.audioInfo)
                             }
                         }
+                        if (download.totalSegments > 16) {
+                            append(" · Seg ${download.currentSegment}/${download.totalSegments}")
+                        }
                     }
+                    Text(
+                        text = tagLine,
+                        color = zenithColors.textSecondary,
+                        fontSize = 11.5.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
                 }
 
-                Row(verticalAlignment = Alignment.CenterVertically) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
                     Surface(
-                        shape = RoundedCornerShape(6.dp),
-                        color = badgeBg
+                        shape = RoundedCornerShape(999.dp),
+                        color = statusColor.copy(alpha = if (isDark) 0.14f else 0.12f),
+                        border = BorderStroke(0.6.dp, statusColor.copy(alpha = 0.28f))
                     ) {
-                        Text(
-                            text = badgeText,
-                            color = badgeFg,
-                            fontSize = 10.sp,
-                            fontWeight = FontWeight.ExtraBold,
-                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
-                        )
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(6.dp)
+                                    .clip(CircleShape)
+                                    .background(statusColor)
+                            )
+                            Spacer(modifier = Modifier.width(5.dp))
+                            Text(
+                                text = statusText,
+                                color = statusColor,
+                                fontSize = 10.5.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                maxLines = 1
+                            )
+                        }
                     }
-                    Spacer(modifier = Modifier.width(4.dp))
                     Icon(
                         imageVector = if (expanded) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
                         contentDescription = "Details",
@@ -829,156 +872,180 @@ private fun ActiveDownloadCard(
                 }
             }
 
-            Spacer(modifier = Modifier.height(12.dp))
+            Spacer(modifier = Modifier.height(10.dp))
 
-            // Stylish Linear Progress Bar
+            // Row 2: Slim Progress Bar + Crisp Right-Aligned Percentage
             val progressFraction = (download.percent / 100f).coerceIn(0f, 1f)
-            LinearProgressIndicator(
-                progress = { progressFraction },
-                color = when {
-                    download.isWaitingForNetwork -> Color(0xFFF59E0B)
-                    download.isPaused -> Color(0xFFD99A00)
-                    else -> zenithColors.accent
-                },
-                trackColor = zenithColors.divider,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(8.dp)
-                    .clip(RoundedCornerShape(4.dp))
-            )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                LinearProgressIndicator(
+                    progress = { progressFraction },
+                    color = when {
+                        download.isWaitingForNetwork -> Color(0xFFF59E0B)
+                        download.isPaused -> Color(0xFFD99A00)
+                        else -> zenithColors.accent
+                    },
+                    trackColor = zenithColors.divider,
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(5.dp)
+                        .clip(RoundedCornerShape(999.dp))
+                )
+                Text(
+                    text = "${download.percent}%",
+                    color = zenithColors.textPrimary,
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.Bold,
+                    maxLines = 1
+                )
+            }
 
             Spacer(modifier = Modifier.height(10.dp))
 
-            // Row 1: % and Downloaded / Total Size (Left) + Segment Progress Badge (Right)
+            // Row 3: Two-Line Live Metrics (Left) + Compact Pill Actions (Right)
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween
             ) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
+                Column(
+                    modifier = Modifier
+                        .weight(1f)
+                        .padding(end = 10.dp)
+                ) {
+                    val speedColor = if (isDark) Color(0xFF34D399) else Color(0xFF047857)
+                    val threadsColor = if (isDark) Color(0xFF60A5FA) else Color(0xFF1D4ED8)
+                    val primaryStat = buildAnnotatedString {
+                        withStyle(SpanStyle(color = zenithColors.textPrimary, fontWeight = FontWeight.SemiBold)) {
+                            append(download.formattedDownloaded)
+                        }
+                        append(" / ${download.formattedTotal}")
+                        if (!download.isPaused && !download.isWaitingForNetwork && download.speedBytesPerSec > 0) {
+                            append(" · ")
+                            withStyle(SpanStyle(color = speedColor, fontWeight = FontWeight.SemiBold)) {
+                                append(download.formattedSpeed)
+                            }
+                        }
+                    }
                     Text(
-                        text = "${download.percent}%",
-                        color = zenithColors.textPrimary,
-                        fontSize = 13.5.sp,
-                        fontWeight = FontWeight.Bold
-                    )
-                    Spacer(modifier = Modifier.width(6.dp))
-                    Text(
-                        text = "• ${download.formattedDownloaded} / ${download.formattedTotal}",
+                        text = primaryStat,
                         color = zenithColors.textSecondary,
-                        fontSize = 12.sp
+                        fontSize = 12.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+
+                    Spacer(modifier = Modifier.height(2.dp))
+                    val secondaryStat = buildAnnotatedString {
+                        when {
+                            download.isWaitingForNetwork -> {
+                                withStyle(SpanStyle(color = Color(0xFFFBBF24), fontWeight = FontWeight.Medium)) {
+                                    append(download.waitingReason.ifBlank { "Waiting for network..." })
+                                }
+                            }
+                            download.isPaused -> {
+                                withStyle(SpanStyle(color = statusColor, fontWeight = FontWeight.Medium)) {
+                                    append("Tap Resume to continue")
+                                }
+                            }
+                            else -> {
+                                if (download.connections > 1) {
+                                    withStyle(SpanStyle(color = threadsColor, fontWeight = FontWeight.Medium)) {
+                                        append("${download.connections} Threads")
+                                    }
+                                    if (download.formattedEta != "--" && download.speedBytesPerSec > 0) {
+                                        append(" · ${download.formattedEta} left")
+                                    }
+                                } else if (download.formattedEta != "--" && download.speedBytesPerSec > 0) {
+                                    append("${download.formattedEta} left")
+                                } else {
+                                    append("Connecting...")
+                                }
+                            }
+                        }
+                    }
+                    Text(
+                        text = secondaryStat,
+                        color = zenithColors.textSecondary,
+                        fontSize = 11.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
                     )
                 }
 
-                if (download.totalSegments > 16) {
+                // Compact inline controls on right
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
                     Surface(
-                        shape = RoundedCornerShape(4.dp),
-                        color = zenithColors.surfaceElevated
+                        onClick = {
+                            ZenithHaptics.click(context)
+                            onTogglePause()
+                        },
+                        shape = RoundedCornerShape(10.dp),
+                        color = zenithColors.surfaceElevated,
+                        border = BorderStroke(0.7.dp, zenithColors.cardBorder)
                     ) {
-                        Text(
-                            text = "Seg ${download.currentSegment}/${download.totalSegments}",
-                            color = zenithColors.textSecondary,
-                            fontSize = 11.sp,
-                            fontWeight = FontWeight.Medium,
-                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
-                        )
-                    }
-                }
-            }
-
-            Spacer(modifier = Modifier.height(8.dp))
-
-            // Row 2: Threads Badge & Live Speed (Left) + ETA Remaining Time (Right)
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween
-            ) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    if (!download.isPaused && !download.isWaitingForNetwork && download.connections > 1) {
-                        Surface(
-                            shape = RoundedCornerShape(4.dp),
-                            color = Color(0xFF1A2A3A),
-                            modifier = Modifier.padding(end = 8.dp)
+                        Row(
+                            modifier = Modifier.padding(horizontal = 11.dp, vertical = 7.dp),
+                            verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Text(
-                                text = "${download.connections} Threads",
-                                color = Color(0xFF64B5F6),
-                                fontSize = 10.5.sp,
-                                fontWeight = FontWeight.Bold,
-                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
-                            )
-                        }
-                    }
-
-                    when {
-                        download.isWaitingForNetwork -> {
-                            Text(
-                                text = download.waitingReason.ifBlank { "Waiting for network..." },
-                                color = Color(0xFFFBBF24),
-                                fontSize = 12.sp,
-                                fontWeight = FontWeight.Medium
-                            )
-                        }
-                        download.isPaused -> {
-                            Text(
-                                text = "Paused",
-                                color = Color(0xFFFFD700),
-                                fontSize = 12.sp
-                            )
-                        }
-                        download.speedBytesPerSec > 0 -> {
                             Icon(
-                                imageVector = Icons.Default.Speed,
+                                imageVector = if (download.isPaused) Icons.Default.PlayArrow else Icons.Default.Pause,
                                 contentDescription = null,
-                                tint = Color(0xFF4CAF50),
-                                modifier = Modifier.size(13.dp)
+                                tint = zenithColors.textPrimary,
+                                modifier = Modifier.size(14.dp)
                             )
-                            Spacer(modifier = Modifier.width(3.dp))
+                            Spacer(modifier = Modifier.width(5.dp))
                             Text(
-                                text = download.formattedSpeed,
-                                color = Color(0xFF4CAF50),
-                                fontSize = 12.sp,
-                                fontWeight = FontWeight.Medium
+                                text = if (download.isPaused) "Resume" else "Pause",
+                                color = zenithColors.textPrimary,
+                                fontSize = 11.5.sp,
+                                fontWeight = FontWeight.SemiBold
                             )
                         }
                     }
-                }
 
-                // ETA / Remaining Time
-                if (!download.isPaused && !download.isWaitingForNetwork && download.speedBytesPerSec > 0 && download.formattedEta != "--") {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Icon(
-                            imageVector = Icons.Default.Timer,
-                            contentDescription = null,
-                            tint = zenithColors.textSecondary,
-                            modifier = Modifier.size(13.dp)
-                        )
-                        Spacer(modifier = Modifier.width(4.dp))
-                        Text(
-                            text = "${download.formattedEta} left",
-                            color = zenithColors.textSecondary,
-                            fontSize = 12.sp,
-                            maxLines = 1
-                        )
+                    Surface(
+                        onClick = {
+                            ZenithHaptics.heavyClick(context)
+                            onCancel()
+                        },
+                        shape = RoundedCornerShape(10.dp),
+                        color = zenithColors.accent.copy(alpha = 0.14f),
+                        border = BorderStroke(0.7.dp, zenithColors.accent.copy(alpha = 0.28f)),
+                        modifier = Modifier.size(32.dp)
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            Icon(
+                                imageVector = Icons.Default.Close,
+                                contentDescription = "Cancel",
+                                tint = zenithColors.accent,
+                                modifier = Modifier.size(15.dp)
+                            )
+                        }
                     }
                 }
             }
 
-            // Expandable Queue Drawer: Remaining size + bundled subtitle + disk job info
+            // Expandable Drawer: Remaining size + bundled subtitle + error details
             AnimatedVisibility(visible = expanded) {
                 val remainingBytes = (download.totalBytes - download.downloadedBytes).coerceAtLeast(0L)
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
                         .padding(top = 10.dp)
-                        .clip(RoundedCornerShape(8.dp))
+                        .clip(RoundedCornerShape(10.dp))
                         .background(zenithColors.surfaceElevated)
-                        .padding(10.dp),
+                        .padding(horizontal = 11.dp, vertical = 8.dp),
                     verticalArrangement = Arrangement.spacedBy(4.dp)
                 ) {
                     Text(
-                        text = "Downloaded: ${download.formattedDownloaded} • Remaining: ${DownloadItemState.formatBytes(remainingBytes)}",
+                        text = "Downloaded: ${download.formattedDownloaded} · Remaining: ${DownloadItemState.formatBytes(remainingBytes)}",
                         color = zenithColors.textSecondary,
                         fontSize = 11.5.sp
                     )
@@ -1007,75 +1074,178 @@ private fun ActiveDownloadCard(
                     }
                 }
             }
+        }
+    }
+}
 
-            Spacer(modifier = Modifier.height(12.dp))
+@Composable
+private fun InternalStorageSummaryCard(stats: InternalStorageStats) {
+    val zenithColors = ZenithTheme.colors
+    val otherColor = Color(0xFF6366F1)
+    val availColor = Color(0xFF10B981)
 
-            // Control Actions: Pause/Resume + Cancel Buttons
+    Card(
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(16.dp),
+        colors = CardDefaults.cardColors(containerColor = zenithColors.surface),
+        border = BorderStroke(0.9.dp, zenithColors.cardBorder)
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 14.dp, vertical = 12.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            // Row 1: Storage Title + Usage % Pill | Available / Total
             Row(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.End,
+                horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                // Pause / Resume Toggle Button
-                Surface(
-                    onClick = {
-                        ZenithHaptics.click(context)
-                        onTogglePause()
-                    },
-                    shape = RoundedCornerShape(8.dp),
-                    color = zenithColors.surfaceElevated
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    Row(
-                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
-                        verticalAlignment = Alignment.CenterVertically
+                    Box(
+                        modifier = Modifier
+                            .size(28.dp)
+                            .clip(RoundedCornerShape(8.dp))
+                            .background(otherColor.copy(alpha = 0.14f)),
+                        contentAlignment = Alignment.Center
                     ) {
                         Icon(
-                            imageVector = if (download.isPaused) Icons.Default.PlayArrow else Icons.Default.Pause,
-                            contentDescription = null,
-                            tint = zenithColors.textPrimary,
-                            modifier = Modifier.size(14.dp)
+                            imageVector = Icons.Default.Storage,
+                            contentDescription = "Internal Storage",
+                            tint = otherColor,
+                            modifier = Modifier.size(16.dp)
                         )
-                        Spacer(modifier = Modifier.width(6.dp))
+                    }
+                    Text(
+                        text = "Internal Storage",
+                        color = zenithColors.textPrimary,
+                        fontSize = 13.5.sp,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                    Surface(
+                        shape = RoundedCornerShape(6.dp),
+                        color = zenithColors.surfaceElevated,
+                        border = BorderStroke(1.dp, zenithColors.cardBorder)
+                    ) {
                         Text(
-                            text = if (download.isPaused) "Resume" else "Pause",
-                            color = zenithColors.textPrimary,
-                            fontSize = 12.sp,
-                            fontWeight = FontWeight.SemiBold
+                            text = "${stats.usedPercent}%",
+                            color = zenithColors.textSecondary,
+                            fontSize = 10.5.sp,
+                            fontWeight = FontWeight.Bold,
+                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
                         )
                     }
                 }
 
-                Spacer(modifier = Modifier.width(8.dp))
-
-                // Cancel Button
-                Surface(
-                    onClick = {
-                        ZenithHaptics.heavyClick(context)
-                        onCancel()
+                Text(
+                    text = buildAnnotatedString {
+                        withStyle(SpanStyle(color = availColor, fontWeight = FontWeight.Bold)) {
+                            append("${InternalStorageHelper.formatSiStorageBytes(stats.availableBytes)} free")
+                        }
+                        withStyle(SpanStyle(color = zenithColors.textMuted, fontWeight = FontWeight.Medium)) {
+                            append(" / ${InternalStorageHelper.formatSiStorageBytes(stats.totalBytes)}")
+                        }
                     },
-                    shape = RoundedCornerShape(8.dp),
-                    color = zenithColors.accent.copy(alpha = 0.14f)
-                ) {
-                    Row(
-                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Icon(
-                            imageVector = Icons.Default.Close,
-                            contentDescription = "Cancel",
-                            tint = zenithColors.accent,
-                            modifier = Modifier.size(14.dp)
+                    fontSize = 11.5.sp
+                )
+            }
+
+            // Row 2: Segmented Capacity Bar (Apps/OS + Zenith Downloads + Free Space)
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(7.dp)
+                    .clip(RoundedCornerShape(999.dp))
+                    .background(zenithColors.surfaceElevated)
+            ) {
+                if (stats.totalBytes > 0L) {
+                    val totalF = stats.totalBytes.toFloat()
+                    if (stats.otherConsumedBytes > 0L) {
+                        Box(
+                            modifier = Modifier
+                                .weight((stats.otherConsumedBytes.toFloat() / totalF).coerceAtLeast(0.015f))
+                                .fillMaxHeight()
+                                .background(otherColor)
                         )
-                        Spacer(modifier = Modifier.width(6.dp))
-                        Text(
-                            text = "Cancel",
-                            color = zenithColors.accent,
-                            fontSize = 12.sp,
-                            fontWeight = FontWeight.SemiBold
+                    }
+                    if (stats.zenithDownloadsBytes > 0L) {
+                        Box(
+                            modifier = Modifier
+                                .weight((stats.zenithDownloadsBytes.toFloat() / totalF).coerceAtLeast(0.015f))
+                                .fillMaxHeight()
+                                .background(zenithColors.accent)
+                        )
+                    }
+                    if (stats.availableBytes > 0L) {
+                        Spacer(
+                            modifier = Modifier
+                                .weight((stats.availableBytes.toFloat() / totalF).coerceAtLeast(0.015f))
+                                .fillMaxHeight()
                         )
                     }
                 }
             }
+
+            // Row 3: Clear Consumed / Zenith / Available Legend
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    StorageLegendItem(
+                        dotColor = otherColor,
+                        label = "Consumed ${InternalStorageHelper.formatSiStorageBytes(stats.consumedBytes)}",
+                        textColor = zenithColors.textSecondary
+                    )
+                    if (stats.zenithDownloadsBytes > 0L) {
+                        StorageLegendItem(
+                            dotColor = zenithColors.accent,
+                            label = "Zenith ${InternalStorageHelper.formatSiStorageBytes(stats.zenithDownloadsBytes)}",
+                            textColor = zenithColors.textSecondary
+                        )
+                    }
+                }
+                StorageLegendItem(
+                    dotColor = availColor,
+                    label = "Avail ${InternalStorageHelper.formatSiStorageBytes(stats.availableBytes)}",
+                    textColor = zenithColors.textSecondary
+                )
+            }
         }
+    }
+}
+
+@Composable
+private fun StorageLegendItem(
+    dotColor: Color,
+    label: String,
+    textColor: Color
+) {
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(5.dp)
+    ) {
+        Box(
+            modifier = Modifier
+                .size(7.dp)
+                .clip(CircleShape)
+                .background(dotColor)
+        )
+        Text(
+            text = label,
+            color = textColor,
+            fontSize = 11.sp,
+            fontWeight = FontWeight.Medium,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
+        )
     }
 }

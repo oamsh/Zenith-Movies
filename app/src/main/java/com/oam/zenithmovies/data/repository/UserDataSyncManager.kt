@@ -50,6 +50,7 @@ data class BackupAmbientSettings(
 )
 
 data class BackupAppearanceSettings(
+    val themeModeId: String? = null,
     val immersiveStickyScroll: Boolean = false,
     val seekbarStyleId: String? = null,
     val accentModeId: String? = null,
@@ -64,7 +65,10 @@ data class BackupAppearanceSettings(
     val videoSharpeningEnabled: Boolean? = null,
     val videoSharpeningLevel: String? = null,
     val cinemaAmbilightEnabled: Boolean? = null,
-    val cinemaAmbilightLevel: String? = null
+    val cinemaAmbilightLevel: String? = null,
+    val glassPresetId: String? = null,
+    val blurAmount: Float? = null,
+    val glassEffectAmount: Float? = null
 )
 
 data class BackupAppSettings(
@@ -265,6 +269,7 @@ class UserDataSyncManager private constructor(context: Context) {
                 intensityId = ambientConfig.intensity.id
             ),
             appearance = BackupAppearanceSettings(
+                themeModeId = appearanceConfig.themeMode.id,
                 immersiveStickyScroll = appearanceConfig.immersiveStickyScroll,
                 seekbarStyleId = appearanceConfig.seekbarStyle.id,
                 accentModeId = appearanceConfig.accentMode.id,
@@ -279,7 +284,10 @@ class UserDataSyncManager private constructor(context: Context) {
                 videoSharpeningEnabled = appearanceConfig.videoSharpeningEnabled,
                 videoSharpeningLevel = appearanceConfig.videoSharpeningLevel,
                 cinemaAmbilightEnabled = appearanceConfig.cinemaAmbilightEnabled,
-                cinemaAmbilightLevel = appearanceConfig.cinemaAmbilightLevel
+                cinemaAmbilightLevel = appearanceConfig.cinemaAmbilightLevel,
+                glassPresetId = appearanceConfig.glassPreset.id,
+                blurAmount = appearanceConfig.blurAmount,
+                glassEffectAmount = appearanceConfig.glassEffectAmount
             ),
             downloadMetadata = downloadMetaMap
         )
@@ -372,6 +380,9 @@ class UserDataSyncManager private constructor(context: Context) {
 
                 settings.appearance?.let { ap ->
                     val appearanceMgr = AppearancePreferencesManager.getInstance(appContext)
+                    ap.themeModeId?.let { modeId ->
+                        appearanceMgr.setThemeMode(AppThemeMode.fromId(modeId))
+                    }
                     appearanceMgr.setImmersiveStickyScroll(ap.immersiveStickyScroll)
                     ap.seekbarStyleId?.let { styleId ->
                         appearanceMgr.setSeekbarStyle(PlayerSeekbarStyle.fromId(styleId))
@@ -414,6 +425,18 @@ class UserDataSyncManager private constructor(context: Context) {
                     }
                     ap.cinemaAmbilightLevel?.let { lvl ->
                         appearanceMgr.setCinemaAmbilightLevel(lvl)
+                    }
+                    ap.blurAmount?.let { blur ->
+                        appearanceMgr.setBlurAmount(blur)
+                    }
+                    ap.glassEffectAmount?.let { glass ->
+                        appearanceMgr.setGlassEffectAmount(glass)
+                    }
+                    ap.glassPresetId?.let { id ->
+                        val preset = GlassStylePreset.fromId(id)
+                        if (preset.isSelectablePreset && ap.blurAmount == null && ap.glassEffectAmount == null) {
+                            appearanceMgr.applyGlassPreset(preset)
+                        }
                     }
                 }
                 settings.wifiOnlyDownloads?.let { wifiOnly ->

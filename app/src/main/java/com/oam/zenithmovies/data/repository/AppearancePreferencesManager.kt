@@ -7,6 +7,37 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 
+enum class AppThemeMode(
+    val id: String,
+    val displayName: String,
+    val shortLabel: String,
+    val description: String
+) {
+    AUTO(
+        id = "auto",
+        displayName = "Auto (System)",
+        shortLabel = "Auto",
+        description = "Follows your device system dark/light appearance"
+    ),
+    DARK(
+        id = "dark",
+        displayName = "Dark (Obsidian)",
+        shortLabel = "Dark",
+        description = "True black cinema canvas with luminous glass surfaces"
+    ),
+    LIGHT(
+        id = "light",
+        displayName = "Light (Porcelain)",
+        shortLabel = "Light",
+        description = "Airy pearl canvas, crisp ink typography & frosted glass"
+    );
+
+    companion object {
+        fun fromId(id: String?): AppThemeMode =
+            entries.firstOrNull { it.id.equals(id, ignoreCase = true) } ?: DARK
+    }
+}
+
 enum class AppAccentMode(
     val id: String,
     val displayName: String,
@@ -113,7 +144,85 @@ enum class ScrollAnimationStyle(
     }
 }
 
+enum class GlassStylePreset(
+    val id: String,
+    val displayName: String,
+    val shortLabel: String,
+    val blurAmount: Float,
+    val glassEffectAmount: Float,
+    val description: String,
+    val isSelectablePreset: Boolean = true
+) {
+    FROSTED_SILK(
+        id = "frosted_silk",
+        displayName = "Frosted Silk",
+        shortLabel = "Silk",
+        blurAmount = 0.65f,
+        glassEffectAmount = 0.65f,
+        description = "Balanced optical blur and crisp Apple-style frosted refraction"
+    ),
+    CRYSTAL_CLEAR(
+        id = "crystal_clear",
+        displayName = "Crystal Clear",
+        shortLabel = "Crystal",
+        blurAmount = 0.42f,
+        glassEffectAmount = 0.90f,
+        description = "Airy ultra-translucent glass letting rich poster colors shine through"
+    ),
+    VELVET_MIST(
+        id = "velvet_mist",
+        displayName = "Velvet Mist",
+        shortLabel = "Velvet",
+        blurAmount = 0.95f,
+        glassEffectAmount = 0.50f,
+        description = "Deep creamy blur with calm contrast and soft edge highlights"
+    ),
+    PRISM_LIQUID(
+        id = "prism_liquid",
+        displayName = "Prism Liquid",
+        shortLabel = "Prism",
+        blurAmount = 0.72f,
+        glassEffectAmount = 1.00f,
+        description = "Maximum lens refraction, vivid specular rims & chromatic sheen"
+    ),
+    MINIMAL_FROST(
+        id = "minimal_frost",
+        displayName = "Minimal Frost",
+        shortLabel = "Minimal",
+        blurAmount = 0.30f,
+        glassEffectAmount = 0.28f,
+        description = "Subtle lightweight blur with denser readability surfaces"
+    ),
+    CUSTOM(
+        id = "custom",
+        displayName = "Custom",
+        shortLabel = "Custom",
+        blurAmount = 0.65f,
+        glassEffectAmount = 0.65f,
+        description = "Hand-tuned blur radius and optical glass effect sliders",
+        isSelectablePreset = false
+    );
+
+    companion object {
+        val selectablePresets: List<GlassStylePreset>
+            get() = entries.filter { it.isSelectablePreset }
+
+        fun fromId(id: String?): GlassStylePreset =
+            entries.firstOrNull { it.id.equals(id, ignoreCase = true) } ?: FROSTED_SILK
+
+        fun matchingPresetOrCustom(blur: Float, glassEffect: Float): GlassStylePreset {
+            val clampedBlur = blur.coerceIn(0f, 1f)
+            val clampedGlass = glassEffect.coerceIn(0f, 1f)
+            return selectablePresets.firstOrNull { preset ->
+                kotlin.math.abs(preset.blurAmount - clampedBlur) <= 0.02f &&
+                    kotlin.math.abs(preset.glassEffectAmount - clampedGlass) <= 0.02f
+            } ?: CUSTOM
+        }
+    }
+}
+
 data class AppearancePreferencesConfig(
+    val themeMode: AppThemeMode = AppThemeMode.DARK,
     val immersiveStickyScroll: Boolean = false,
     val seekbarStyle: PlayerSeekbarStyle = PlayerSeekbarStyle.ZENITH_GLOW,
     val accentMode: AppAccentMode = AppAccentMode.DEFAULT_RED,
@@ -129,7 +238,10 @@ data class AppearancePreferencesConfig(
     val videoSharpeningEnabled: Boolean = false,
     val videoSharpeningLevel: String = "balanced",
     val cinemaAmbilightEnabled: Boolean = false,
-    val cinemaAmbilightLevel: String = "cinema"
+    val cinemaAmbilightLevel: String = "cinema",
+    val glassPreset: GlassStylePreset = GlassStylePreset.FROSTED_SILK,
+    val blurAmount: Float = GlassStylePreset.FROSTED_SILK.blurAmount,
+    val glassEffectAmount: Float = GlassStylePreset.FROSTED_SILK.glassEffectAmount
 )
 
 /**
@@ -150,6 +262,7 @@ class AppearancePreferencesManager private constructor(context: Context) {
 
     private fun loadConfig(): AppearancePreferencesConfig {
         return parseConfig(
+            themeModeId = prefs.getString(KEY_THEME_MODE, AppThemeMode.DARK.id),
             immersiveStickyScroll = prefs.getBoolean(KEY_IMMERSIVE_SCROLL, false),
             seekbarStyleId = prefs.getString(KEY_SEEKBAR_STYLE, PlayerSeekbarStyle.ZENITH_GLOW.id),
             accentModeId = prefs.getString(KEY_ACCENT_MODE, AppAccentMode.DEFAULT_RED.id),
@@ -165,8 +278,16 @@ class AppearancePreferencesManager private constructor(context: Context) {
             videoSharpeningEnabled = prefs.getBoolean(KEY_VIDEO_SHARPENING_ENABLED, false),
             videoSharpeningLevel = prefs.getString(KEY_VIDEO_SHARPENING_LEVEL, "balanced"),
             cinemaAmbilightEnabled = prefs.getBoolean(KEY_CINEMA_AMBILIGHT_ENABLED, false),
-            cinemaAmbilightLevel = prefs.getString(KEY_CINEMA_AMBILIGHT_LEVEL, "cinema")
+            cinemaAmbilightLevel = prefs.getString(KEY_CINEMA_AMBILIGHT_LEVEL, "cinema"),
+            glassPresetId = prefs.getString(KEY_GLASS_PRESET, GlassStylePreset.FROSTED_SILK.id),
+            blurAmount = prefs.getFloat(KEY_BLUR_AMOUNT, GlassStylePreset.FROSTED_SILK.blurAmount),
+            glassEffectAmount = prefs.getFloat(KEY_GLASS_EFFECT_AMOUNT, GlassStylePreset.FROSTED_SILK.glassEffectAmount)
         )
+    }
+
+    fun setThemeMode(mode: AppThemeMode) {
+        prefs.edit().putString(KEY_THEME_MODE, mode.id).apply()
+        _configFlow.value = _configFlow.value.copy(themeMode = mode)
     }
 
     fun setImmersiveStickyScroll(enabled: Boolean) {
@@ -185,14 +306,14 @@ class AppearancePreferencesManager private constructor(context: Context) {
     }
 
     fun setCustomAccentArgb(argb: Int) {
-        val safeArgb = MaterialYouAccentResolver.sanitizeCustomAccentForDarkUi(argb)
+        val cleanArgb = argb or (0xFF shl 24)
         prefs.edit()
             .putString(KEY_ACCENT_MODE, AppAccentMode.CUSTOM.id)
-            .putInt(KEY_CUSTOM_ACCENT_ARGB, safeArgb)
+            .putInt(KEY_CUSTOM_ACCENT_ARGB, cleanArgb)
             .apply()
         _configFlow.value = _configFlow.value.copy(
             accentMode = AppAccentMode.CUSTOM,
-            customAccentArgb = safeArgb
+            customAccentArgb = cleanArgb
         )
     }
 
@@ -258,8 +379,53 @@ class AppearancePreferencesManager private constructor(context: Context) {
         _configFlow.value = _configFlow.value.copy(cinemaAmbilightLevel = clean)
     }
 
+    fun applyGlassPreset(preset: GlassStylePreset) {
+        val target = if (preset.isSelectablePreset) preset else GlassStylePreset.FROSTED_SILK
+        prefs.edit()
+            .putString(KEY_GLASS_PRESET, target.id)
+            .putFloat(KEY_BLUR_AMOUNT, target.blurAmount)
+            .putFloat(KEY_GLASS_EFFECT_AMOUNT, target.glassEffectAmount)
+            .apply()
+        _configFlow.value = _configFlow.value.copy(
+            glassPreset = target,
+            blurAmount = target.blurAmount,
+            glassEffectAmount = target.glassEffectAmount
+        )
+    }
+
+    fun setBlurAmount(amount: Float) {
+        val clamped = amount.coerceIn(0f, 1f)
+        val matched = GlassStylePreset.matchingPresetOrCustom(clamped, _configFlow.value.glassEffectAmount)
+        prefs.edit()
+            .putFloat(KEY_BLUR_AMOUNT, clamped)
+            .putString(KEY_GLASS_PRESET, matched.id)
+            .apply()
+        _configFlow.value = _configFlow.value.copy(
+            blurAmount = clamped,
+            glassPreset = matched
+        )
+    }
+
+    fun setGlassEffectAmount(amount: Float) {
+        val clamped = amount.coerceIn(0f, 1f)
+        val matched = GlassStylePreset.matchingPresetOrCustom(_configFlow.value.blurAmount, clamped)
+        prefs.edit()
+            .putFloat(KEY_GLASS_EFFECT_AMOUNT, clamped)
+            .putString(KEY_GLASS_PRESET, matched.id)
+            .apply()
+        _configFlow.value = _configFlow.value.copy(
+            glassEffectAmount = clamped,
+            glassPreset = matched
+        )
+    }
+
+    fun resetGlassSettings() {
+        applyGlassPreset(GlassStylePreset.FROSTED_SILK)
+    }
+
     companion object {
         private const val PREFS_NAME = "zenith_appearance_prefs"
+        private const val KEY_THEME_MODE = "app_theme_mode"
         private const val KEY_IMMERSIVE_SCROLL = "immersive_sticky_scroll"
         private const val KEY_SEEKBAR_STYLE = "player_seekbar_style"
         private const val KEY_ACCENT_MODE = "app_accent_mode"
@@ -276,6 +442,9 @@ class AppearancePreferencesManager private constructor(context: Context) {
         private const val KEY_VIDEO_SHARPENING_LEVEL = "video_sharpening_level"
         private const val KEY_CINEMA_AMBILIGHT_ENABLED = "cinema_ambilight_enabled"
         private const val KEY_CINEMA_AMBILIGHT_LEVEL = "cinema_ambilight_level"
+        private const val KEY_GLASS_PRESET = "glass_style_preset"
+        private const val KEY_BLUR_AMOUNT = "glass_blur_amount"
+        private const val KEY_GLASS_EFFECT_AMOUNT = "glass_effect_amount"
 
         @Volatile
         private var instance: AppearancePreferencesManager? = null
@@ -302,13 +471,22 @@ class AppearancePreferencesManager private constructor(context: Context) {
             videoSharpeningEnabled: Boolean = false,
             videoSharpeningLevel: String? = null,
             cinemaAmbilightEnabled: Boolean = false,
-            cinemaAmbilightLevel: String? = null
+            cinemaAmbilightLevel: String? = null,
+            themeModeId: String? = null,
+            glassPresetId: String? = null,
+            blurAmount: Float = GlassStylePreset.FROSTED_SILK.blurAmount,
+            glassEffectAmount: Float = GlassStylePreset.FROSTED_SILK.glassEffectAmount
         ): AppearancePreferencesConfig {
+            val clampedBlur = blurAmount.coerceIn(0f, 1f)
+            val clampedGlass = glassEffectAmount.coerceIn(0f, 1f)
+            val parsedPreset = glassPresetId?.let { GlassStylePreset.fromId(it) }
+                ?: GlassStylePreset.matchingPresetOrCustom(clampedBlur, clampedGlass)
             return AppearancePreferencesConfig(
+                themeMode = AppThemeMode.fromId(themeModeId),
                 immersiveStickyScroll = immersiveStickyScroll,
                 seekbarStyle = PlayerSeekbarStyle.fromId(seekbarStyleId),
                 accentMode = AppAccentMode.fromId(accentModeId),
-                customAccentArgb = MaterialYouAccentResolver.sanitizeCustomAccentForDarkUi(customAccentArgb),
+                customAccentArgb = customAccentArgb or (0xFF shl 24),
                 liquidGlassEnabled = liquidGlassEnabled,
                 performanceModeEnabled = performanceModeEnabled,
                 cinemaFrameRateMatching = cinemaFrameRateMatching,
@@ -320,7 +498,10 @@ class AppearancePreferencesManager private constructor(context: Context) {
                 videoSharpeningEnabled = videoSharpeningEnabled,
                 videoSharpeningLevel = videoSharpeningLevel?.trim()?.lowercase()?.ifBlank { "balanced" } ?: "balanced",
                 cinemaAmbilightEnabled = cinemaAmbilightEnabled,
-                cinemaAmbilightLevel = cinemaAmbilightLevel?.trim()?.lowercase()?.ifBlank { "cinema" } ?: "cinema"
+                cinemaAmbilightLevel = cinemaAmbilightLevel?.trim()?.lowercase()?.ifBlank { "cinema" } ?: "cinema",
+                glassPreset = parsedPreset,
+                blurAmount = clampedBlur,
+                glassEffectAmount = clampedGlass
             )
         }
     }

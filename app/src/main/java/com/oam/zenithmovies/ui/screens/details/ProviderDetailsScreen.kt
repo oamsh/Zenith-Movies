@@ -37,7 +37,11 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.spring
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -45,6 +49,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.shadow
+import androidx.compose.foundation.border
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
@@ -79,7 +85,14 @@ import com.oam.zenithmovies.ui.common.OfficialMovieLogoTitle
 import com.oam.zenithmovies.ui.common.detailsPosterScrollEffect
 import com.oam.zenithmovies.ui.common.heroAmbientEdgeFade
 import com.oam.zenithmovies.ui.screens.player.DownloadDialog
+import com.oam.zenithmovies.ui.screens.player.InlineActionButtonsVisibility
+import com.oam.zenithmovies.ui.screens.player.InlineHeroTransitionBox
+import com.oam.zenithmovies.ui.screens.player.InlinePlayerDetailsScaffold
+import com.oam.zenithmovies.ui.screens.player.InlinePlayerSpec
+import com.oam.zenithmovies.ui.screens.player.InlinePortraitStatusBarSpacer
 import com.oam.zenithmovies.ui.screens.player.PlayerActivity
+import com.oam.zenithmovies.ui.screens.player.inlineHeroFrameModifier
+import com.oam.zenithmovies.ui.screens.player.rememberInlineHeroHeight
 import com.oam.zenithmovies.ui.theme.ZenithTheme
 import compose.icons.TablerIcons
 import compose.icons.tablericons.ArrowLeft
@@ -270,6 +283,10 @@ fun ProviderDetailsScreen(
         }
     }
 
+    var inlinePlayerSpec by remember(providerId, postLink) { mutableStateOf<InlinePlayerSpec?>(null) }
+    var isInlineFullscreen by remember(providerId, postLink) { mutableStateOf(false) }
+    var inlineRequestSeq by remember(providerId, postLink) { mutableLongStateOf(0L) }
+
     fun launchPlayback(
         streamLink: String,
         streamType: String,
@@ -292,23 +309,34 @@ fun ProviderDetailsScreen(
             isWatchAnchored = true,
             weightIncrement = 1.25
         )
-        PlayerActivity.launchProviderOnly(
-            context = context,
-            providerId = providerId,
-            streamLink = streamLink,
-            streamType = streamType,
+        val cachedPool = StreamCacheManager.getProviderStreams(providerId, streamLink)
+            ?.filter { it.url.startsWith("http", ignoreCase = true) }
+            .orEmpty()
+        inlineRequestSeq += 1L
+        isInlineFullscreen = false
+        inlinePlayerSpec = InlinePlayerSpec(
+            tmdbId = info?.tmdbId ?: -1,
             title = displayTitle,
-            cleanTitle = info?.title ?: initialTitle,
+            cleanTitle = info?.title?.takeIf { it.isNotBlank() } ?: initialTitle,
             isTv = info?.isTv == true || streamType.equals("series", ignoreCase = true),
             season = season,
             episode = episode,
             episodeTitle = epTitle,
+            totalEpisodes = totalEps.coerceAtLeast(1),
+            startPositionMs = 0L,
             posterUrl = info?.posterUrl?.ifBlank { initialPosterUrl } ?: initialPosterUrl,
             backdropUrl = info?.backdropUrl?.ifBlank { info.posterUrl } ?: initialPosterUrl,
-            tmdbId = info?.tmdbId ?: -1,
-            postLink = info?.link?.ifBlank { postLink } ?: postLink,
-            totalEpisodes = totalEps.coerceAtLeast(1)
+            initialStream = cachedPool.firstOrNull(),
+            initialStreamsPool = cachedPool,
+            lockedProviderId = providerId,
+            providerPostLink = info?.link?.ifBlank { postLink } ?: postLink,
+            vegaStreamLink = streamLink,
+            vegaStreamType = streamType,
+            requestKey = inlineRequestSeq
         )
+        scope.launch {
+            scrollState.animateScrollTo(0)
+        }
     }
 
     fun openDownloadModal(
@@ -392,13 +420,24 @@ fun ProviderDetailsScreen(
         mutableStateOf(providerGalleryUrls.firstOrNull() ?: resolvedBackdrop.takeIf { it.isNotBlank() } ?: resolvedPoster.takeIf { it.isNotBlank() })
     }
 
-    AmbientPosterBackdropContainer(
-        imageUrl = activeHeroImage,
-        config = ambientConfig,
-        heroHeight = 430.dp,
-        scrollOffsetPx = { scrollState.value },
-        modifier = Modifier.fillMaxSize()
-    ) { screenBackdrop ->
+    InlinePlayerDetailsScaffold(
+        inlineSpec = inlinePlayerSpec,
+        isFullscreenLandscape = isInlineFullscreen,
+        isDarkDetails = zenithColors.isDark,
+        onToggleFullscreen = { isInlineFullscreen = !isInlineFullscreen },
+        onClosePlayer = {
+            isInlineFullscreen = false
+            inlinePlayerSpec = null
+        }
+    ) { heroPlayerSlot ->
+        AmbientPosterBackdropContainer(
+            imageUrl = activeHeroImage,
+            config = ambientConfig,
+            heroHeight = 430.dp,
+            scrollOffsetPx = { scrollState.value },
+            ambientVisible = inlinePlayerSpec == null,
+            modifier = Modifier.fillMaxSize()
+        ) { screenBackdrop ->
         if (info == null && !errorMessage.isNullOrBlank()) {
             Column(
                 modifier = Modifier
@@ -410,7 +449,7 @@ fun ProviderDetailsScreen(
             ) {
                 Text(
                     text = errorMessage ?: "Failed to load content",
-                    color = Color(0xFFB8B8C6),
+                    color = zenithColors.textSecondary,
                     fontSize = 14.sp,
                     textAlign = TextAlign.Center
                 )
@@ -432,101 +471,132 @@ fun ProviderDetailsScreen(
                     .navigationBarsPadding()
                     .padding(bottom = 48.dp)
             ) {
-                // Hero Artwork Section
+                val isDarkDetails = zenithColors.isDark
+                val providerCardShape = RoundedCornerShape(26.dp)
+                val activeInlineSpec = inlinePlayerSpec
+                val providerHeroHeight = rememberInlineHeroHeight(
+                    isInlineActive = activeInlineSpec != null,
+                    isDarkDetails = isDarkDetails,
+                    posterHeightDark = 430.dp,
+                    posterHeightLight = 400.dp
+                )
+                InlinePortraitStatusBarSpacer(
+                    isInlineActive = activeInlineSpec != null,
+                    isDarkDetails = isDarkDetails
+                )
+                // Hero Artwork Section — Morphs smoothly into Inline Portrait Player on Play
                 Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(430.dp)
-                        .layerBackdrop(heroBackdrop)
+                    modifier = inlineHeroFrameModifier(
+                        heroHeight = providerHeroHeight,
+                        isInlineActive = activeInlineSpec != null,
+                        isDarkDetails = isDarkDetails,
+                        cardShape = providerCardShape
+                    ).layerBackdrop(heroBackdrop)
                 ) {
-                    DetailsPosterSlideshow(
-                        posterUrls = providerGalleryUrls,
-                        contentDescription = resolvedTitle,
-                        scrollState = scrollState,
-                        heroHeight = 430.dp,
-                        ambientEnabled = ambientConfig.enabled,
-                        performanceMode = zenithColors.performanceMode,
-                        onActivePosterChanged = { nextUrl ->
-                            if (!nextUrl.isNullOrBlank()) {
-                                activeHeroImage = nextUrl
-                            }
-                        }
-                    )
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(120.dp)
-                            .background(
-                                Brush.verticalGradient(
-                                    colors = listOf(Color.Black.copy(alpha = 0.85f), Color.Transparent)
-                                )
-                            )
-                    )
-                    HeroBottomAmbientScrim(ambientEnabled = ambientConfig.enabled)
-
-                    Column(
-                        modifier = Modifier
-                            .align(Alignment.BottomStart)
-                            .fillMaxWidth()
-                            .padding(horizontal = 20.dp, vertical = 16.dp)
+                    InlineHeroTransitionBox(
+                        inlineSpec = activeInlineSpec,
+                        heroPlayerSlot = heroPlayerSlot,
+                        modifier = Modifier.fillMaxSize()
                     ) {
-                        Surface(
-                            shape = RoundedCornerShape(999.dp),
-                            color = zenithColors.accent.copy(alpha = 0.22f),
-                            border = BorderStroke(1.dp, zenithColors.accent.copy(alpha = 0.55f))
-                        ) {
-                            Text(
-                                text = providerDisplayName,
-                                color = Color.White,
-                                fontSize = 11.sp,
-                                fontWeight = FontWeight.SemiBold,
-                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
-                            )
-                        }
-
-                        Spacer(modifier = Modifier.height(8.dp))
-
-                        OfficialMovieLogoTitle(
-                            title = resolvedTitle,
-                            logoUrl = info?.logoUrl?.takeIf { it.isNotBlank() },
-                            maxLogoHeight = 76.dp,
-                            maxLogoWidth = 260.dp
-                        )
-
-                        Spacer(modifier = Modifier.height(8.dp))
-
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
-                            if (!info?.rating.isNullOrBlank()) {
-                                Row(verticalAlignment = Alignment.CenterVertically) {
-                                    Icon(
-                                        imageVector = Icons.Default.Star,
-                                        contentDescription = null,
-                                        tint = Color(0xFFFFD700),
-                                        modifier = Modifier.size(14.dp)
-                                    )
-                                    Spacer(modifier = Modifier.width(3.dp))
-                                    Text(
-                                        text = info?.rating.orEmpty(),
-                                        color = Color.White,
-                                        fontSize = 12.sp,
-                                        fontWeight = FontWeight.SemiBold
+                            Box(modifier = Modifier.fillMaxSize()) {
+                                DetailsPosterSlideshow(
+                                    posterUrls = providerGalleryUrls,
+                                    contentDescription = resolvedTitle,
+                                    scrollState = scrollState,
+                                    heroHeight = if (isDarkDetails) 430.dp else 400.dp,
+                                    ambientEnabled = ambientConfig.enabled,
+                                    performanceMode = zenithColors.performanceMode,
+                                    onActivePosterChanged = { nextUrl ->
+                                        if (!nextUrl.isNullOrBlank()) {
+                                            activeHeroImage = nextUrl
+                                        }
+                                    }
+                                )
+                                if (isDarkDetails) {
+                                    Box(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .height(120.dp)
+                                            .background(
+                                                Brush.verticalGradient(
+                                                    colors = listOf(Color.Black.copy(alpha = 0.85f), Color.Transparent)
+                                                )
+                                            )
                                     )
                                 }
-                            }
-                            if (info?.tags?.isNotEmpty() == true) {
-                                Text(
-                                    text = info.tags.take(3).joinToString(" • "),
-                                    color = Color(0xFFC8C8D4),
-                                    fontSize = 12.sp,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
+                                HeroBottomAmbientScrim(
+                                    ambientEnabled = ambientConfig.enabled,
+                                    containedCardScrim = !isDarkDetails
                                 )
+
+                                Column(
+                                    modifier = Modifier
+                                        .align(Alignment.BottomStart)
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 20.dp, vertical = 16.dp)
+                                ) {
+                                    Surface(
+                                        shape = RoundedCornerShape(999.dp),
+                                        color = zenithColors.accent.copy(alpha = if (isDarkDetails) 0.22f else 0.88f),
+                                        border = BorderStroke(1.dp, zenithColors.accent.copy(alpha = if (isDarkDetails) 0.55f else 1f))
+                                    ) {
+                                        Text(
+                                            text = providerDisplayName,
+                                            color = Color.White,
+                                            fontSize = 11.sp,
+                                            fontWeight = FontWeight.SemiBold,
+                                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+                                        )
+                                    }
+
+                                    Spacer(modifier = Modifier.height(8.dp))
+
+                                    OfficialMovieLogoTitle(
+                                        title = resolvedTitle,
+                                        logoUrl = info?.logoUrl?.takeIf { it.isNotBlank() },
+                                        maxLogoHeight = 76.dp,
+                                        maxLogoWidth = 260.dp
+                                    )
+
+                                    Spacer(modifier = Modifier.height(8.dp))
+
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                    ) {
+                                        if (!info?.rating.isNullOrBlank()) {
+                                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                                Icon(
+                                                    imageVector = Icons.Default.Star,
+                                                    contentDescription = null,
+                                                    tint = Color(0xFFFFD700),
+                                                    modifier = Modifier.size(14.dp)
+                                                )
+                                                Spacer(modifier = Modifier.width(3.dp))
+                                                Text(
+                                                    text = info?.rating.orEmpty(),
+                                                    color = Color.White,
+                                                    fontSize = 12.sp,
+                                                    fontWeight = FontWeight.SemiBold
+                                                )
+                                            }
+                                        }
+                                        if (info?.tags?.isNotEmpty() == true) {
+                                            Text(
+                                                text = info.tags.take(3).joinToString(" • "),
+                                                color = Color(0xFFD8D8E4),
+                                                fontSize = 12.sp,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                        }
+                                    }
+                                }
                             }
-                        }
                     }
+                }
+                if (!isDarkDetails) {
+                    Spacer(modifier = Modifier.height(14.dp))
                 }
 
                 Column(
@@ -539,7 +609,7 @@ fun ProviderDetailsScreen(
                     val firstEp = episodes.firstOrNull()
                     val canPlayPrimary = firstEp != null || primaryDirect != null
 
-                    if (canPlayPrimary) {
+                    InlineActionButtonsVisibility(visible = activeInlineSpec == null && canPlayPrimary) {
                         LiquidGlassPillButton(
                             backdrop = screenBackdrop,
                             onClick = {
@@ -866,52 +936,56 @@ fun ProviderDetailsScreen(
         }
 
         // Floating Top-Left Liquid Glass Back Button & Top-Right Download Button
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .statusBarsPadding()
-                .padding(horizontal = 14.dp, vertical = 10.dp),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            LiquidGlassIconButton(
-                icon = TablerIcons.ArrowLeft,
-                contentDescription = "Back",
-                backdrop = heroBackdrop,
-                onClick = {
-                    ZenithHaptics.tick(context, isNav = true)
-                    onBackClick()
-                },
-                size = 42.dp,
-                iconSize = 22.dp
-            )
-
-            val defaultTarget = episodes.firstOrNull()?.let { ep ->
-                Triple(
-                    ep.link,
-                    "series",
-                    "$resolvedTitle (S${selectedGroupIndex + 1}:E1) - ${ep.title}"
-                )
-            } ?: activeGroup?.directLinks?.firstOrNull()?.let { dl ->
-                Triple(dl.link, dl.type, resolvedTitle)
-            }
-            if (defaultTarget != null) {
+        if (inlinePlayerSpec == null) {
+            val detailsHorizontalPad = if (zenithColors.isDark) 14.dp else 26.dp
+            val detailsVerticalPad = if (zenithColors.isDark) 10.dp else 16.dp
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .statusBarsPadding()
+                    .padding(horizontal = detailsHorizontalPad, vertical = detailsVerticalPad),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
                 LiquidGlassIconButton(
-                    icon = TablerIcons.Download,
-                    contentDescription = "Download",
+                    icon = TablerIcons.ArrowLeft,
+                    contentDescription = "Back",
                     backdrop = heroBackdrop,
                     onClick = {
-                        ZenithHaptics.click(context)
-                        openDownloadModal(
-                            streamLink = defaultTarget.first,
-                            streamType = defaultTarget.second,
-                            displayTitle = defaultTarget.third,
-                            durationMinutes = if (info?.isTv == true) 45 else 120
-                        )
+                        ZenithHaptics.tick(context, isNav = true)
+                        onBackClick()
                     },
                     size = 42.dp,
                     iconSize = 22.dp
                 )
+
+                val defaultTarget = episodes.firstOrNull()?.let { ep ->
+                    Triple(
+                        ep.link,
+                        "series",
+                        "$resolvedTitle (S${selectedGroupIndex + 1}:E1) - ${ep.title}"
+                    )
+                } ?: activeGroup?.directLinks?.firstOrNull()?.let { dl ->
+                    Triple(dl.link, dl.type, resolvedTitle)
+                }
+                if (defaultTarget != null) {
+                    LiquidGlassIconButton(
+                        icon = TablerIcons.Download,
+                        contentDescription = "Download",
+                        backdrop = heroBackdrop,
+                        onClick = {
+                            ZenithHaptics.click(context)
+                            openDownloadModal(
+                                streamLink = defaultTarget.first,
+                                streamType = defaultTarget.second,
+                                displayTitle = defaultTarget.third,
+                                durationMinutes = if (info?.isTv == true) 45 else 120
+                            )
+                        },
+                        size = 42.dp,
+                        iconSize = 22.dp
+                    )
+                }
             }
         }
 
@@ -928,6 +1002,7 @@ fun ProviderDetailsScreen(
                 backdrop = screenBackdrop,
                 onDismiss = { showDownloadDialog = false }
             )
+        }
         }
     }
 }

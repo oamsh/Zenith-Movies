@@ -13,6 +13,7 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
@@ -25,16 +26,23 @@ import androidx.compose.foundation.layout.displayCutoutPadding
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.OpenInNew
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.AutoAwesome
+import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.Fullscreen
+import androidx.compose.material.icons.rounded.FullscreenExit
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.Dns
 import androidx.compose.material.icons.filled.Refresh
@@ -137,6 +145,12 @@ fun NativePlayerControls(
     onNextEpisode: () -> Unit = {},
     onToggleAspectRatio: () -> Unit = {},
     onEnterPip: () -> Unit = {},
+    isLandscape: Boolean = true,
+    isInlinePortrait: Boolean = false,
+    applyStatusBarInsetForInline: Boolean = false,
+    showFullscreenToggle: Boolean = false,
+    showPipButton: Boolean = true,
+    onToggleFullscreen: (() -> Unit)? = null,
     onOpenExternalPlayer: (() -> Unit)? = null,
     onRetry: () -> Unit = {},
     onControlsVisibilityChanged: ((Boolean) -> Unit)? = null
@@ -196,6 +210,7 @@ fun NativePlayerControls(
             lastInteractionTime = System.currentTimeMillis()
         }
     ) {
+        val showMinimalPortrait = !isLandscape
         // Standalone cinema orbital prism buffering animation when controls are hidden
         AnimatedVisibility(
             visible = uiState.isBuffering && !controlsVisible,
@@ -205,7 +220,7 @@ fun NativePlayerControls(
         ) {
             ZenithBufferingIndicator(
                 accentColor = playerAccent,
-                size = 78.dp,
+                size = if (isInlinePortrait) 52.dp else 78.dp,
                 compact = false
             )
         }
@@ -216,25 +231,40 @@ fun NativePlayerControls(
             exit = fadeOut(),
             modifier = Modifier.fillMaxSize()
         ) {
+            val isCompactLayout = isInlinePortrait || !isLandscape
+            val topIconBtnSize = if (isCompactLayout) 36.dp else 44.dp
+            val topIconSize = if (isCompactLayout) 20.dp else 22.dp
             Box(
                 modifier = Modifier
                     .fillMaxSize()
                     .background(
                         Brush.verticalGradient(
-                            0.0f to Color.Black.copy(alpha = 0.82f),
-                            0.28f to Color.Black.copy(alpha = 0.24f),
-                            0.68f to Color.Black.copy(alpha = 0.26f),
-                            1.0f to Color.Black.copy(alpha = 0.90f)
+                            0.0f to Color.Black.copy(alpha = 0.78f),
+                            0.28f to Color.Black.copy(alpha = 0.20f),
+                            0.68f to Color.Black.copy(alpha = 0.22f),
+                            1.0f to Color.Black.copy(alpha = 0.86f)
                         )
                     )
-                    .displayCutoutPadding()
+                    .then(
+                        when {
+                            isInlinePortrait && applyStatusBarInsetForInline -> Modifier.statusBarsPadding()
+                            isInlinePortrait -> Modifier
+                            !isLandscape -> Modifier.statusBarsPadding().navigationBarsPadding()
+                            else -> Modifier.displayCutoutPadding()
+                        }
+                    )
             ) {
                 // 1. TOP ACTION BAR
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
                         .align(Alignment.TopCenter)
-                        .padding(start = 20.dp, end = 24.dp, top = 18.dp, bottom = 10.dp),
+                        .padding(
+                            start = if (isInlinePortrait) 8.dp else 20.dp,
+                            end = if (isInlinePortrait) 12.dp else 20.dp,
+                            top = if (isInlinePortrait) 4.dp else 18.dp,
+                            bottom = if (isInlinePortrait) 2.dp else 10.dp
+                        ),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     IconButton(
@@ -242,194 +272,200 @@ fun NativePlayerControls(
                             ZenithHaptics.click(context, isPlayer = true)
                             onBackClick()
                         },
-                        modifier = Modifier.size(40.dp)
+                        modifier = Modifier.size(if (isInlinePortrait) 34.dp else 40.dp)
                     ) {
                         Icon(
-                            imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
-                            contentDescription = "Back",
+                            imageVector = if (isInlinePortrait) Icons.Rounded.Close else Icons.AutoMirrored.Rounded.ArrowBack,
+                            contentDescription = if (isInlinePortrait) "Close Player" else "Back",
                             tint = Color.White,
-                            modifier = Modifier.size(24.dp)
+                            modifier = Modifier.size(if (isInlinePortrait) 20.dp else 24.dp)
                         )
                     }
 
-                    Spacer(modifier = Modifier.width(10.dp))
+                    Spacer(modifier = Modifier.width(if (isInlinePortrait) 4.dp else 10.dp))
 
-                    // Title + Metadata Row (Language • [1080p FHD] • Duration)
+                    // Title (Minimal single line in Portrait; Title + Metadata Row in Landscape)
                     Column(modifier = Modifier.weight(1f)) {
                         Text(
                             text = title,
                             color = Color.White,
-                            fontSize = 17.sp,
+                            fontSize = if (isInlinePortrait) 14.sp else 17.sp,
                             fontWeight = FontWeight.Bold,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
                         )
 
-                        Spacer(modifier = Modifier.height(3.dp))
+                        if (!showMinimalPortrait) {
+                            Spacer(modifier = Modifier.height(3.dp))
 
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(7.dp)
-                        ) {
-                            Text(
-                                text = resolvedAudioText,
-                                color = Color(0xFFC5BFD9),
-                                fontSize = 12.sp,
-                                fontWeight = FontWeight.Medium,
-                                maxLines = 1
-                            )
-
-                            if (resolvedQualityText.isNotBlank()) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(7.dp)
+                            ) {
                                 Text(
-                                    text = "•",
-                                    color = Color(0xFF7D7790),
-                                    fontSize = 12.sp
-                                )
-
-                                // Clickable Liquid Glass quality pill opening Server & Quality switcher
-                                LiquidGlassPillButton(
-                                    backdrop = backdrop,
-                                    onClick = {
-                                        ZenithHaptics.tick(context)
-                                        lastInteractionTime = System.currentTimeMillis()
-                                        onOpenServerDialog()
-                                    },
-                                    shape = RoundedCornerShape(8.dp),
-                                    isPrimaryGlass = true,
-                                    surfaceTint = playerAccentPillTint.copy(alpha = 0.56f),
-                                    fallbackTint = playerAccentPillTint.copy(alpha = 0.88f),
-                                    contentPadding = PaddingValues(horizontal = 9.dp, vertical = 2.5.dp)
-                                ) {
-                                    Text(
-                                        text = resolvedQualityText,
-                                        color = playerAccentLight,
-                                        fontSize = 10.5.sp,
-                                        fontWeight = FontWeight.SemiBold
-                                    )
-                                }
-                            }
-
-                            if (uiState.durationMs > 0L) {
-                                Text(
-                                    text = "•",
-                                    color = Color(0xFF7D7790),
-                                    fontSize = 12.sp
-                                )
-                                val mins = (uiState.durationMs / 60_000L).coerceAtLeast(1L)
-                                Text(
-                                    text = "$mins min",
+                                    text = resolvedAudioText,
                                     color = Color(0xFFC5BFD9),
                                     fontSize = 12.sp,
-                                    fontWeight = FontWeight.Medium
+                                    fontWeight = FontWeight.Medium,
+                                    maxLines = 1
                                 )
-                            }
 
-                            if (isCasting && !castDeviceName.isNullOrBlank()) {
-                                Text(
-                                    text = "•",
-                                    color = Color(0xFF7D7790),
-                                    fontSize = 12.sp
-                                )
-                                Text(
-                                    text = "Casting: $castDeviceName",
-                                    color = playerAccent,
-                                    fontSize = 11.5.sp,
-                                    fontWeight = FontWeight.SemiBold,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
+                                if (resolvedQualityText.isNotBlank()) {
+                                    Text(
+                                        text = "•",
+                                        color = Color(0xFF7D7790),
+                                        fontSize = 12.sp
+                                    )
+
+                                    // Clickable Liquid Glass quality pill opening Server & Quality switcher
+                                    LiquidGlassPillButton(
+                                        backdrop = backdrop,
+                                        onClick = {
+                                            ZenithHaptics.tick(context)
+                                            lastInteractionTime = System.currentTimeMillis()
+                                            onOpenServerDialog()
+                                        },
+                                        shape = RoundedCornerShape(8.dp),
+                                        isPrimaryGlass = true,
+                                        surfaceTint = playerAccentPillTint.copy(alpha = 0.56f),
+                                        fallbackTint = playerAccentPillTint.copy(alpha = 0.88f),
+                                        contentPadding = PaddingValues(horizontal = 9.dp, vertical = 2.dp)
+                                    ) {
+                                        Text(
+                                            text = resolvedQualityText,
+                                            color = playerAccentLight,
+                                            fontSize = 10.5.sp,
+                                            fontWeight = FontWeight.SemiBold
+                                        )
+                                    }
+                                }
+
+                                if (uiState.durationMs > 0L) {
+                                    Text(
+                                        text = "•",
+                                        color = Color(0xFF7D7790),
+                                        fontSize = 12.sp
+                                    )
+                                    val mins = (uiState.durationMs / 60_000L).coerceAtLeast(1L)
+                                    Text(
+                                        text = "$mins min",
+                                        color = Color(0xFFC5BFD9),
+                                        fontSize = 12.sp,
+                                        fontWeight = FontWeight.Medium
+                                    )
+                                }
+
+                                if (isCasting && !castDeviceName.isNullOrBlank()) {
+                                    Text(
+                                        text = "•",
+                                        color = Color(0xFF7D7790),
+                                        fontSize = 12.sp
+                                    )
+                                    Text(
+                                        text = "Casting: $castDeviceName",
+                                        color = playerAccent,
+                                        fontSize = 11.5.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
                             }
                         }
                     }
 
-                    // Top Right Icons: Cast | Subtitle | Audio | Resize | PiP (Settings skipped per user request)
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(2.dp)
-                    ) {
-                        // Cast
-                        IconButton(
-                            onClick = {
-                                ZenithHaptics.click(context, isPlayer = true)
-                                lastInteractionTime = System.currentTimeMillis()
-                                onOpenCastDialog()
-                            },
-                            modifier = Modifier.size(44.dp)
+                    // Top Right Icons: Visible ONLY in Landscape mode (Portrait keeps only [X] + Movie Name)
+                    if (!showMinimalPortrait) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(2.dp)
                         ) {
-                            Icon(
-                                imageVector = if (isCasting) Icons.Rounded.CastConnected else Icons.Rounded.Cast,
-                                contentDescription = "Cast",
-                                tint = if (isCasting) playerAccent else Color.White,
-                                modifier = Modifier.size(22.dp)
-                            )
-                        }
+                            // Cast
+                            IconButton(
+                                onClick = {
+                                    ZenithHaptics.click(context, isPlayer = true)
+                                    lastInteractionTime = System.currentTimeMillis()
+                                    onOpenCastDialog()
+                                },
+                                modifier = Modifier.size(topIconBtnSize)
+                            ) {
+                                Icon(
+                                    imageVector = if (isCasting) Icons.Rounded.CastConnected else Icons.Rounded.Cast,
+                                    contentDescription = "Cast",
+                                    tint = if (isCasting) playerAccent else Color.White,
+                                    modifier = Modifier.size(topIconSize)
+                                )
+                            }
 
-                        // Subtitles
-                        IconButton(
-                            onClick = {
-                                ZenithHaptics.click(context, isPlayer = true)
-                                lastInteractionTime = System.currentTimeMillis()
-                                onOpenSubtitleTracks()
-                            },
-                            modifier = Modifier.size(44.dp)
-                        ) {
-                            Icon(
-                                imageVector = if (isSubtitleActive) Icons.Rounded.Subtitles else Icons.Outlined.Subtitles,
-                                contentDescription = "Subtitles",
-                                tint = if (isSubtitleActive) playerAccent else Color.White,
-                                modifier = Modifier.size(22.dp)
-                            )
-                        }
+                            // Subtitles
+                            IconButton(
+                                onClick = {
+                                    ZenithHaptics.click(context, isPlayer = true)
+                                    lastInteractionTime = System.currentTimeMillis()
+                                    onOpenSubtitleTracks()
+                                },
+                                modifier = Modifier.size(topIconBtnSize)
+                            ) {
+                                Icon(
+                                    imageVector = if (isSubtitleActive) Icons.Rounded.Subtitles else Icons.Outlined.Subtitles,
+                                    contentDescription = "Subtitles",
+                                    tint = if (isSubtitleActive) playerAccent else Color.White,
+                                    modifier = Modifier.size(topIconSize)
+                                )
+                            }
 
-                        // Audio Language
-                        IconButton(
-                            onClick = {
-                                ZenithHaptics.click(context, isPlayer = true)
-                                lastInteractionTime = System.currentTimeMillis()
-                                onOpenAudioTracks()
-                            },
-                            modifier = Modifier.size(44.dp)
-                        ) {
-                            Icon(
-                                imageVector = TablerIcons.Headphones,
-                                contentDescription = "Audio Language",
-                                tint = Color.White,
-                                modifier = Modifier.size(22.dp)
-                            )
-                        }
+                            // Audio Language
+                            IconButton(
+                                onClick = {
+                                    ZenithHaptics.click(context, isPlayer = true)
+                                    lastInteractionTime = System.currentTimeMillis()
+                                    onOpenAudioTracks()
+                                },
+                                modifier = Modifier.size(topIconBtnSize)
+                            ) {
+                                Icon(
+                                    imageVector = TablerIcons.Headphones,
+                                    contentDescription = "Audio Language",
+                                    tint = Color.White,
+                                    modifier = Modifier.size(topIconSize)
+                                )
+                            }
 
-                        // Resize / Aspect Ratio
-                        IconButton(
-                            onClick = {
-                                ZenithHaptics.click(context, isPlayer = true)
-                                lastInteractionTime = System.currentTimeMillis()
-                                onToggleAspectRatio()
-                            },
-                            modifier = Modifier.size(44.dp)
-                        ) {
-                            Icon(
-                                imageVector = TablerIcons.AspectRatio,
-                                contentDescription = "Resize ($aspectRatioLabel)",
-                                tint = if (aspectRatioLabel != "Fit") playerAccent else Color.White,
-                                modifier = Modifier.size(22.dp)
-                            )
-                        }
+                            // Resize / Aspect Ratio
+                            IconButton(
+                                onClick = {
+                                    ZenithHaptics.click(context, isPlayer = true)
+                                    lastInteractionTime = System.currentTimeMillis()
+                                    onToggleAspectRatio()
+                                },
+                                modifier = Modifier.size(topIconBtnSize)
+                            ) {
+                                Icon(
+                                    imageVector = TablerIcons.AspectRatio,
+                                    contentDescription = "Resize ($aspectRatioLabel)",
+                                    tint = if (aspectRatioLabel != "Fit") playerAccent else Color.White,
+                                    modifier = Modifier.size(topIconSize)
+                                )
+                            }
 
-                        // Picture-in-Picture
-                        IconButton(
-                            onClick = {
-                                ZenithHaptics.click(context, isPlayer = true)
-                                lastInteractionTime = System.currentTimeMillis()
-                                onEnterPip()
-                            },
-                            modifier = Modifier.size(44.dp)
-                        ) {
-                            Icon(
-                                imageVector = Icons.Rounded.PictureInPictureAlt,
-                                contentDescription = "Picture-in-Picture",
-                                tint = Color.White,
-                                modifier = Modifier.size(22.dp)
-                            )
+                            // Picture-in-Picture (Activity mode only)
+                            if (showPipButton) {
+                                IconButton(
+                                    onClick = {
+                                        ZenithHaptics.click(context, isPlayer = true)
+                                        lastInteractionTime = System.currentTimeMillis()
+                                        onEnterPip()
+                                    },
+                                    modifier = Modifier.size(topIconBtnSize)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.PictureInPictureAlt,
+                                        contentDescription = "Picture-in-Picture",
+                                        tint = Color.White,
+                                        modifier = Modifier.size(topIconSize)
+                                    )
+                                }
+                            }
                         }
                     }
                 }
@@ -437,7 +473,7 @@ fun NativePlayerControls(
                 // 2. CENTER PLAYBACK CONTROLS (-10s | Glowing Glass Play/Pause | +10s)
                 Row(
                     modifier = Modifier.align(Alignment.Center),
-                    horizontalArrangement = Arrangement.spacedBy(32.dp),
+                    horizontalArrangement = Arrangement.spacedBy(if (isInlinePortrait) 20.dp else 32.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     // Rewind 10s
@@ -450,8 +486,8 @@ fun NativePlayerControls(
                             lastInteractionTime = System.currentTimeMillis()
                             onSeekBy(-10_000L)
                         },
-                        size = 54.dp,
-                        iconSize = 28.dp,
+                        size = if (isInlinePortrait) 40.dp else 54.dp,
+                        iconSize = if (isInlinePortrait) 21.dp else 28.dp,
                         surfaceTint = Color(0xFF14131E).copy(alpha = 0.42f),
                         fallbackTint = Color(0xFF14131E).copy(alpha = 0.82f)
                     )
@@ -462,6 +498,7 @@ fun NativePlayerControls(
                         isBuffering = uiState.isBuffering,
                         accentColor = playerAccent,
                         backdrop = backdrop,
+                        compact = isInlinePortrait,
                         onClick = {
                             ZenithHaptics.click(context, isPlayer = true)
                             lastInteractionTime = System.currentTimeMillis()
@@ -479,19 +516,22 @@ fun NativePlayerControls(
                             lastInteractionTime = System.currentTimeMillis()
                             onSeekBy(10_000L)
                         },
-                        size = 54.dp,
-                        iconSize = 28.dp,
+                        size = if (isInlinePortrait) 40.dp else 54.dp,
+                        iconSize = if (isInlinePortrait) 21.dp else 28.dp,
                         surfaceTint = Color(0xFF14131E).copy(alpha = 0.42f),
                         fallbackTint = Color(0xFF14131E).copy(alpha = 0.82f)
                     )
                 }
 
-                // 3. BOTTOM TIMELINE + ACTION PILLS
+                // 3. BOTTOM TIMELINE + LANDSCAPE ACTION PILLS
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
                         .align(Alignment.BottomCenter)
-                        .padding(horizontal = 20.dp, vertical = 14.dp)
+                        .padding(
+                            horizontal = if (isInlinePortrait) 10.dp else 20.dp,
+                            vertical = if (isInlinePortrait) 6.dp else 14.dp
+                        )
                 ) {
                     val duration = uiState.durationMs.coerceAtLeast(1L).toFloat()
                     val currentPos = if (isDraggingSlider) {
@@ -505,7 +545,7 @@ fun NativePlayerControls(
                     val progressFraction = (currentPos / duration).coerceIn(0f, 1f)
                     val bufferedFraction = (uiState.bufferedPercentage / 100f).coerceIn(0f, 1f)
 
-                    // Single-line Timeline Row: [05:20] ----(thumb)---- [43:14]
+                    // Single-line Timeline Row: [05:20] ----(thumb)---- [43:14] [Fullscreen/Landscape Toggle]
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         verticalAlignment = Alignment.CenterVertically
@@ -513,12 +553,12 @@ fun NativePlayerControls(
                         Text(
                             text = currentText,
                             color = Color.White,
-                            fontSize = 12.5.sp,
+                            fontSize = if (isInlinePortrait) 11.5.sp else 12.5.sp,
                             fontWeight = FontWeight.Medium,
                             style = TextStyle(fontFeatureSettings = "tnum")
                         )
 
-                        Spacer(modifier = Modifier.width(12.dp))
+                        Spacer(modifier = Modifier.width(if (isInlinePortrait) 8.dp else 12.dp))
 
                         SleekPlayerSeekbar(
                             style = appearanceConfig.seekbarStyle,
@@ -546,26 +586,44 @@ fun NativePlayerControls(
                             modifier = Modifier.weight(1f)
                         )
 
-                        Spacer(modifier = Modifier.width(12.dp))
+                        Spacer(modifier = Modifier.width(if (isInlinePortrait) 8.dp else 12.dp))
 
                         Text(
                             text = totalText,
                             color = Color(0xFFC8C8D6),
-                            fontSize = 12.5.sp,
+                            fontSize = if (isInlinePortrait) 11.5.sp else 12.5.sp,
                             fontWeight = FontWeight.Medium,
                             style = TextStyle(fontFeatureSettings = "tnum")
                         )
+
+                        if (showFullscreenToggle && onToggleFullscreen != null) {
+                            Spacer(modifier = Modifier.width(4.dp))
+                            IconButton(
+                                onClick = {
+                                    ZenithHaptics.click(context, isPlayer = true)
+                                    lastInteractionTime = System.currentTimeMillis()
+                                    onToggleFullscreen()
+                                },
+                                modifier = Modifier.size(if (isInlinePortrait) 32.dp else 36.dp)
+                            ) {
+                                Icon(
+                                    imageVector = if (isLandscape) Icons.Rounded.FullscreenExit else Icons.Rounded.Fullscreen,
+                                    contentDescription = if (isLandscape) "Exit Landscape" else "Enter Landscape",
+                                    tint = Color.White,
+                                    modifier = Modifier.size(if (isInlinePortrait) 21.dp else 23.dp)
+                                )
+                            }
+                        }
                     }
 
-                    Spacer(modifier = Modifier.height(10.dp))
+                    // Bottom Action Pills Row — Shown ONLY in Landscape mode (default full controls)
+                    if (!showMinimalPortrait) {
+                        Spacer(modifier = Modifier.height(10.dp))
 
-                    // Bottom Action Pills Row: Left = [Episodes (TV only)] + [Speed] | Right = [Next Episode (TV only)]
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween
-                    ) {
                         Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .horizontalScroll(rememberScrollState()),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(10.dp)
                         ) {
@@ -574,6 +632,7 @@ fun NativePlayerControls(
                                     icon = Icons.Rounded.Layers,
                                     text = "Episodes",
                                     isAccent = false,
+                                    compact = false,
                                     backdrop = backdrop,
                                     onClick = {
                                         ZenithHaptics.click(context, isPlayer = true)
@@ -588,6 +647,7 @@ fun NativePlayerControls(
                                 icon = Icons.Rounded.Speed,
                                 text = "Speed (${formatSpeedLabel(uiState.playbackSpeed)})",
                                 isAccent = speedChanged,
+                                compact = false,
                                 backdrop = backdrop,
                                 onClick = {
                                     ZenithHaptics.click(context, isPlayer = true)
@@ -600,6 +660,7 @@ fun NativePlayerControls(
                                 icon = Icons.Rounded.AutoAwesome,
                                 text = "AI Enhance",
                                 isAccent = isVideoAiActive,
+                                compact = false,
                                 backdrop = backdrop,
                                 onClick = {
                                     ZenithHaptics.click(context, isPlayer = true)
@@ -607,20 +668,21 @@ fun NativePlayerControls(
                                     onOpenVideoEnhanceDialog()
                                 }
                             )
-                        }
 
-                        if (isTv && hasNextEpisode) {
-                            GlassControlPill(
-                                icon = Icons.Rounded.SkipNext,
-                                text = "Next Episode",
-                                isAccent = true,
-                                backdrop = backdrop,
-                                onClick = {
-                                    ZenithHaptics.click(context, isPlayer = true)
-                                    lastInteractionTime = System.currentTimeMillis()
-                                    onNextEpisode()
-                                }
-                            )
+                            if (isTv && hasNextEpisode) {
+                                GlassControlPill(
+                                    icon = Icons.Rounded.SkipNext,
+                                    text = "Next Episode",
+                                    isAccent = true,
+                                    compact = false,
+                                    backdrop = backdrop,
+                                    onClick = {
+                                        ZenithHaptics.click(context, isPlayer = true)
+                                        lastInteractionTime = System.currentTimeMillis()
+                                        onNextEpisode()
+                                    }
+                                )
+                            }
                         }
                     }
                 }
@@ -645,11 +707,13 @@ fun NativePlayerControls(
                     colors = CardDefaults.cardColors(containerColor = Color(0xFF161620)),
                     border = BorderStroke(1.dp, Color.White.copy(alpha = 0.14f)),
                     modifier = Modifier
-                        .padding(24.dp)
+                        .padding(if (isInlinePortrait) 12.dp else 24.dp)
                         .widthIn(max = 480.dp)
                 ) {
                     Column(
-                        modifier = Modifier.padding(24.dp),
+                        modifier = Modifier
+                            .then(if (isInlinePortrait) Modifier.verticalScroll(rememberScrollState()) else Modifier)
+                            .padding(if (isInlinePortrait) 16.dp else 24.dp),
                         horizontalAlignment = Alignment.CenterHorizontally
                     ) {
                         Box(
@@ -884,6 +948,7 @@ private fun PlayerCenterPlayGlassButton(
     isBuffering: Boolean,
     accentColor: Color,
     backdrop: Backdrop,
+    compact: Boolean = false,
     onClick: () -> Unit
 ) {
     val accentSoftHighlight = remember(accentColor) { lerp(accentColor, Color.White, 0.45f) }
@@ -896,11 +961,13 @@ private fun PlayerCenterPlayGlassButton(
         animationSpec = spring(dampingRatio = 0.6f, stiffness = 480f),
         label = "CenterPlayGlassScale"
     )
+    val outerSize = if (compact) 60.dp else 80.dp
+    val buttonSize = if (compact) 50.dp else 68.dp
 
     Box(
         contentAlignment = Alignment.Center,
         modifier = Modifier
-            .size(80.dp)
+            .size(outerSize)
             .graphicsLayer {
                 scaleX = pressScale
                 scaleY = pressScale
@@ -909,7 +976,7 @@ private fun PlayerCenterPlayGlassButton(
         // Subtle outer glow
         Box(
             modifier = Modifier
-                .size(80.dp)
+                .size(outerSize)
                 .background(
                     Brush.radialGradient(
                         listOf(
@@ -923,7 +990,7 @@ private fun PlayerCenterPlayGlassButton(
 
         Box(
             modifier = Modifier
-                .size(68.dp)
+                .size(buttonSize)
                 .liquidGlassSurface(
                     backdrop = backdrop,
                     shape = CircleShape,
@@ -979,6 +1046,7 @@ private fun GlassControlPill(
     icon: ImageVector,
     text: String,
     isAccent: Boolean,
+    compact: Boolean = false,
     backdrop: Backdrop,
     onClick: () -> Unit
 ) {
@@ -995,19 +1063,22 @@ private fun GlassControlPill(
             Color(0xFF14151E).copy(alpha = 0.44f)
         },
         fallbackTint = if (isAccent) tintedSurface.copy(alpha = 0.88f) else GlassPillFill,
-        contentPadding = PaddingValues(horizontal = 15.dp, vertical = 8.dp)
+        contentPadding = PaddingValues(
+            horizontal = if (compact) 11.dp else 15.dp,
+            vertical = if (compact) 6.dp else 8.dp
+        )
     ) {
         Icon(
             imageVector = icon,
             contentDescription = null,
             tint = Color.White,
-            modifier = Modifier.size(16.dp)
+            modifier = Modifier.size(if (compact) 14.dp else 16.dp)
         )
-        Spacer(modifier = Modifier.width(7.dp))
+        Spacer(modifier = Modifier.width(if (compact) 5.dp else 7.dp))
         Text(
             text = text,
             color = Color.White,
-            fontSize = 12.5.sp,
+            fontSize = if (compact) 11.5.sp else 12.5.sp,
             fontWeight = if (isAccent) FontWeight.SemiBold else FontWeight.Medium,
             maxLines = 1
         )

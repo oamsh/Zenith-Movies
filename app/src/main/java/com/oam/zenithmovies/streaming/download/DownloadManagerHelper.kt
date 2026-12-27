@@ -30,6 +30,17 @@ data class DownloadSource(
     val qualities: List<DownloadQualityOption>
 )
 
+data class DownloadTarget(
+    val tmdbId: Int,
+    val title: String,
+    val isTv: Boolean,
+    val season: Int = 1,
+    val episode: Int = 1,
+    val imdbId: String? = null,
+    val releaseYear: String? = null,
+    val preferredAudio: String? = null
+)
+
 data class DownloadQualityOption(
     val label: String,
     val resolution: String,
@@ -40,11 +51,14 @@ data class DownloadQualityOption(
     val headers: Map<String, String> = emptyMap(),
     val format: String = "Direct MP4",
     val audioInfo: String = "",
-    val providerName: String = "VegaMovies",
+    val providerName: String = "HDHub4u",
     val audioTrackUri: String? = null,
     val subtitleUrl: String? = null,
     val subtitleLabel: String = "",
-    val mediaType: String = ""
+    val mediaType: String = "",
+    val codecLabel: String = "",
+    val hostLabel: String = "",
+    val fallbackUrls: List<String> = emptyList()
 )
 
 object DownloadManagerHelper {
@@ -86,6 +100,63 @@ object DownloadManagerHelper {
         }
     }
 
+    fun extractCodecLabel(title: String, serverName: String = "", url: String = ""): String {
+        val combined = "$title $serverName $url"
+        return when {
+            Regex("""\b10\s*bit\b""", RegexOption.IGNORE_CASE).containsMatchIn(combined) &&
+                Regex("""\b(hevc|x265|h\.?265)\b""", RegexOption.IGNORE_CASE).containsMatchIn(combined) -> "10bit HEVC"
+            Regex("""\b(hevc|x265|h\.?265)\b""", RegexOption.IGNORE_CASE).containsMatchIn(combined) -> "HEVC x265"
+            Regex("""\bav1\b""", RegexOption.IGNORE_CASE).containsMatchIn(combined) -> "AV1"
+            Regex("""\b(x264|h\.?264|avc)\b""", RegexOption.IGNORE_CASE).containsMatchIn(combined) -> "x264"
+            Regex("""\b10\s*bit\b""", RegexOption.IGNORE_CASE).containsMatchIn(combined) -> "10bit"
+            else -> ""
+        }
+    }
+
+    fun extractHostLabel(serverName: String, url: String): String {
+        val s = serverName.trim()
+        if (s.isNotBlank() && !s.equals("Default", ignoreCase = true) && !s.equals("Direct", ignoreCase = true)) {
+            return s.replace(Regex("""\s*\([^)]*\)\s*$"""), "").trim().takeIf { it.isNotBlank() } ?: s
+        }
+        val host = runCatching { Uri.parse(url).host.orEmpty().lowercase(Locale.ROOT) }.getOrDefault("")
+        return when {
+            host.contains("r2.dev") || host.contains("r2.cloudflarestorage") -> "CF Storage"
+            host.contains("pixeldrain") -> "Pixeldrain"
+            host.contains("gofile") -> "GoFile"
+            host.contains("hubcdn") -> "HubCDN"
+            host.contains("workers.dev") -> "CF Worker"
+            host.contains("googleusercontent") -> "Google CDN"
+            host.isNotBlank() -> host.removePrefix("www.")
+            else -> "Direct CDN"
+        }
+    }
+
+    private fun qualityTierRank(label: String): Int {
+        val lower = label.lowercase(Locale.ROOT)
+        return when {
+            "4k" in lower || "2160" in lower -> 5
+            "1080" in lower -> 4
+            "720" in lower -> 3
+            "480" in lower -> 2
+            "360" in lower -> 1
+            else -> 0
+        }
+    }
+
+    private fun hostReliabilityRank(serverName: String, url: String): Int {
+        val lower = serverName.lowercase(Locale.ROOT)
+        return when {
+            "cf storage" in lower -> 100
+            "pixeldrain" in lower || "pixeldrain" in url.lowercase(Locale.ROOT) -> 90
+            "gofile" in lower -> 85
+            "cf mirror" in lower -> 75
+            "hubcdn" in lower || "fastdl" in lower -> 70
+            "cf worker" in lower || "workers.dev" in url.lowercase(Locale.ROOT) -> 45
+            "gdrive" in lower || "googleusercontent" in url.lowercase(Locale.ROOT) -> 20
+            else -> 60
+        }
+    }
+
     /**
      * Resolves all available download sources and quality options across the active stream
      * and all multi-provider streams discovered in the background.
@@ -106,9 +177,14 @@ object DownloadManagerHelper {
         }
 
         // 1. Direct Multi-Audio / Progressive Releases (Primary)
-        val progressiveStreams = allReleases.filter { it.isDirectFile || it.mediaType == StreamMediaType.PROGRESSIVE }
+        val progressiveStreams = allReleases
+            .filter { it.isDirectFile || it.mediaType == StreamMediaType.PROGRESSIVE }
+            .sortedWith(
+                compareByDescending<StreamItem> { qualityTierRank(it.qualityBadge) }
+                    .thenByDescending { hostReliabilityRank(it.serverName, it.url) }
+            )
         if (progressiveStreams.isNotEmpty()) {
-            val options = progressiveStreams.map { item ->
+            val rawOptions = progressiveStreams.map { item ->
                 val formatDesc = if (item.url.contains(".mkv", ignoreCase = true) || item.mimeType.contains("matroska") || item.serverName.contains("MKV", ignoreCase = true)) {
                     "Direct MKV"
                 } else {
@@ -132,8 +208,11 @@ object DownloadManagerHelper {
                     if (!item.cookie.isNullOrBlank()) put("Cookie", item.cookie)
                 }
                 val extractedSize = Regex("""\d+(\.\d+)?\s*(GB|MB)""", RegexOption.IGNORE_CASE).find(item.serverName)?.value
+                    ?: Regex("""\d+(\.\d+)?\s*(GB|MB)""", RegexOption.IGNORE_CASE).find(item.title)?.value
                 val finalSizeText = extractedSize ?: estSizeText
                 val audioBadge = resolveAudioLabel(item.audioInfo, item.serverName, item.title)
+                val codecBadge = extractCodecLabel(item.title, item.serverName, item.url)
+                val hostBadge = extractHostLabel(item.serverName, item.url)
 
                 DownloadQualityOption(
                     label = item.qualityBadge.ifBlank { "HD" },
@@ -145,8 +224,19 @@ object DownloadManagerHelper {
                     headers = effectiveHeaders,
                     format = formatDesc,
                     audioInfo = audioBadge,
-                    providerName = item.providerName
+                    providerName = item.providerName,
+                    codecLabel = codecBadge,
+                    hostLabel = hostBadge
                 )
+            }
+            val options = rawOptions.map { opt ->
+                val sameTierFallbacks = rawOptions
+                    .filter { it.downloadUrl != opt.downloadUrl && qualityTierRank(it.label) == qualityTierRank(opt.label) }
+                    .map { it.downloadUrl }
+                val otherFallbacks = rawOptions
+                    .filter { it.downloadUrl != opt.downloadUrl && qualityTierRank(it.label) != qualityTierRank(opt.label) }
+                    .map { it.downloadUrl }
+                opt.copy(fallbackUrls = (sameTierFallbacks + otherFallbacks).distinct())
             }
 
             val isMultiAudioSource = options.any {
@@ -154,7 +244,13 @@ object DownloadManagerHelper {
                 it.audioInfo.contains("Hindi", ignoreCase = true) ||
                 it.audioInfo.contains("Dual", ignoreCase = true)
             }
-            val sourceName = if (isMultiAudioSource) "Multi-Audio Direct Releases" else "Direct Video Releases"
+            val providerDisplay = progressiveStreams.firstOrNull()?.providerName?.takeIf { it.isNotBlank() }
+            val sourceName = when {
+                providerDisplay != null && progressiveStreams.all { it.providerId == "hdhub4u" } ->
+                    if (isMultiAudioSource) "HDHub4u · Multi-Audio Releases" else "HDHub4u · Direct Releases"
+                isMultiAudioSource -> "Multi-Audio Direct Releases"
+                else -> "Direct Video Releases"
+            }
             val hostName = progressiveStreams.firstOrNull()?.let {
                 runCatching { Uri.parse(it.url).host }.getOrNull()
             }?.takeIf { !it.isNullOrBlank() } ?: "Direct CDN"
@@ -475,7 +571,8 @@ object DownloadManagerHelper {
                 audioTrackUri = option.audioTrackUri,
                 subtitleUrl = option.subtitleUrl,
                 subtitleLabel = option.subtitleLabel,
-                mediaType = resolvedType
+                mediaType = resolvedType,
+                fallbackUrls = option.fallbackUrls
             )
             Log.i(TAG, "Dispatched in-app full movie download for $movieTitle (${option.label}) [${option.audioInfo}]")
         } catch (e: Exception) {

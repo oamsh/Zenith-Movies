@@ -21,6 +21,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
@@ -63,9 +64,12 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
@@ -75,8 +79,11 @@ import com.kyant.backdrop.backdrops.LayerBackdrop
 import com.kyant.backdrop.backdrops.layerBackdrop
 import com.kyant.backdrop.backdrops.rememberLayerBackdrop
 import com.oam.zenithmovies.core.haptics.ZenithHaptics
+import com.oam.zenithmovies.data.provider.MultiProviderResolver
+import com.oam.zenithmovies.data.provider.StreamCacheManager
 import com.oam.zenithmovies.streaming.download.DownloadManagerHelper
 import com.oam.zenithmovies.streaming.download.DownloadQualityOption
+import com.oam.zenithmovies.streaming.download.DownloadTarget
 import com.oam.zenithmovies.streaming.download.DownloadTracker
 import com.oam.zenithmovies.streaming.download.ProbedHlsAudioTrack
 import com.oam.zenithmovies.streaming.download.ProbedHlsMasterResult
@@ -85,6 +92,7 @@ import com.oam.zenithmovies.streaming.model.StreamItem
 import com.oam.zenithmovies.streaming.model.SubtitleItem
 import com.oam.zenithmovies.streaming.player.NativePlayerEngine
 import com.oam.zenithmovies.ui.common.LiquidGlassCircleBadge
+import com.oam.zenithmovies.ui.theme.ZenithTheme
 import com.oam.zenithmovies.ui.common.LiquidGlassDarkCanvas
 import com.oam.zenithmovies.ui.common.LiquidGlassIconButton
 import com.oam.zenithmovies.ui.common.LiquidGlassPillButton
@@ -113,6 +121,7 @@ fun DownloadDialog(
     isLoading: Boolean = false,
     isUnreleased: Boolean = false,
     releaseDateLabel: String? = null,
+    downloadTarget: DownloadTarget? = null,
     backdrop: LayerBackdrop? = null,
     onDismiss: () -> Unit
 ) {
@@ -146,10 +155,8 @@ fun DownloadDialog(
                     onClick = onDismiss
                 )
                 .statusBarsPadding()
-                .padding(
-                    top = 12.dp,
-                    bottom = floatingBottomBarClearance() * 0.72f
-                ),
+                .navigationBarsPadding()
+                .padding(horizontal = 14.dp, vertical = 18.dp),
             contentAlignment = Alignment.Center
         ) {
             DownloadDialogCard(
@@ -161,11 +168,13 @@ fun DownloadDialog(
                 isLoading = isLoading,
                 isUnreleased = isUnreleased,
                 releaseDateLabel = releaseDateLabel,
+                downloadTarget = downloadTarget,
                 outerBackdrop = backdrop,
                 onDismiss = onDismiss,
                 modifier = Modifier
-                    .fillMaxWidth(0.92f)
+                    .fillMaxWidth(0.95f)
                     .widthIn(max = 480.dp)
+                    .heightIn(max = 690.dp)
                     .wrapContentHeight()
                     .graphicsLayer {
                         alpha = enterAlpha.value
@@ -185,7 +194,7 @@ fun DownloadDialog(
             properties = DialogProperties(usePlatformDefaultWidth = false)
         ) {
             LiquidGlassDarkCanvas(
-                color = Color(0xFF0E0F16),
+                color = if (ZenithTheme.colors.isDark) Color(0xFF0E0F16) else ZenithTheme.colors.background,
                 modifier = Modifier
                     .fillMaxWidth(0.92f)
                     .widthIn(max = 480.dp)
@@ -201,6 +210,7 @@ fun DownloadDialog(
                     isLoading = isLoading,
                     isUnreleased = isUnreleased,
                     releaseDateLabel = releaseDateLabel,
+                    downloadTarget = downloadTarget,
                     outerBackdrop = fallbackBackdrop,
                     onDismiss = onDismiss,
                     modifier = Modifier.fillMaxWidth()
@@ -220,6 +230,7 @@ private fun DownloadDialogCard(
     isLoading: Boolean,
     isUnreleased: Boolean,
     releaseDateLabel: String?,
+    downloadTarget: DownloadTarget?,
     outerBackdrop: Backdrop,
     onDismiss: () -> Unit,
     modifier: Modifier = Modifier
@@ -228,21 +239,127 @@ private fun DownloadDialogCard(
     val scope = rememberCoroutineScope()
     var isResolvingExternal by remember { mutableStateOf(false) }
 
-    val sources = remember(stream, durationMs, detectedQualities, allStreams) {
-        DownloadManagerHelper.resolveDownloadSources(stream, durationMs, detectedQualities, allStreams)
+    var primaryHdhubStreams by remember(downloadTarget) { mutableStateOf<List<StreamItem>>(emptyList()) }
+    var fallbackStreams by remember(downloadTarget) { mutableStateOf<List<StreamItem>>(emptyList()) }
+    var isLoadingPrimary by remember(downloadTarget, isUnreleased) {
+        mutableStateOf(downloadTarget != null && !isUnreleased)
+    }
+    var isLoadingFallback by remember(downloadTarget) { mutableStateOf(false) }
+    var hasRequestedFallback by remember(downloadTarget) { mutableStateOf(false) }
+
+    LaunchedEffect(downloadTarget, isUnreleased) {
+        val target = downloadTarget ?: return@LaunchedEffect
+        if (isUnreleased) {
+            isLoadingPrimary = false
+            return@LaunchedEffect
+        }
+        val cachedPrimary = if (target.tmdbId > 0) {
+            StreamCacheManager.getDownloadPrimary(target.tmdbId, target.isTv, target.season, target.episode)
+        } else {
+            null
+        }
+        if (!cachedPrimary.isNullOrEmpty()) {
+            primaryHdhubStreams = cachedPrimary
+            isLoadingPrimary = false
+            return@LaunchedEffect
+        }
+        val seededHdhub = allStreams.filter { it.providerId.equals("hdhub4u", ignoreCase = true) }
+        if (seededHdhub.isNotEmpty()) {
+            primaryHdhubStreams = seededHdhub
+        }
+        isLoadingPrimary = true
+        try {
+            val resolved = MultiProviderResolver.resolveDownloadPrimaryHdhub4u(
+                tmdbId = target.tmdbId,
+                initialTitle = target.title,
+                isTv = target.isTv,
+                season = target.season,
+                episode = target.episode,
+                imdbId = target.imdbId,
+                releaseYear = target.releaseYear,
+                preferredAudio = target.preferredAudio,
+                onStreamsUpdated = { snapshot ->
+                    if (snapshot.isNotEmpty()) {
+                        primaryHdhubStreams = snapshot
+                    }
+                }
+            )
+            primaryHdhubStreams = resolved
+        } finally {
+            isLoadingPrimary = false
+        }
     }
 
-    var selectedSourceIndex by remember { mutableIntStateOf(0) }
+    val triggerFallbackSearch: () -> Unit = {
+        val target = downloadTarget
+        if (target != null && !isLoadingFallback) {
+            hasRequestedFallback = true
+            isLoadingFallback = true
+            scope.launch {
+                try {
+                    val resolved = MultiProviderResolver.resolveDownloadFallback(
+                        tmdbId = target.tmdbId,
+                        initialTitle = target.title,
+                        isTv = target.isTv,
+                        season = target.season,
+                        episode = target.episode,
+                        imdbId = target.imdbId,
+                        releaseYear = target.releaseYear,
+                        preferredAudio = target.preferredAudio,
+                        existingStreams = allStreams,
+                        onStreamsUpdated = { snapshot ->
+                            if (snapshot.isNotEmpty()) {
+                                fallbackStreams = snapshot
+                            }
+                        }
+                    )
+                    fallbackStreams = resolved
+                } finally {
+                    isLoadingFallback = false
+                }
+            }
+        }
+    }
+
+    val effectiveAllStreams = remember(downloadTarget, primaryHdhubStreams, fallbackStreams, hasRequestedFallback, allStreams) {
+        if (downloadTarget == null) {
+            allStreams
+        } else if (hasRequestedFallback) {
+            (primaryHdhubStreams + fallbackStreams).distinctBy { it.url }
+        } else {
+            primaryHdhubStreams
+        }
+    }
+    val effectivePrimaryStream = remember(downloadTarget, stream, effectiveAllStreams) {
+        if (downloadTarget == null) stream else effectiveAllStreams.firstOrNull()
+    }
+    val effectiveIsLoading = if (downloadTarget == null) {
+        isLoading
+    } else {
+        isLoadingPrimary || (hasRequestedFallback && isLoadingFallback && effectiveAllStreams.isEmpty())
+    }
+
+    val sources = remember(effectivePrimaryStream, durationMs, detectedQualities, effectiveAllStreams) {
+        DownloadManagerHelper.resolveDownloadSources(
+            effectivePrimaryStream,
+            durationMs,
+            detectedQualities,
+            effectiveAllStreams
+        )
+    }
+
+    var selectedSourceIndex by remember(sources) { mutableIntStateOf(0) }
     val currentSource = sources.getOrNull(selectedSourceIndex) ?: sources.firstOrNull()
 
     var selectedQualityIndex by remember(currentSource) { mutableIntStateOf(0) }
     var probedProgressiveSizes by remember(currentSource) { mutableStateOf<Map<String, Long>>(emptyMap()) }
+    var probedUnavailableUrls by remember(currentSource) { mutableStateOf<Set<String>>(emptySet()) }
     var probedHlsMaster by remember(currentSource) { mutableStateOf<ProbedHlsMasterResult?>(null) }
     var isProbingSizes by remember(currentSource) { mutableStateOf(false) }
     var selectedHlsAudioIdx by remember(currentSource, probedHlsMaster) { mutableIntStateOf(0) }
 
-    val availableSubtitles = remember(stream, allStreams) {
-        val rawSubs = (listOfNotNull(stream) + allStreams)
+    val availableSubtitles = remember(stream, effectiveAllStreams, allStreams) {
+        val rawSubs = (listOfNotNull(stream) + effectiveAllStreams + allStreams)
             .flatMap { it.subtitles }
             .filter { it.url.startsWith("http", ignoreCase = true) }
             .distinctBy { it.label?.lowercase() ?: it.url }
@@ -255,6 +372,7 @@ private fun DownloadDialogCard(
         isProbingSizes = true
         probedHlsMaster = null
         probedProgressiveSizes = emptyMap()
+        probedUnavailableUrls = emptySet()
         try {
             val firstOpt = src.qualities.firstOrNull()
             val isHlsSource = firstOpt != null && (
@@ -274,20 +392,24 @@ private fun DownloadDialogCard(
                 }
             } else {
                 val probedMap = HashMap<String, Long>()
-                for (q in src.qualities.take(6)) {
+                val deadSet = HashSet<String>()
+                for (q in src.qualities.take(10)) {
                     val res = StreamSizeProber.probeProgressiveSize(q.downloadUrl, q.headers)
-                    if (res.bytes > 0L) {
+                    if (!res.isReachableMedia) {
+                        deadSet.add(q.downloadUrl)
+                    } else if (res.bytes > 0L) {
                         probedMap[q.downloadUrl] = res.bytes
                     }
                 }
                 probedProgressiveSizes = probedMap
+                probedUnavailableUrls = deadSet
             }
         } finally {
             isProbingSizes = false
         }
     }
 
-    val effectiveQualities = remember(currentSource, probedProgressiveSizes, probedHlsMaster) {
+    val effectiveQualities = remember(currentSource, probedProgressiveSizes, probedUnavailableUrls, probedHlsMaster) {
         val baseList = currentSource?.qualities.orEmpty()
         val hls = probedHlsMaster
         if (hls != null && hls.variants.isNotEmpty() && baseList.isNotEmpty()) {
@@ -310,17 +432,29 @@ private fun DownloadDialogCard(
                 )
             }
         } else {
-            baseList.map { opt ->
+            val healthyOnly = baseList.filter { it.downloadUrl !in probedUnavailableUrls }
+            val activeList = healthyOnly.ifEmpty { baseList }
+            activeList.map { opt ->
                 val exactBytes = probedProgressiveSizes[opt.downloadUrl]
-                if (exactBytes != null && exactBytes > 0L) {
-                    opt.copy(
+                val isDead = opt.downloadUrl in probedUnavailableUrls
+                when {
+                    isDead -> opt.copy(
+                        estimatedSizeText = "Unavailable",
+                        codecLabel = ""
+                    )
+                    exactBytes != null && exactBytes > 0L -> opt.copy(
                         estimatedSizeBytes = exactBytes,
                         estimatedSizeText = DownloadTracker.DownloadItemState.formatBytes(exactBytes)
                     )
-                } else {
-                    opt
+                    else -> opt
                 }
             }
+        }
+    }
+
+    LaunchedEffect(effectiveQualities) {
+        if (effectiveQualities.isNotEmpty() && selectedQualityIndex !in effectiveQualities.indices) {
+            selectedQualityIndex = 0
         }
     }
 
@@ -350,6 +484,13 @@ private fun DownloadDialogCard(
         }
     }
 
+    val zenithColors = ZenithTheme.colors
+    val isDark = zenithColors.isDark
+    val modalTextPrimary = if (isDark) Color.White else zenithColors.textPrimary
+    val modalTextSecondary = if (isDark) Color(0xFF989AB0) else zenithColors.textSecondary
+    val modalSubtleText = if (isDark) Color(0xFFB4B6C8) else zenithColors.textSecondary
+    val modalDividerBorder = if (isDark) Color.White.copy(alpha = 0.14f) else zenithColors.cardBorder
+
     val cardSurfaceBackdrop = rememberLayerBackdrop()
 
     Box(modifier = modifier) {
@@ -364,12 +505,16 @@ private fun DownloadDialogCard(
                     blurRadius = 24.dp,
                     refractionHeight = 14.dp,
                     refractionAmount = 28.dp,
-                    surfaceTint = Color(0xFF13141E).copy(alpha = 0.62f),
-                    fallbackTint = Color(0xEE141520),
-                    highlightAlpha = 0.68f,
+                    surfaceTint = if (isDark) Color(0xFF13141E).copy(alpha = 0.62f) else zenithColors.glassModalTint,
+                    fallbackTint = if (isDark) Color(0xEE141520) else zenithColors.glassModalFallbackTint,
+                    highlightAlpha = if (isDark) 0.68f else 0.55f,
                     shadowRadius = 28.dp,
-                    shadowAlpha = 0.64f,
-                    innerShadowColor = Color.White.copy(alpha = 0.14f)
+                    shadowAlpha = if (isDark) 0.64f else 0.20f,
+                    innerShadowColor = if (isDark) Color.White.copy(alpha = 0.14f) else Color.White.copy(alpha = 0.65f)
+                )
+                .then(
+                    if (isDark) Modifier
+                    else Modifier.border(0.9.dp, modalDividerBorder, DialogCardShape)
                 )
         )
 
@@ -378,33 +523,59 @@ private fun DownloadDialogCard(
         Box(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(18.dp)
+                .padding(20.dp)
         ) {
             Column(modifier = Modifier.fillMaxWidth()) {
-                // 1. Header: Liquid Glass Download Icon + Title + Close Button
+                // 1. Header: Liquid Glass Download Icon + Title + Active Provider Subtitle + Close Button
+                val subtitleText = remember(movieTitle, downloadTarget, hasRequestedFallback, fallbackStreams) {
+                    when {
+                        downloadTarget == null -> movieTitle
+                        hasRequestedFallback && fallbackStreams.isNotEmpty() -> "$movieTitle · HDHub4u + Fallback"
+                        else -> "$movieTitle · via HDHub4u"
+                    }
+                }
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    LiquidGlassCircleBadge(
-                        icon = Icons.Default.FileDownload,
-                        contentDescription = null,
-                        backdrop = innerGlassBackdrop,
-                        size = 40.dp,
-                        iconSize = 20.dp,
-                        tint = Color.White
-                    )
+                    if (isDark) {
+                        LiquidGlassCircleBadge(
+                            icon = Icons.Default.FileDownload,
+                            contentDescription = null,
+                            backdrop = innerGlassBackdrop,
+                            size = 42.dp,
+                            iconSize = 20.dp,
+                            tint = Color.White
+                        )
+                    } else {
+                        Box(
+                            contentAlignment = Alignment.Center,
+                            modifier = Modifier
+                                .size(42.dp)
+                                .clip(CircleShape)
+                                .background(zenithColors.accent.copy(alpha = 0.12f))
+                                .border(0.9.dp, zenithColors.accent.copy(alpha = 0.30f), CircleShape)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.FileDownload,
+                                contentDescription = null,
+                                tint = zenithColors.accent,
+                                modifier = Modifier.size(20.dp)
+                            )
+                        }
+                    }
                     Spacer(modifier = Modifier.width(12.dp))
                     Column(modifier = Modifier.weight(1f)) {
                         Text(
                             text = "Download Video",
                             fontWeight = FontWeight.Bold,
-                            color = Color.White,
-                            fontSize = 17.sp
+                            color = modalTextPrimary,
+                            fontSize = 17.5.sp
                         )
+                        Spacer(modifier = Modifier.height(1.dp))
                         Text(
-                            text = movieTitle,
-                            color = Color(0xFFB4B6C8),
+                            text = subtitleText,
+                            color = modalSubtleText,
                             fontSize = 12.5.sp,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
@@ -420,15 +591,27 @@ private fun DownloadDialogCard(
                         },
                         size = 34.dp,
                         iconSize = 17.dp,
-                        tint = Color(0xFFE0E2EE)
+                        tint = if (isDark) Color(0xFFE0E2EE) else modalTextPrimary,
+                        surfaceTint = if (isDark) zenithColors.glassSurfaceTint else Color.White.copy(alpha = 0.88f),
+                        fallbackTint = if (isDark) zenithColors.glassFallbackTint else Color(0xFFFAFBFD)
                     )
                 }
 
-                Spacer(modifier = Modifier.height(16.dp))
+                Spacer(modifier = Modifier.height(18.dp))
 
                 // If no sources resolved yet
                 if (sources.isEmpty()) {
-                    if (isLoading) {
+                    if (effectiveIsLoading) {
+                        val loadingTitle = when {
+                            isLoadingFallback -> "Searching fallback providers..."
+                            downloadTarget != null -> "Searching HDHub4u releases..."
+                            else -> "Searching servers & multi-language audio..."
+                        }
+                        val loadingSubtitle = when {
+                            isLoadingFallback -> "Checking cloud mirrors & backup servers"
+                            downloadTarget != null -> "Fetching 480p, 720p, 1080p & 4K multi-audio links"
+                            else -> "Checking VegaMovies & MovieBox cloud servers"
+                        }
                         Box(
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -437,33 +620,39 @@ private fun DownloadDialogCard(
                         ) {
                             Column(horizontalAlignment = Alignment.CenterHorizontally) {
                                 CircularProgressIndicator(
-                                    color = com.oam.zenithmovies.ui.theme.ZenithTheme.colors.accent,
+                                    color = zenithColors.accent,
                                     modifier = Modifier.size(36.dp),
                                     strokeWidth = 3.dp
                                 )
                                 Spacer(modifier = Modifier.height(14.dp))
                                 Text(
-                                    text = "Searching servers & multi-language audio...",
-                                    color = Color.White,
+                                    text = loadingTitle,
+                                    color = modalTextPrimary,
                                     fontSize = 14.sp,
                                     fontWeight = FontWeight.SemiBold
                                 )
                                 Spacer(modifier = Modifier.height(4.dp))
                                 Text(
-                                    text = "Checking VegaMovies & MovieBox cloud servers",
-                                    color = Color(0xFFB0B2C4),
-                                    fontSize = 12.sp
+                                    text = loadingSubtitle,
+                                    color = modalSubtleText,
+                                    fontSize = 12.sp,
+                                    textAlign = TextAlign.Center
                                 )
                             }
                         }
                     } else {
-                        val emptyTitle = if (isUnreleased) "Not Released Yet" else "No Download Sources Available"
-                        val emptyBody = if (isUnreleased) {
-                            releaseDateLabel?.let {
+                        val showFallbackCta = downloadTarget != null && !isUnreleased && !hasRequestedFallback
+                        val emptyTitle = when {
+                            isUnreleased -> "Not Released Yet"
+                            showFallbackCta -> "Not Found on HDHub4u"
+                            else -> "No Download Sources Available"
+                        }
+                        val emptyBody = when {
+                            isUnreleased -> releaseDateLabel?.let {
                                 "This title is scheduled to release on $it. No download streams are available yet."
                             } ?: "This title has not been released yet. No download streams are available."
-                        } else {
-                            "This title has not been released yet or no working download streams were found. Please check back later."
+                            showFallbackCta -> "This title was not found on HDHub4u or has no working mirrors. Use fallback providers to search all other sources."
+                            else -> "No working download streams were found across HDHub4u or fallback providers. Please check back later."
                         }
                         Box(
                             modifier = Modifier
@@ -478,24 +667,55 @@ private fun DownloadDialogCard(
                                 Icon(
                                     imageVector = if (isUnreleased) Icons.Default.Schedule else Icons.Default.Info,
                                     contentDescription = null,
-                                    tint = if (isUnreleased) com.oam.zenithmovies.ui.theme.ZenithTheme.colors.accent else Color(0xFF989AB0),
+                                    tint = if (isUnreleased || showFallbackCta) zenithColors.accent else modalTextSecondary,
                                     modifier = Modifier.size(42.dp)
                                 )
                                 Spacer(modifier = Modifier.height(12.dp))
                                 Text(
                                     text = emptyTitle,
-                                    color = Color.White,
+                                    color = modalTextPrimary,
                                     fontSize = 15.sp,
                                     fontWeight = FontWeight.Bold
                                 )
                                 Spacer(modifier = Modifier.height(6.dp))
                                 Text(
                                     text = emptyBody,
-                                    color = Color(0xFFB0B2C4),
+                                    color = modalSubtleText,
                                     fontSize = 12.5.sp,
                                     textAlign = TextAlign.Center
                                 )
                                 Spacer(modifier = Modifier.height(20.dp))
+                                if (showFallbackCta) {
+                                    LiquidGlassPillButton(
+                                        backdrop = innerGlassBackdrop,
+                                        onClick = {
+                                            ZenithHaptics.click(context)
+                                            triggerFallbackSearch()
+                                        },
+                                        isPrimaryGlass = true,
+                                        shape = RoundedCornerShape(20.dp),
+                                        surfaceTint = if (isDark) zenithColors.accent.copy(alpha = 0.42f) else zenithColors.accent.copy(alpha = 0.94f),
+                                        fallbackTint = zenithColors.accent,
+                                        modifier = Modifier
+                                            .fillMaxWidth(0.78f)
+                                            .height(44.dp)
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Default.FlashOn,
+                                            contentDescription = null,
+                                            tint = Color.White,
+                                            modifier = Modifier.size(16.dp)
+                                        )
+                                        Spacer(modifier = Modifier.width(6.dp))
+                                        Text(
+                                            text = "Use Fallback Providers",
+                                            color = Color.White,
+                                            fontWeight = FontWeight.Bold,
+                                            fontSize = 13.5.sp
+                                        )
+                                    }
+                                    Spacer(modifier = Modifier.height(10.dp))
+                                }
                                 LiquidGlassPillButton(
                                     backdrop = innerGlassBackdrop,
                                     onClick = onDismiss,
@@ -503,11 +723,11 @@ private fun DownloadDialogCard(
                                     shape = RoundedCornerShape(20.dp),
                                     modifier = Modifier
                                         .fillMaxWidth(0.5f)
-                                        .height(42.dp)
+                                        .height(40.dp)
                                 ) {
                                     Text(
                                         text = "Close",
-                                        color = Color.White,
+                                        color = modalTextPrimary,
                                         fontWeight = FontWeight.SemiBold,
                                         fontSize = 13.sp
                                     )
@@ -516,14 +736,14 @@ private fun DownloadDialogCard(
                         }
                     }
                 } else {
-                    // 2. Server Sources Selector (if more than 1 source exists)
+                    // 2. Server Sources Selector (only when more than 1 source exists)
                     if (sources.size > 1) {
                         Text(
-                            text = "SELECT SERVER SOURCE",
-                            color = Color(0xFF989AB0),
+                            text = "SERVER SOURCE",
+                            color = modalTextSecondary,
                             fontSize = 10.5.sp,
                             fontWeight = FontWeight.Bold,
-                            letterSpacing = 0.9.sp,
+                            letterSpacing = 1.sp,
                             modifier = Modifier.padding(bottom = 8.dp)
                         )
 
@@ -541,29 +761,36 @@ private fun DownloadDialogCard(
                                         selectedQualityIndex = 0
                                     },
                                     isPrimaryGlass = isSelected,
-                                    shape = RoundedCornerShape(16.dp),
-                                    surfaceTint = if (isSelected) {
-                                        com.oam.zenithmovies.ui.theme.ZenithTheme.colors.accent.copy(alpha = 0.34f)
-                                    } else {
-                                        Color(0xFF202230).copy(alpha = 0.56f)
+                                    shape = RoundedCornerShape(14.dp),
+                                    surfaceTint = when {
+                                        isSelected && isDark -> zenithColors.accent.copy(alpha = 0.36f)
+                                        isSelected -> zenithColors.accent.copy(alpha = 0.94f)
+                                        isDark -> Color(0xFF202230).copy(alpha = 0.56f)
+                                        else -> Color.White.copy(alpha = 0.88f)
                                     },
-                                    fallbackTint = if (isSelected) {
-                                        com.oam.zenithmovies.ui.theme.ZenithTheme.colors.accent.copy(alpha = 0.44f)
-                                    } else {
-                                        Color(0xFF202230).copy(alpha = 0.88f)
+                                    fallbackTint = when {
+                                        isSelected && isDark -> zenithColors.accent.copy(alpha = 0.46f)
+                                        isSelected -> zenithColors.accent
+                                        isDark -> Color(0xFF202230).copy(alpha = 0.88f)
+                                        else -> Color(0xFFFAFBFD)
                                     },
-                                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 7.dp)
+                                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 7.dp),
+                                    modifier = if (!isDark && !isSelected) {
+                                        Modifier.border(0.85.dp, zenithColors.cardBorder, RoundedCornerShape(14.dp))
+                                    } else {
+                                        Modifier
+                                    }
                                 ) {
                                     Icon(
                                         imageVector = if (source.isPrimary) Icons.Default.FlashOn else Icons.Default.Speed,
                                         contentDescription = null,
-                                        tint = if (isSelected) Color.White else Color(0xFFA8AABF),
-                                        modifier = Modifier.size(14.dp)
+                                        tint = if (isSelected) Color.White else if (isDark) Color(0xFFA8AABF) else modalTextSecondary,
+                                        modifier = Modifier.size(13.dp)
                                     )
                                     Spacer(modifier = Modifier.width(6.dp))
                                     Text(
                                         text = source.name,
-                                        color = if (isSelected) Color.White else Color(0xFFB4B6C8),
+                                        color = if (isSelected) Color.White else modalSubtleText,
                                         fontSize = 11.5.sp,
                                         fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
                                         maxLines = 1
@@ -572,29 +799,29 @@ private fun DownloadDialogCard(
                             }
                         }
 
-                        Spacer(modifier = Modifier.height(14.dp))
+                        Spacer(modifier = Modifier.height(16.dp))
                     }
 
                     // 3. Quality & Multi-Language Audio Header
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(bottom = 8.dp),
+                            .padding(bottom = 10.dp),
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Text(
-                            text = "AVAILABLE QUALITIES & AUDIO",
-                            color = Color(0xFF989AB0),
+                            text = "SELECT QUALITY",
+                            color = modalTextSecondary,
                             fontSize = 10.5.sp,
                             fontWeight = FontWeight.Bold,
-                            letterSpacing = 0.9.sp
+                            letterSpacing = 1.sp
                         )
                         if (isProbingSizes) {
                             Text(
-                                text = "Probing exact sizes...",
-                                color = Color(0xFF60A5FA),
-                                fontSize = 10.5.sp,
+                                text = "Verifying mirrors...",
+                                color = if (isDark) Color(0xFF60A5FA) else Color(0xFF2563EB),
+                                fontSize = 11.sp,
                                 fontWeight = FontWeight.Medium
                             )
                         }
@@ -606,12 +833,12 @@ private fun DownloadDialogCard(
                         Box(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .padding(vertical = 18.dp),
+                                .padding(vertical = 20.dp),
                             contentAlignment = Alignment.Center
                         ) {
                             Text(
                                 text = "No download options found for this source.",
-                                color = Color(0xFFA0A0B0),
+                                color = modalTextSecondary,
                                 fontSize = 13.sp
                             )
                         }
@@ -619,8 +846,8 @@ private fun DownloadDialogCard(
                         LazyColumn(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .heightIn(max = 220.dp),
-                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                                .heightIn(max = 264.dp),
+                            verticalArrangement = Arrangement.spacedBy(10.dp)
                         ) {
                             itemsIndexed(qualities) { idx, option ->
                                 DownloadQualityGlassRow(
@@ -642,7 +869,7 @@ private fun DownloadDialogCard(
                         Spacer(modifier = Modifier.height(12.dp))
                         Text(
                             text = "AUDIO TRACK (${hlsAudioList.size})",
-                            color = Color(0xFF989AB0),
+                            color = modalTextSecondary,
                             fontSize = 10.5.sp,
                             fontWeight = FontWeight.Bold,
                             letterSpacing = 0.9.sp,
@@ -665,21 +892,33 @@ private fun DownloadDialogCard(
                                     },
                                     isPrimaryGlass = isSel,
                                     shape = RoundedCornerShape(14.dp),
-                                    surfaceTint = if (isSel) {
-                                        Color(0xFF34D399).copy(alpha = 0.28f)
-                                    } else {
-                                        Color(0xFF202230).copy(alpha = 0.56f)
+                                    surfaceTint = when {
+                                        isSel && isDark -> Color(0xFF34D399).copy(alpha = 0.28f)
+                                        isSel -> Color(0xFF059669).copy(alpha = 0.94f)
+                                        isDark -> Color(0xFF202230).copy(alpha = 0.56f)
+                                        else -> Color.White.copy(alpha = 0.88f)
                                     },
-                                    fallbackTint = if (isSel) {
-                                        Color(0xFF10B981).copy(alpha = 0.34f)
-                                    } else {
-                                        Color(0xFF202230).copy(alpha = 0.88f)
+                                    fallbackTint = when {
+                                        isSel && isDark -> Color(0xFF10B981).copy(alpha = 0.34f)
+                                        isSel -> Color(0xFF059669)
+                                        isDark -> Color(0xFF202230).copy(alpha = 0.88f)
+                                        else -> Color(0xFFFAFBFD)
                                     },
-                                    contentPadding = PaddingValues(horizontal = 11.dp, vertical = 6.dp)
+                                    contentPadding = PaddingValues(horizontal = 11.dp, vertical = 6.dp),
+                                    modifier = if (!isDark && !isSel) {
+                                        Modifier.border(0.85.dp, zenithColors.cardBorder, RoundedCornerShape(14.dp))
+                                    } else {
+                                        Modifier
+                                    }
                                 ) {
                                     Text(
                                         text = "${audio.label}$audioSizeLabel",
-                                        color = if (isSel) Color(0xFF6EE7B7) else Color(0xFFC0C2D4),
+                                        color = when {
+                                            isSel && isDark -> Color(0xFF6EE7B7)
+                                            isSel -> Color.White
+                                            isDark -> Color(0xFFC0C2D4)
+                                            else -> modalTextPrimary
+                                        },
                                         fontSize = 11.5.sp,
                                         fontWeight = if (isSel) FontWeight.Bold else FontWeight.Medium,
                                         maxLines = 1
@@ -691,14 +930,14 @@ private fun DownloadDialogCard(
 
                     // 4c. Optional Offline Subtitle Selector
                     if (availableSubtitles.size > 1) {
-                        Spacer(modifier = Modifier.height(12.dp))
+                        Spacer(modifier = Modifier.height(14.dp))
                         Text(
                             text = "OFFLINE SUBTITLE",
-                            color = Color(0xFF989AB0),
+                            color = modalTextSecondary,
                             fontSize = 10.5.sp,
                             fontWeight = FontWeight.Bold,
-                            letterSpacing = 0.9.sp,
-                            modifier = Modifier.padding(bottom = 6.dp)
+                            letterSpacing = 1.sp,
+                            modifier = Modifier.padding(bottom = 8.dp)
                         )
                         LazyRow(
                             modifier = Modifier.fillMaxWidth(),
@@ -714,23 +953,30 @@ private fun DownloadDialogCard(
                                         selectedSubtitleIdx = idx
                                     },
                                     isPrimaryGlass = isSel,
-                                    shape = RoundedCornerShape(14.dp),
-                                    surfaceTint = if (isSel) {
-                                        com.oam.zenithmovies.ui.theme.ZenithTheme.colors.accent.copy(alpha = 0.32f)
-                                    } else {
-                                        Color(0xFF202230).copy(alpha = 0.56f)
+                                    shape = RoundedCornerShape(12.dp),
+                                    surfaceTint = when {
+                                        isSel && isDark -> zenithColors.accent.copy(alpha = 0.34f)
+                                        isSel -> zenithColors.accent.copy(alpha = 0.94f)
+                                        isDark -> Color(0xFF202230).copy(alpha = 0.56f)
+                                        else -> Color.White.copy(alpha = 0.88f)
                                     },
-                                    fallbackTint = if (isSel) {
-                                        com.oam.zenithmovies.ui.theme.ZenithTheme.colors.accent.copy(alpha = 0.40f)
-                                    } else {
-                                        Color(0xFF202230).copy(alpha = 0.88f)
+                                    fallbackTint = when {
+                                        isSel && isDark -> zenithColors.accent.copy(alpha = 0.44f)
+                                        isSel -> zenithColors.accent
+                                        isDark -> Color(0xFF202230).copy(alpha = 0.88f)
+                                        else -> Color(0xFFFAFBFD)
                                     },
-                                    contentPadding = PaddingValues(horizontal = 11.dp, vertical = 6.dp)
+                                    contentPadding = PaddingValues(horizontal = 11.dp, vertical = 6.dp),
+                                    modifier = if (!isDark && !isSel) {
+                                        Modifier.border(0.85.dp, zenithColors.cardBorder, RoundedCornerShape(12.dp))
+                                    } else {
+                                        Modifier
+                                    }
                                 ) {
                                     Text(
                                         text = label,
-                                        color = if (isSel) Color.White else Color(0xFFC0C2D4),
-                                        fontSize = 11.5.sp,
+                                        color = if (isSel) Color.White else if (isDark) Color(0xFFC0C2D4) else modalTextPrimary,
+                                        fontSize = 11.sp,
                                         fontWeight = if (isSel) FontWeight.Bold else FontWeight.Medium,
                                         maxLines = 1
                                     )
@@ -741,17 +987,26 @@ private fun DownloadDialogCard(
 
                     Spacer(modifier = Modifier.height(16.dp))
 
-                    // 5. Action Buttons
+                    // Subtle section divider before Actions
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(0.75.dp)
+                            .background(modalDividerBorder.copy(alpha = if (isDark) 0.55f else 0.75f))
+                    )
+
+                    Spacer(modifier = Modifier.height(16.dp))
+
+                    // 5. Action Buttons: Vibrant Primary CTA + Clean Horizontal Utility Row
                     if (currentQuality != null) {
                         val isHttpUrl = currentQuality.downloadUrl.startsWith("http", ignoreCase = true)
                         val downloadActionLabel =
                             if (movieTitle.contains(Regex("""S\d+.*E\d+""", RegexOption.IGNORE_CASE))) {
                                 "Download Episode"
                             } else {
-                                "Download Full Movie"
+                                "Download Movie"
                             }
 
-                        // Primary Liquid Glass Download CTA (clean single-line summary without audio cutoff)
                         LiquidGlassPillButton(
                             backdrop = innerGlassBackdrop,
                             onClick = {
@@ -763,147 +1018,203 @@ private fun DownloadDialogCard(
                             },
                             isPrimaryGlass = isHttpUrl,
                             shape = RoundedCornerShape(16.dp),
-                            surfaceTint = if (isHttpUrl) {
-                                Color.White.copy(alpha = 0.26f)
-                            } else {
-                                Color(0xFF242636).copy(alpha = 0.50f)
+                            surfaceTint = when {
+                                isHttpUrl -> zenithColors.accent.copy(alpha = if (isDark) 0.78f else 0.94f)
+                                isDark -> Color(0xFF242636).copy(alpha = 0.50f)
+                                else -> zenithColors.surfaceVariant
                             },
-                            fallbackTint = if (isHttpUrl) {
-                                Color.White.copy(alpha = 0.28f)
-                            } else {
-                                Color(0xFF242636).copy(alpha = 0.85f)
+                            fallbackTint = when {
+                                isHttpUrl -> zenithColors.accent
+                                isDark -> Color(0xFF242636).copy(alpha = 0.85f)
+                                else -> zenithColors.surfaceVariant
                             },
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .height(48.dp)
                         ) {
+                            val primaryCtaText = when {
+                                isHttpUrl -> Color.White
+                                isDark -> Color(0xFF7A7C90)
+                                else -> zenithColors.textMuted
+                            }
                             Icon(
                                 imageVector = Icons.Default.Download,
                                 contentDescription = null,
-                                tint = if (isHttpUrl) Color.White else Color(0xFF7A7C90),
+                                tint = primaryCtaText,
                                 modifier = Modifier.size(18.dp)
                             )
                             Spacer(modifier = Modifier.width(8.dp))
                             Text(
                                 text = "$downloadActionLabel · ${currentQuality.label} (${currentQuality.estimatedSizeText})",
-                                color = if (isHttpUrl) Color.White else Color(0xFF7A7C90),
+                                color = primaryCtaText,
                                 fontWeight = FontWeight.Bold,
-                                fontSize = 13.5.sp,
+                                fontSize = 14.sp,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis
                             )
                         }
 
-                        Spacer(modifier = Modifier.height(8.dp))
+                        Spacer(modifier = Modifier.height(10.dp))
 
-                        // Secondary External Downloader Pill (1DM / ADM / Browser)
-                        LiquidGlassPillButton(
-                            backdrop = innerGlassBackdrop,
-                            onClick = {
-                                ZenithHaptics.click(context)
-                                if (!isResolvingExternal && isHttpUrl) {
-                                    isResolvingExternal = true
-                                    scope.launch {
-                                        try {
+                        val showFallbackChip = downloadTarget != null && !hasRequestedFallback && !isUnreleased
+                        val utilityTextColor = if (isDark) Color(0xFFD6D8E8) else modalTextPrimary
+
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            // Utility 1: External Downloader (1DM / ADM)
+                            LiquidGlassPillButton(
+                                backdrop = innerGlassBackdrop,
+                                onClick = {
+                                    ZenithHaptics.click(context)
+                                    if (!isResolvingExternal && isHttpUrl) {
+                                        isResolvingExternal = true
+                                        scope.launch {
+                                            try {
+                                                val directUrl = DownloadManagerHelper.resolveDirectMediaUrl(
+                                                    rawUrl = currentQuality.downloadUrl,
+                                                    title = movieTitle,
+                                                    quality = currentQuality.label,
+                                                    audioInfo = currentQuality.audioInfo
+                                                )
+                                                DownloadManagerHelper.openInExternalDownloader(
+                                                    context = context,
+                                                    movieTitle = movieTitle,
+                                                    option = currentQuality,
+                                                    directUrl = directUrl
+                                                )
+                                                onDismiss()
+                                            } catch (e: Exception) {
+                                                ZenithToastManager.show(context, "Could not launch external app: ${e.message}")
+                                            } finally {
+                                                isResolvingExternal = false
+                                            }
+                                        }
+                                    }
+                                },
+                                isPrimaryGlass = false,
+                                surfaceTint = if (isDark) Color(0xFF1C1E2B).copy(alpha = 0.56f) else Color.White.copy(alpha = 0.90f),
+                                fallbackTint = if (isDark) Color(0xFF1E202C).copy(alpha = 0.90f) else Color(0xFFFAFBFD),
+                                shape = RoundedCornerShape(14.dp),
+                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .height(40.dp)
+                                    .border(0.8.dp, modalDividerBorder, RoundedCornerShape(14.dp))
+                            ) {
+                                if (isResolvingExternal) {
+                                    CircularProgressIndicator(
+                                        color = zenithColors.accent,
+                                        strokeWidth = 2.dp,
+                                        modifier = Modifier.size(14.dp)
+                                    )
+                                } else {
+                                    Icon(
+                                        imageVector = Icons.AutoMirrored.Filled.OpenInNew,
+                                        contentDescription = null,
+                                        tint = utilityTextColor,
+                                        modifier = Modifier.size(14.dp)
+                                    )
+                                }
+                                Spacer(modifier = Modifier.width(5.dp))
+                                Text(
+                                    text = if (isResolvingExternal) "Resolving..." else "1DM / ADM",
+                                    color = utilityTextColor,
+                                    fontSize = 11.5.sp,
+                                    fontWeight = FontWeight.Medium,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+
+                            // Utility 2: Copy Direct Link
+                            LiquidGlassPillButton(
+                                backdrop = innerGlassBackdrop,
+                                onClick = {
+                                    if (isHttpUrl) {
+                                        ZenithHaptics.click(context)
+                                        scope.launch {
                                             val directUrl = DownloadManagerHelper.resolveDirectMediaUrl(
                                                 rawUrl = currentQuality.downloadUrl,
                                                 title = movieTitle,
                                                 quality = currentQuality.label,
                                                 audioInfo = currentQuality.audioInfo
                                             )
-                                            DownloadManagerHelper.openInExternalDownloader(
-                                                context = context,
-                                                movieTitle = movieTitle,
-                                                option = currentQuality,
-                                                directUrl = directUrl
-                                            )
-                                            onDismiss()
-                                        } catch (e: Exception) {
-                                            ZenithToastManager.show(context, "Could not launch external app: ${e.message}")
-                                        } finally {
-                                            isResolvingExternal = false
+                                            DownloadManagerHelper.copyDownloadLink(context, currentQuality, directUrl)
                                         }
                                     }
-                                }
-                            },
-                            isPrimaryGlass = false,
-                            shape = RoundedCornerShape(16.dp),
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .height(44.dp)
-                        ) {
-                            if (isResolvingExternal) {
-                                CircularProgressIndicator(
-                                    color = com.oam.zenithmovies.ui.theme.ZenithTheme.colors.accent,
-                                    strokeWidth = 2.dp,
-                                    modifier = Modifier.size(16.dp)
-                                )
-                                Spacer(modifier = Modifier.width(8.dp))
-                                Text(
-                                    text = "Resolving Direct Link...",
-                                    color = Color(0xFFD0D2E2),
-                                    fontSize = 13.sp
-                                )
-                            } else {
-                                Icon(
-                                    imageVector = Icons.AutoMirrored.Filled.OpenInNew,
-                                    contentDescription = null,
-                                    tint = Color(0xFFD0D2E2),
-                                    modifier = Modifier.size(16.dp)
-                                )
-                                Spacer(modifier = Modifier.width(8.dp))
-                                Text(
-                                    text = "External Downloader (1DM / ADM)",
-                                    color = Color(0xFFD0D2E2),
-                                    fontSize = 13.sp,
-                                    fontWeight = FontWeight.Medium
-                                )
-                            }
-                        }
-
-                        Spacer(modifier = Modifier.height(6.dp))
-
-                        // Bottom Row: Copy Direct Link + Cancel
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            TextButton(
-                                onClick = {
-                                    scope.launch {
-                                        val directUrl = DownloadManagerHelper.resolveDirectMediaUrl(
-                                            rawUrl = currentQuality.downloadUrl,
-                                            title = movieTitle,
-                                            quality = currentQuality.label,
-                                            audioInfo = currentQuality.audioInfo
-                                        )
-                                        DownloadManagerHelper.copyDownloadLink(context, currentQuality, directUrl)
-                                    }
                                 },
-                                enabled = isHttpUrl
+                                isPrimaryGlass = false,
+                                surfaceTint = if (isDark) Color(0xFF1C1E2B).copy(alpha = 0.56f) else Color.White.copy(alpha = 0.90f),
+                                fallbackTint = if (isDark) Color(0xFF1E202C).copy(alpha = 0.90f) else Color(0xFFFAFBFD),
+                                shape = RoundedCornerShape(14.dp),
+                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .height(40.dp)
+                                    .border(0.8.dp, modalDividerBorder, RoundedCornerShape(14.dp))
                             ) {
                                 Icon(
                                     imageVector = Icons.Default.ContentCopy,
                                     contentDescription = "Copy Link",
-                                    tint = Color(0xFFB4B6C8),
-                                    modifier = Modifier.size(15.dp)
+                                    tint = utilityTextColor,
+                                    modifier = Modifier.size(14.dp)
                                 )
-                                Spacer(modifier = Modifier.width(6.dp))
+                                Spacer(modifier = Modifier.width(5.dp))
                                 Text(
-                                    text = "Copy Direct Link",
-                                    color = Color(0xFFB4B6C8),
-                                    fontSize = 12.sp
+                                    text = "Copy Link",
+                                    color = utilityTextColor,
+                                    fontSize = 11.5.sp,
+                                    fontWeight = FontWeight.Medium,
+                                    maxLines = 1
                                 )
                             }
 
-                            TextButton(onClick = onDismiss) {
-                                Text(
-                                    text = "Cancel",
-                                    color = Color(0xFFFF4D57),
-                                    fontSize = 12.5.sp,
-                                    fontWeight = FontWeight.SemiBold
-                                )
+                            // Utility 3: Load Fallback Providers (when HDHub4u active and fallback not loaded yet)
+                            if (showFallbackChip || isLoadingFallback) {
+                                LiquidGlassPillButton(
+                                    backdrop = innerGlassBackdrop,
+                                    onClick = {
+                                        if (!isLoadingFallback) {
+                                            ZenithHaptics.click(context)
+                                            triggerFallbackSearch()
+                                        }
+                                    },
+                                    isPrimaryGlass = false,
+                                    surfaceTint = if (isDark) Color(0xFF1C1E2B).copy(alpha = 0.56f) else Color.White.copy(alpha = 0.90f),
+                                    fallbackTint = if (isDark) Color(0xFF1E202C).copy(alpha = 0.90f) else Color(0xFFFAFBFD),
+                                    shape = RoundedCornerShape(14.dp),
+                                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .height(40.dp)
+                                        .border(0.8.dp, modalDividerBorder, RoundedCornerShape(14.dp))
+                                ) {
+                                    if (isLoadingFallback) {
+                                        CircularProgressIndicator(
+                                            color = zenithColors.accent,
+                                            strokeWidth = 2.dp,
+                                            modifier = Modifier.size(13.dp)
+                                        )
+                                    } else {
+                                        Icon(
+                                            imageVector = Icons.Default.FlashOn,
+                                            contentDescription = null,
+                                            tint = zenithColors.accent,
+                                            modifier = Modifier.size(14.dp)
+                                        )
+                                    }
+                                    Spacer(modifier = Modifier.width(5.dp))
+                                    Text(
+                                        text = if (isLoadingFallback) "Loading..." else "Fallback",
+                                        color = utilityTextColor,
+                                        fontSize = 11.5.sp,
+                                        fontWeight = FontWeight.Medium,
+                                        maxLines = 1
+                                    )
+                                }
                             }
                         }
                     }
@@ -920,7 +1231,16 @@ private fun DownloadQualityGlassRow(
     backdrop: Backdrop,
     onSelect: () -> Unit
 ) {
-    val activeBorderColor = if (isSelected) Color.White.copy(alpha = 0.55f) else Color.White.copy(alpha = 0.14f)
+    val zenithColors = ZenithTheme.colors
+    val isDark = zenithColors.isDark
+    val rowTextPrimary = if (isDark) Color.White else zenithColors.textPrimary
+    val rowTextSecondary = if (isDark) Color(0xFFA0A2B6) else zenithColors.textSecondary
+    val activeBorderColor = when {
+        isSelected && isDark -> zenithColors.accent.copy(alpha = 0.85f)
+        isDark -> Color.White.copy(alpha = 0.13f)
+        isSelected -> zenithColors.accent.copy(alpha = 0.90f)
+        else -> zenithColors.cardBorder
+    }
 
     Box(
         modifier = Modifier
@@ -931,30 +1251,45 @@ private fun DownloadQualityGlassRow(
                 blurRadius = 10.dp,
                 refractionHeight = 7.dp,
                 refractionAmount = 14.dp,
-                surfaceTint = if (isSelected) Color.White.copy(alpha = 0.18f) else Color(0xFF1A1C28).copy(alpha = 0.52f),
-                fallbackTint = if (isSelected) Color(0xFF282B3D).copy(alpha = 0.92f) else Color(0xFF1A1C28).copy(alpha = 0.88f),
-                highlightAlpha = if (isSelected) 0.72f else 0.36f,
+                surfaceTint = when {
+                    isDark && isSelected -> zenithColors.accent.copy(alpha = 0.18f)
+                    isDark -> Color(0xFF1A1C28).copy(alpha = 0.50f)
+                    isSelected -> androidx.compose.ui.graphics.lerp(zenithColors.accent, Color.White, 0.86f).copy(alpha = 0.94f)
+                    else -> Color.White.copy(alpha = 0.86f)
+                },
+                fallbackTint = when {
+                    isDark && isSelected -> Color(0xFF232538).copy(alpha = 0.92f)
+                    isDark -> Color(0xFF1A1C28).copy(alpha = 0.88f)
+                    isSelected -> androidx.compose.ui.graphics.lerp(zenithColors.accent, Color(0xFFF6F8FC), 0.88f).copy(alpha = 0.98f)
+                    else -> Color(0xFFFDFEFF).copy(alpha = 0.96f)
+                },
+                highlightAlpha = if (isSelected) 0.72f else if (isDark) 0.34f else 0.52f,
                 shadowRadius = 0.dp,
                 shadowAlpha = 0f,
-                innerShadowColor = if (isSelected) Color.White.copy(alpha = 0.18f) else Color.Transparent
+                innerShadowColor = when {
+                    !isDark -> Color.White.copy(alpha = 0.60f)
+                    isSelected -> Color.White.copy(alpha = 0.16f)
+                    else -> Color.Transparent
+                }
             )
-            .border(width = 0.9.dp, color = activeBorderColor, shape = OptionCardShape)
+            .border(width = if (isSelected) 1.25.dp else 0.85.dp, color = activeBorderColor, shape = OptionCardShape)
             .clip(OptionCardShape)
             .clickable(onClick = onSelect)
-            .padding(horizontal = 12.dp, vertical = 10.dp)
+            .padding(horizontal = 14.dp, vertical = 11.dp)
     ) {
         Row(
             modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            // Custom crisp glass radio dot
+            val radioActiveColor = if (isDark) zenithColors.accent else zenithColors.accent
+            val radioIdleColor = if (isDark) Color(0xFF6E7086) else zenithColors.textMuted
             Box(
                 contentAlignment = Alignment.Center,
                 modifier = Modifier
                     .size(18.dp)
                     .border(
                         width = 1.6.dp,
-                        color = if (isSelected) Color.White else Color(0xFF6E7086),
+                        color = if (isSelected) radioActiveColor else radioIdleColor,
                         shape = CircleShape
                     )
             ) {
@@ -962,7 +1297,7 @@ private fun DownloadQualityGlassRow(
                     Box(
                         modifier = Modifier
                             .size(9.dp)
-                            .background(Color.White, CircleShape)
+                            .background(radioActiveColor, CircleShape)
                     )
                 }
             }
@@ -970,92 +1305,112 @@ private fun DownloadQualityGlassRow(
             Spacer(modifier = Modifier.width(12.dp))
 
             Column(modifier = Modifier.weight(1f)) {
-                // Row 1: Quality label on Left, File Size pill on Right
+                // Row 1: Quality + clean colored Audio summary on Left, Size Badge on Right
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Text(
-                        text = option.label,
-                        color = Color.White,
-                        fontSize = 15.sp,
-                        fontWeight = FontWeight.Bold,
-                        maxLines = 1
-                    )
-
-                    Surface(
-                        shape = RoundedCornerShape(10.dp),
-                        color = if (isSelected) Color.White.copy(alpha = 0.22f) else Color.White.copy(alpha = 0.10f),
-                        border = BorderStroke(
-                            width = 0.7.dp,
-                            color = if (isSelected) Color.White.copy(alpha = 0.42f) else Color.White.copy(alpha = 0.16f)
-                        )
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier.weight(1f).padding(end = 10.dp)
                     ) {
                         Text(
-                            text = option.estimatedSizeText,
-                            color = if (isSelected) Color.White else Color(0xFFC4C6D6),
-                            fontSize = 11.5.sp,
-                            fontWeight = FontWeight.SemiBold,
-                            maxLines = 1,
-                            softWrap = false,
-                            modifier = Modifier.padding(horizontal = 9.dp, vertical = 3.5.dp)
+                            text = option.label,
+                            color = rowTextPrimary,
+                            fontSize = 15.5.sp,
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 1
                         )
-                    }
-                }
-
-                // Row 2: Dedicated full-width single-line Audio Pill (never wraps onto 2 awkward lines!)
-                if (option.audioInfo.isNotBlank()) {
-                    Spacer(modifier = Modifier.height(6.dp))
-                    val isMultiOrHindi = option.audioInfo.contains("Hindi", ignoreCase = true) ||
-                        option.audioInfo.contains("Multi", ignoreCase = true) ||
-                        option.audioInfo.contains("Dual", ignoreCase = true)
-                    val badgeColor = if (isMultiOrHindi) Color(0xFF34D399) else Color(0xFF38BDF8)
-
-                    Box(
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(8.dp))
-                            .background(
-                                Brush.horizontalGradient(
-                                    colors = listOf(
-                                        badgeColor.copy(alpha = 0.22f),
-                                        badgeColor.copy(alpha = 0.12f)
-                                    )
-                                )
-                            )
-                            .border(0.8.dp, badgeColor.copy(alpha = 0.50f), RoundedCornerShape(8.dp))
-                            .padding(horizontal = 8.dp, vertical = 3.5.dp)
-                    ) {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Icon(
-                                imageVector = Icons.AutoMirrored.Filled.VolumeUp,
-                                contentDescription = "Audio",
-                                tint = badgeColor,
-                                modifier = Modifier.size(12.dp)
-                            )
-                            Spacer(modifier = Modifier.width(5.dp))
+                        if (option.audioInfo.isNotBlank()) {
+                            val isMultiOrHindi = option.audioInfo.contains("Hindi", ignoreCase = true) ||
+                                option.audioInfo.contains("Multi", ignoreCase = true) ||
+                                option.audioInfo.contains("Dual", ignoreCase = true)
+                            val audioColor = when {
+                                isMultiOrHindi && isDark -> Color(0xFF34D399)
+                                isMultiOrHindi -> Color(0xFF047857)
+                                isDark -> Color(0xFF38BDF8)
+                                else -> Color(0xFF0369A1)
+                            }
                             Text(
-                                text = option.audioInfo,
-                                color = badgeColor,
-                                fontSize = 11.sp,
+                                text = " · ${option.audioInfo}",
+                                color = audioColor,
+                                fontSize = 12.sp,
                                 fontWeight = FontWeight.SemiBold,
                                 maxLines = 1,
-                                softWrap = false,
                                 overflow = TextOverflow.Ellipsis
                             )
                         }
                     }
+
+                    Surface(
+                        shape = RoundedCornerShape(9.dp),
+                        color = when {
+                            isSelected && isDark -> zenithColors.accent.copy(alpha = 0.24f)
+                            isDark -> Color.White.copy(alpha = 0.08f)
+                            isSelected -> zenithColors.accent.copy(alpha = 0.14f)
+                            else -> zenithColors.surfaceVariant
+                        },
+                        border = BorderStroke(
+                            width = 0.7.dp,
+                            color = when {
+                                isSelected -> zenithColors.accent.copy(alpha = 0.50f)
+                                isDark -> Color.White.copy(alpha = 0.14f)
+                                else -> zenithColors.cardBorder
+                            }
+                        )
+                    ) {
+                        Text(
+                            text = option.estimatedSizeText,
+                            color = when {
+                                isDark && isSelected -> Color.White
+                                isDark -> Color(0xFFC8CADC)
+                                isSelected -> zenithColors.accent
+                                else -> rowTextPrimary
+                            },
+                            fontSize = 11.5.sp,
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 1,
+                            softWrap = false,
+                            modifier = Modifier.padding(horizontal = 9.dp, vertical = 3.dp)
+                        )
+                    }
                 }
 
-                // Row 3: Crisp single-line technical metadata
-                val details = listOf(option.resolution, option.bitrateText)
-                    .filter { it.isNotBlank() }
-                    .joinToString(" · ")
-                if (details.isNotBlank()) {
-                    Spacer(modifier = Modifier.height(5.dp))
+                // Row 2: Clean typographic metadata (Host · Codec · Format · Bitrate)
+                val codecHighlight = if (isDark) Color(0xFFA78BFA) else Color(0xFF6D28D9)
+                val hostHighlight = if (isDark) Color(0xFFD2D4E6) else rowTextPrimary
+                val metaParts = buildAnnotatedString {
+                    var hasContent = false
+                    if (option.hostLabel.isNotBlank()) {
+                        withStyle(SpanStyle(color = hostHighlight, fontWeight = FontWeight.Medium)) {
+                            append(option.hostLabel)
+                        }
+                        hasContent = true
+                    }
+                    if (option.codecLabel.isNotBlank()) {
+                        if (hasContent) append(" · ")
+                        withStyle(SpanStyle(color = codecHighlight, fontWeight = FontWeight.SemiBold)) {
+                            append(option.codecLabel)
+                        }
+                        hasContent = true
+                    }
+                    val formatShort = option.format.ifBlank { option.resolution }
+                    if (formatShort.isNotBlank()) {
+                        if (hasContent) append(" · ")
+                        append(formatShort)
+                        hasContent = true
+                    }
+                    if (option.bitrateText.isNotBlank()) {
+                        if (hasContent) append(" · ")
+                        append(option.bitrateText)
+                    }
+                }
+                if (metaParts.isNotEmpty()) {
+                    Spacer(modifier = Modifier.height(4.dp))
                     Text(
-                        text = details,
-                        color = Color(0xFFA0A2B6),
+                        text = metaParts,
+                        color = rowTextSecondary,
                         fontSize = 11.5.sp,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis

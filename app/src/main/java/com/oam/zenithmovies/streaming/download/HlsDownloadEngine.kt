@@ -13,6 +13,8 @@ import android.os.ParcelFileDescriptor
 import android.provider.MediaStore
 import android.util.Log
 import com.oam.zenithmovies.core.network.NetworkClient
+import com.oam.zenithmovies.data.provider.BingeApiProvider
+import com.oam.zenithmovies.data.provider.VidSrcMovProvider
 import com.oam.zenithmovies.data.repository.AppearancePreferencesManager
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -117,6 +119,8 @@ class HlsDownloadEngine(
             .readTimeout(60, TimeUnit.SECONDS)
             .writeTimeout(0, TimeUnit.MILLISECONDS)
             .retryOnConnectionFailure(true)
+            .addInterceptor(VidSrcMovProvider.createMediaInterceptor())
+            .addInterceptor(BingeApiProvider.createMediaInterceptor())
             .build()
     }
 
@@ -126,6 +130,8 @@ class HlsDownloadEngine(
             .readTimeout(15, TimeUnit.SECONDS)
             .writeTimeout(15, TimeUnit.SECONDS)
             .retryOnConnectionFailure(true)
+            .addInterceptor(VidSrcMovProvider.createMediaInterceptor())
+            .addInterceptor(BingeApiProvider.createMediaInterceptor())
             .build()
     }
 
@@ -173,6 +179,7 @@ class HlsDownloadEngine(
         audioTrackUri: String? = null,
         subtitleUrl: String? = null,
         subtitleLabel: String = "",
+        fallbackUrls: List<String> = emptyList(),
         onWaitingForNetwork: (waiting: Boolean, reason: String) -> Unit = { _, _ -> },
         onProgress: (percent: Int, downloadedBytes: Long, totalEstimatedBytes: Long, speedBytesPerSec: Long, currentSegment: Int, totalSegments: Int) -> Unit,
         isCancelled: () -> Boolean,
@@ -223,19 +230,49 @@ class HlsDownloadEngine(
         }
 
         try {
-            // Probe URL to inspect stream format
-            val probeRequest = Request.Builder().url(activeUrl).apply {
-                activeHeaders.forEach { (k, v) -> header(k, v) }
-            }.build()
+            // Probe candidate URLs (primary + sibling mirrors) to auto-skip dead 403/404 or HTML pages
+            val candidateUrls = (listOf(activeUrl) + fallbackUrls)
+                .map { it.trim() }
+                .filter { it.startsWith("http://", ignoreCase = true) || it.startsWith("https://", ignoreCase = true) }
+                .distinct()
 
-            val probeResp = client.newCall(probeRequest).execute()
-            if (!probeResp.isSuccessful) {
-                probeResp.close()
-                throw HttpStatusException(probeResp.code)
+            var probeResp: Response? = null
+            var lastProbeError: Exception? = null
+            for (candRawUrl in candidateUrls) {
+                val candUrl = if (candRawUrl == activeUrl) {
+                    candRawUrl
+                } else {
+                    resolveIntermediateUrl(candRawUrl, movieTitle, qualityLabel, audioInfo, activeHeaders)
+                }
+                val probeRequest = Request.Builder().url(candUrl).apply {
+                    activeHeaders.forEach { (k, v) -> header(k, v) }
+                }.build()
+                try {
+                    val resp = client.newCall(probeRequest).execute()
+                    val ct = resp.header("Content-Type").orEmpty().lowercase(Locale.ROOT)
+                    if (resp.isSuccessful && !ct.contains("text/html") && !ct.contains("application/json")) {
+                        activeUrl = candUrl
+                        probeResp = resp
+                        break
+                    }
+                    val badCode = resp.code
+                    resp.close()
+                    lastProbeError = if (!resp.isSuccessful) {
+                        HttpStatusException(badCode)
+                    } else {
+                        IOException("Server returned non-media content ($ct) for $candUrl")
+                    }
+                    Log.w(TAG, "Download mirror failed probe ($badCode / $ct): $candUrl")
+                } catch (e: Exception) {
+                    if (e is CancellationException) throw e
+                    lastProbeError = e
+                    Log.w(TAG, "Download mirror probe error for $candUrl: ${e.message}")
+                }
             }
 
-            val contentType = probeResp.header("Content-Type").orEmpty().lowercase(Locale.ROOT)
-            val contentLength = probeResp.body?.contentLength() ?: -1L
+            val validProbeResp = probeResp ?: throw (lastProbeError ?: IOException("No working download mirrors available"))
+            val contentType = validProbeResp.header("Content-Type").orEmpty().lowercase(Locale.ROOT)
+            val contentLength = validProbeResp.body?.contentLength() ?: -1L
             val cleanPath = activeUrl.substringBefore('?').lowercase(Locale.ROOT)
 
             val isProgressiveHint = cleanPath.endsWith(".mp4") ||
@@ -247,9 +284,9 @@ class HlsDownloadEngine(
                 (contentLength > 5_000_000L && !activeUrl.contains(".m3u8", ignoreCase = true))
 
             val probeBodyText = if (!isProgressiveHint) {
-                probeResp.use { it.body?.string().orEmpty() }
+                validProbeResp.use { it.body?.string().orEmpty() }
             } else {
-                probeResp.close()
+                validProbeResp.close()
                 ""
             }
 

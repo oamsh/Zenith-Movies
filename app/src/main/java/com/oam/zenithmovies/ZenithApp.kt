@@ -13,6 +13,7 @@ import coil.request.CachePolicy
 import com.oam.zenithmovies.core.network.NetworkClient
 import com.oam.zenithmovies.data.remoteconfig.RemoteConfigManager
 import com.oam.zenithmovies.data.repository.AppearancePreferencesManager
+import com.oam.zenithmovies.data.repository.CacheMaintenanceManager
 import com.oam.zenithmovies.data.repository.PerformanceModePolicy
 import com.oam.zenithmovies.data.update.OtaAndConfigSyncWorker
 import com.oam.zenithmovies.streaming.download.HlsDownloadService
@@ -35,6 +36,7 @@ class ZenithApp : Application(), ImageLoaderFactory {
         super.onCreate()
         instance = this
         com.oam.zenithmovies.core.network.AntiCensorshipDns.initFromPreferences(this)
+        runCatching { CacheMaintenanceManager.pruneWebViewStartupCaches(this) }
         com.oam.zenithmovies.core.network.CookieSyncManager.initialize(this)
         com.oam.zenithmovies.streaming.diagnostics.StreamingDiagnostics.init(this)
         com.oam.zenithmovies.data.provider.ProviderCloudSupport.init(this)
@@ -52,6 +54,7 @@ class ZenithApp : Application(), ImageLoaderFactory {
         OtaAndConfigSyncWorker.schedule(this)
         val appearanceMgr = AppearancePreferencesManager.getInstance(this)
         CoroutineScope(SupervisorJob() + Dispatchers.IO).launch {
+            launch { runCatching { CacheMaintenanceManager.pruneSecondaryCaches(this@ZenithApp) } }
             launch { runCatching { com.oam.zenithmovies.data.provider.ProviderCloudSupport.prefetchDynamicUrls() } }
             launch { runCatching { com.oam.zenithmovies.data.provider.OttMirrorStreamResolver.preWarmSessionIfNeeded(this@ZenithApp) } }
             launch { runCatching { remoteProviderSyncMgr.syncProviders(force = true) } }

@@ -14,12 +14,15 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import okhttp3.OkHttpClient
 import java.net.URLEncoder
 import java.security.MessageDigest
 import java.security.SecureRandom
 import java.util.Base64
+import java.util.Collections
 import java.util.Locale
 import java.util.concurrent.TimeUnit
 import javax.crypto.Cipher
@@ -48,31 +51,36 @@ object ZxcStreamProvider {
     private const val VIDSTUCK_RESPONSE_KEY = "33f073c55f6d79123165c2153a4cd578"
 
     // Exact FIELD_MAP from zxcstream.cc module 0x1340f
-    private const val ZXC_F_ID = "a8f31c9e72d64b05f341a3ecb310"
-    private const val ZXC_F_TOKEN = "d5b92e71a4c3348306e9263384c20"
-    private const val ZXC_F_TS = "7c4e91b2d8f5360343ae671285f306"
-    private const val ZXC_F_SRV_TOKEN = "e2a76d4c91b343843506d9c523b8406"
-    private const val ZXC_F_TITLE = "9f3b72d1c6e8534032b9e43c6583f20"
-    private const val ZXC_F_YEAR = "b6d28f41a94c370e3c34a926b310"
-    private const val ZXC_F_SEASON = "3e8a51d347cf94a643e5f7293c410"
-    private const val ZXC_F_EPISODE = "f1c74b3492a806831f5a729b640d"
-    private const val ZXC_F_IMDB = "6d2f91ac534e7ba6334d1f82e3745c10"
-    private const val ZXC_F_PATH = "c8a35f719e20f134a3c6e73429d5310"
-    private const val ZXC_F_MEDIA_TYPE = "2b7e4683433503e19d234a337b548c610"
-    private const val ZXC_F_DATE = "a4d82f61eb7d93af246c8154e720"
+    private const val ZXC_F_ID = "a8f31c9e72d64b0125233a3b1"
+    private const val ZXC_F_TOKEN = "d5b92e71a4c331223096384c20"
+    private const val ZXC_F_TS = "7c4e91b2d8f53603ae12218f306"
+    private const val ZXC_F_SRV_TOKEN = "e2a76d4c91b384d3212c523b8406"
+    private const val ZXC_F_TITLE = "9f3b72d1c6e532923e4123c6583f20"
+    private const val ZXC_F_YEAR = "b6d28f41a947049262b31012"
+    private const val ZXC_F_SEASON = "3e8a51d3cf4e5f722393c41210"
+    private const val ZXC_F_EPISODE = "f1c74b9281f5a7293b640d12"
+    private const val ZXC_F_IMDB = "6d2f9153a334d1f8223e3745c1210"
+    private const val ZXC_F_PATH = "c8a35f7e23a3c6e73429223d531012"
+    private const val ZXC_F_MEDIA_TYPE = "2e44503e19d234a332337b54812c610"
+    private const val ZXC_F_DATE = "a4d821e9f246c8154e7223012"
 
-    // Exact field names from vidstuck.cc chunk 3_fhr0d9wqlg4.js
-    private const val VID_F_ID = "a8f31c9e72d64b0523f3a3b1"
-    private const val VID_F_MEDIA_TYPE = "2e484503e19d234a332337b548c610"
-    private const val VID_F_PATH = "c8a35f7e2f3a3c6e73429223d5310"
-    private const val VID_F_TS = "7c4e91b2d8f53603ae3218f306"
-    private const val VID_F_TOKEN = "e2a76d4c91b3840d32c523b8406"
-    private const val VID_F_TITLE = "9f3b72d1c6e5302923e43c6583f20"
-    private const val VID_F_YEAR = "b6d28f41a9470349262b310"
-    private const val VID_F_SEASON = "3e8a51d3cf44e5f722393c410"
-    private const val VID_F_EPISODE = "f1c74b92881f5a7293b640d"
-    private const val VID_F_DATE = "a4d821e79f246c8154e72230"
-    private const val VID_F_IMDB = "6d2f9153ea334d1f8223e3745c10"
+    // Exact field names from vidstuck.cc player chunk
+    private const val VID_F_ID = "a8f31c9e72d64b0125233a3b1"
+    private const val VID_F_MEDIA_TYPE = "2e44503e19d234a332337b54812c610"
+    private const val VID_F_PATH = "c8a35f7e23a3c6e73429223d531012"
+    private const val VID_F_TS = "7c4e91b2d8f53603ae12218f306"
+    private const val VID_F_TOKEN = "e2a76d4c91b384d3212c523b8406"
+    private const val VID_F_TITLE = "9f3b72d1c6e532923e4123c6583f20"
+    private const val VID_F_YEAR = "b6d28f41a947049262b31012"
+    private const val VID_F_SEASON = "3e8a51d3cf4e5f722393c41210"
+    private const val VID_F_EPISODE = "f1c74b9281f5a7293b640d12"
+    private const val VID_F_DATE = "a4d821e9f246c8154e7223012"
+    private const val VID_F_IMDB = "6d2f9153a334d1f8223e3745c1210"
+
+    private const val VIDSTUCK_TOKEN_PATH = "/backend/techies"
+    private const val VIDSTUCK_BODY_TOKEN_KEY = "terrorblade"
+    private const val VIDSTUCK_MEDIA_ORIGIN_HEADER = "streamgate\u00a0"
+    private const val VIDSTUCK_PLAYER_SOURCE_HEADER = "videngine\u00a0"
 
     private val ZXC_SERVERS = listOf("orion", "ursa", "atlas")
     private val VIDSTUCK_SERVERS = listOf("orion", "ursa", "atlas", "daedalus", "andromeda")
@@ -82,6 +90,24 @@ object ZxcStreamProvider {
         ProviderCloudSupport.sharedProviderClient.newBuilder()
             .connectTimeout(6, TimeUnit.SECONDS)
             .readTimeout(9, TimeUnit.SECONDS)
+            // BridgeInterceptor runs Request.newBuilder() which trims trailing NBSP (\u00a0) from
+            // headers; restore the exact raw Vidstuck handshake headers right before wire transmission.
+            .addNetworkInterceptor { chain ->
+                val req = chain.request()
+                if (req.url.encodedPath.contains("/backend/servers/")) {
+                    val merged = ArrayList<Pair<String, String>>(req.headers.size + 2)
+                    for (i in 0 until req.headers.size) {
+                        merged.add(req.headers.name(i) to req.headers.value(i))
+                    }
+                    merged.add("x-media-origin" to VIDSTUCK_MEDIA_ORIGIN_HEADER)
+                    merged.add("x-player-source" to VIDSTUCK_PLAYER_SOURCE_HEADER)
+                    val restoredHeaders = HlsManifestInspectHelper.buildRawHeaders(merged)
+                    val restoredReq = HlsManifestInspectHelper.buildRawRequest(req.url, req.method, restoredHeaders, req.body)
+                    chain.proceed(restoredReq)
+                } else {
+                    chain.proceed(req)
+                }
+            }
             .build()
     }
 
@@ -319,35 +345,13 @@ object ZxcStreamProvider {
         val releaseDate = "$cleanYear-01-01"
         val cleanTitle = title.trim().ifBlank { "Movie" }
 
-        val (zxcResults, vidResults, fallbackSubs) = coroutineScope {
-            val zxcDef = async {
-                fetchZxcServers(
-                    client = client,
-                    zxcBase = zxcBase,
-                    tmdbId = tmdbId,
-                    mediaType = mediaType,
-                    season = season,
-                    episode = episode,
-                    title = cleanTitle,
-                    year = cleanYear,
-                    date = releaseDate,
-                    imdbId = imdbId
-                )
-            }
-            val vidDef = async {
-                fetchVidstuckServers(
-                    client = client,
-                    vidBase = vidstuckBase,
-                    tmdbId = tmdbId,
-                    mediaType = mediaType,
-                    season = season,
-                    episode = episode,
-                    title = cleanTitle,
-                    year = cleanYear,
-                    date = releaseDate,
-                    imdbId = imdbId
-                )
-            }
+        val seenRawKeys = Collections.synchronizedSet(HashSet<String>())
+        val seenUrls = Collections.synchronizedSet(HashSet<String>())
+        val collected = Collections.synchronizedList(ArrayList<StreamItem>())
+        val discoveredSubs = Collections.synchronizedList(ArrayList<SubtitleItem>())
+        var fetchedSubsFinal: List<SubtitleItem> = emptyList()
+
+        coroutineScope {
             val subDef = async {
                 fetchVidstuckAndVdrkSubtitles(
                     client = client,
@@ -360,58 +364,123 @@ object ZxcStreamProvider {
                     title = cleanTitle,
                     year = cleanYear,
                     date = releaseDate
-                )
+                ).also { fetchedSubsFinal = it }
             }
-            Triple(zxcDef.await(), vidDef.await(), subDef.await())
-        }
 
-        val allEnvelopes = zxcResults + vidResults
-        val combinedSubs = HlsManifestInspectHelper.mergeAndNormalizeSubtitles(
-            *allEnvelopes.map { it.subtitles }.toTypedArray(),
-            fallbackSubs
-        )
-
-        val allRawLinks = allEnvelopes.flatMap { it.links }
-            .distinctBy { link ->
+            fun rawCanonicalKey(link: RawZxcLink): String {
                 val canonicalPath = link.url.substringBefore('?')
                 val isSignedMirror = canonicalPath.endsWith(".mp4", ignoreCase = true) ||
                     canonicalPath.endsWith(".mkv", ignoreCase = true)
-                if (isSignedMirror) {
+                return if (isSignedMirror) {
                     "$canonicalPath|${link.audioCode}|${link.qualityBadge}"
                 } else {
                     link.url
                 }
             }
-        if (allRawLinks.isEmpty()) return@withContext emptyList()
 
-        val verified = coroutineScope {
-            allRawLinks.map { link ->
-                async {
-                    verifyAndBuildStreams(
-                        client = client,
-                        raw = link,
-                        title = cleanTitle,
-                        zxcBase = zxcBase,
-                        vidstuckBase = vidstuckBase,
-                        subs = combinedSubs
-                    )
+            suspend fun processEnvelope(env: ParsedSourceEnvelope) {
+                if (env.subtitles.isNotEmpty()) {
+                    discoveredSubs.addAll(env.subtitles)
                 }
-            }.awaitAll().flatten()
+                val freshLinks = env.links.filter { seenRawKeys.add(rawCanonicalKey(it)) }
+                if (freshLinks.isEmpty()) return
+
+                val externalSubs = withTimeoutOrNull(1_200L) { subDef.await() }.orEmpty()
+                val envSubsSnapshot = synchronized(discoveredSubs) { discoveredSubs.toList() }
+                val combinedSubs = HlsManifestInspectHelper.mergeAndNormalizeSubtitles(
+                    env.subtitles,
+                    envSubsSnapshot,
+                    externalSubs
+                )
+
+                val verified = coroutineScope {
+                    freshLinks.map { link ->
+                        async {
+                            verifyAndBuildStreams(
+                                client = client,
+                                raw = link,
+                                title = cleanTitle,
+                                zxcBase = zxcBase,
+                                vidstuckBase = vidstuckBase,
+                                subs = combinedSubs
+                            )
+                        }
+                    }.awaitAll().flatten()
+                }
+                val sortedBatch = verified.sortedWith(
+                    compareByDescending<StreamItem> { if (it.audioLanguages.contains("hi")) 1 else 0 }
+                        .thenByDescending { ProviderCloudSupport.qualityRank(it.qualityBadge) }
+                        .thenByDescending { if (it.mediaType == StreamMediaType.PROGRESSIVE) 1 else 0 }
+                )
+                for (item in sortedBatch) {
+                    if (seenUrls.add(item.url)) {
+                        collected.add(item)
+                        onStreamFound(item)
+                    }
+                }
+            }
+
+            val scheduleEnvelope: (ParsedSourceEnvelope) -> Unit = { env ->
+                launch { processEnvelope(env) }
+            }
+
+            val zxcJob = launch {
+                fetchZxcServers(
+                    client = client,
+                    zxcBase = zxcBase,
+                    tmdbId = tmdbId,
+                    mediaType = mediaType,
+                    season = season,
+                    episode = episode,
+                    title = cleanTitle,
+                    year = cleanYear,
+                    date = releaseDate,
+                    imdbId = imdbId,
+                    onEnvelope = scheduleEnvelope
+                )
+            }
+            val vidJob = launch {
+                fetchVidstuckServers(
+                    client = client,
+                    vidBase = vidstuckBase,
+                    tmdbId = tmdbId,
+                    mediaType = mediaType,
+                    season = season,
+                    episode = episode,
+                    title = cleanTitle,
+                    year = cleanYear,
+                    date = releaseDate,
+                    imdbId = imdbId,
+                    onEnvelope = scheduleEnvelope
+                )
+            }
+            zxcJob.join()
+            vidJob.join()
         }
 
-        val emitted = ArrayList<StreamItem>()
-        val seenUrls = HashSet<String>()
-        val sorted = verified.sortedWith(
-            compareByDescending<StreamItem> { if (it.audioLanguages.contains("hi")) 1 else 0 }
-                .thenByDescending { ProviderCloudSupport.qualityRank(it.qualityBadge) }
-                .thenByDescending { if (it.mediaType == StreamMediaType.PROGRESSIVE) 1 else 0 }
+        val finalSubsSnapshot = synchronized(discoveredSubs) { discoveredSubs.toList() }
+        val mergedFinalSubs = HlsManifestInspectHelper.mergeAndNormalizeSubtitles(
+            finalSubsSnapshot,
+            fetchedSubsFinal
         )
-        for (item in sorted) {
-            if (seenUrls.add(item.url)) {
-                emitted.add(item)
-                onStreamFound(item)
+        val emitted = synchronized(collected) { collected.toList() }
+            .map { item ->
+                if (mergedFinalSubs.size > item.subtitles.size) {
+                    item.copy(
+                        subtitles = HlsManifestInspectHelper.mergeAndNormalizeSubtitles(
+                            item.subtitles,
+                            mergedFinalSubs
+                        )
+                    )
+                } else {
+                    item
+                }
             }
-        }
+            .sortedWith(
+                compareByDescending<StreamItem> { if (it.audioLanguages.contains("hi")) 1 else 0 }
+                    .thenByDescending { ProviderCloudSupport.qualityRank(it.qualityBadge) }
+                    .thenByDescending { if (it.mediaType == StreamMediaType.PROGRESSIVE) 1 else 0 }
+            )
         if (emitted.isNotEmpty()) {
             Log.i(TAG, "Resolved ${emitted.size} playable stream(s) for tmdb=$tmdbId")
         }
@@ -428,7 +497,8 @@ object ZxcStreamProvider {
         title: String,
         year: String,
         date: String,
-        imdbId: String?
+        imdbId: String?,
+        onEnvelope: (ParsedSourceEnvelope) -> Unit = {}
     ): List<ParsedSourceEnvelope> = coroutineScope {
         val hdrs = mapOf(
             "Referer" to "$zxcBase/player/$mediaType/$tmdbId",
@@ -507,7 +577,7 @@ object ZxcStreamProvider {
         }
 
         val primaries = ZXC_SERVERS.map { srv ->
-            async { queryOne(srv) }
+            async { queryOne(srv)?.also(onEnvelope) }
         }.awaitAll().filterNotNull()
 
         // Follow up on up to 2 high-value audio dubs (Hindi/English/Tamil/Telugu) from Orion/Atlas
@@ -526,7 +596,7 @@ object ZxcStreamProvider {
         val extraDubs = orderedDubs.map { (srvName, dub) ->
             async {
                 val norm = AudioLanguageDetector.normalizeLanguageCode(dub.code)
-                queryOne(srvName, dub.code, AudioLanguageDetector.getDisplayLanguage(norm))
+                queryOne(srvName, dub.code, AudioLanguageDetector.getDisplayLanguage(norm))?.also(onEnvelope)
             }
         }.awaitAll().filterNotNull()
 
@@ -543,11 +613,16 @@ object ZxcStreamProvider {
         title: String,
         year: String,
         date: String,
-        imdbId: String?
+        imdbId: String?,
+        onEnvelope: (ParsedSourceEnvelope) -> Unit = {}
     ): List<ParsedSourceEnvelope> = coroutineScope {
         val hdrs = mapOf(
             "Referer" to "$vidBase/embed/$mediaType/$tmdbId",
             "Origin" to vidBase
+        )
+        val serverHdrs = hdrs + mapOf(
+            "x-media-origin" to VIDSTUCK_MEDIA_ORIGIN_HEADER,
+            "x-player-source" to VIDSTUCK_PLAYER_SOURCE_HEADER
         )
 
         VIDSTUCK_SERVERS.map { srv ->
@@ -565,7 +640,7 @@ object ZxcStreamProvider {
                     addProperty(VID_F_ID, tmdbId.toString())
                     addProperty(VID_F_MEDIA_TYPE, mediaType)
                     addProperty(VID_F_PATH, srv)
-                    addProperty("fuck", cryptoJsEncrypt(fTokenObj.toString(), CRYPTO_PASSPHRASE))
+                    addProperty(VIDSTUCK_BODY_TOKEN_KEY, cryptoJsEncrypt(fTokenObj.toString(), CRYPTO_PASSPHRASE))
                     if (mediaType == "tv") {
                         addProperty(VID_F_SEASON, season.coerceAtLeast(1))
                         addProperty(VID_F_EPISODE, episode.coerceAtLeast(1))
@@ -573,7 +648,7 @@ object ZxcStreamProvider {
                 }
                 val r1 = HlsManifestInspectHelper.executeHttp(
                     client = client,
-                    url = "$vidBase/backend/happynewyear",
+                    url = "$vidBase$VIDSTUCK_TOKEN_PATH",
                     headers = hdrs,
                     timeoutMs = 5_000L,
                     method = "POST",
@@ -608,7 +683,7 @@ object ZxcStreamProvider {
                 val r2 = HlsManifestInspectHelper.executeHttp(
                     client = client,
                     url = "$vidBase/backend/servers/$srv?$q",
-                    headers = hdrs,
+                    headers = serverHdrs,
                     timeoutMs = 6_000L
                 ) ?: return@async null
                 if (r2.code !in 200..299 || r2.body.isBlank()) return@async null
@@ -617,7 +692,7 @@ object ZxcStreamProvider {
                     serverKey = srv,
                     backendHost = vidBase,
                     decryptKey = VIDSTUCK_RESPONSE_KEY
-                )
+                )?.also(onEnvelope)
             }
         }.awaitAll().filterNotNull()
     }
@@ -652,7 +727,7 @@ object ZxcStreamProvider {
                 addProperty(VID_F_ID, tmdbId.toString())
                 addProperty(VID_F_MEDIA_TYPE, mediaType)
                 addProperty(VID_F_PATH, "subtitle")
-                addProperty("fuck", cryptoJsEncrypt(fTokenObj.toString(), CRYPTO_PASSPHRASE))
+                addProperty(VIDSTUCK_BODY_TOKEN_KEY, cryptoJsEncrypt(fTokenObj.toString(), CRYPTO_PASSPHRASE))
                 if (isTv) {
                     addProperty(VID_F_SEASON, season.coerceAtLeast(1))
                     addProperty(VID_F_EPISODE, episode.coerceAtLeast(1))
@@ -660,7 +735,7 @@ object ZxcStreamProvider {
             }
             val r1 = HlsManifestInspectHelper.executeHttp(
                 client = client,
-                url = "$vidBase/backend/happynewyear",
+                url = "$vidBase$VIDSTUCK_TOKEN_PATH",
                 headers = hdrs,
                 timeoutMs = 4_000L,
                 method = "POST",

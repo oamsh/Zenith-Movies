@@ -91,6 +91,21 @@ fun ServerSelectionDialog(
     onDismiss: () -> Unit
 ) {
     val context = LocalContext.current
+    val zenithColors = ZenithTheme.colors
+    val isDark = zenithColors.isDark
+    val modalTextPrimary = if (isDark) Color.White else zenithColors.textPrimary
+    val modalTextSecondary = if (isDark) Color(0xFFA8A8BE) else zenithColors.textSecondary
+    val modalDivider = if (isDark) Color.White.copy(alpha = 0.14f) else zenithColors.divider
+    val modalBadgeBg = if (isDark) Color.White.copy(alpha = 0.16f) else zenithColors.surfaceVariant
+    val modalSelectedAccent = if (isDark) Color.White else zenithColors.accent
+    val modalSelectedTint = if (isDark) {
+        Color.White.copy(alpha = 0.16f)
+    } else {
+        androidx.compose.ui.graphics.lerp(zenithColors.accent, Color.White, 0.85f).copy(alpha = 0.92f)
+    }
+    val modalSelectedBorder = if (isDark) Color.White.copy(alpha = 0.88f) else zenithColors.accent.copy(alpha = 0.88f)
+    val closeSurfaceTint = if (isDark) Color(0xFF1C1E2B).copy(alpha = 0.56f) else zenithColors.glassSurfaceTint
+    val closeFallbackTint = if (isDark) Color(0xFF1C1E2B).copy(alpha = 0.88f) else zenithColors.glassFallbackTint
     val formattedLabels = remember(streams) {
         com.oam.zenithmovies.streaming.player.ServerLabelFormatter.formatLabels(streams)
     }
@@ -115,7 +130,7 @@ fun ServerSelectionDialog(
                     Text(
                         text = "Server",
                         fontWeight = FontWeight.ExtraBold,
-                        color = Color.White,
+                        color = modalTextPrimary,
                         fontSize = 17.sp,
                         textAlign = TextAlign.Center,
                         modifier = Modifier
@@ -137,9 +152,9 @@ fun ServerSelectionDialog(
                                 backdrop = innerBackdrop,
                                 shape = RoundedCornerShape(12.dp),
                                 isSelected = isSelected,
-                                accentColor = Color.White,
-                                selectedTint = Color.White.copy(alpha = 0.16f),
-                                selectedBorderColor = Color.White.copy(alpha = 0.88f),
+                                accentColor = modalSelectedAccent,
+                                selectedTint = modalSelectedTint,
+                                selectedBorderColor = modalSelectedBorder,
                                 onClick = {
                                     ZenithHaptics.click(context, isPlayer = true)
                                     onSelectStream(stream)
@@ -156,14 +171,14 @@ fun ServerSelectionDialog(
                                     Icon(
                                         imageVector = Icons.Default.Dns,
                                         contentDescription = null,
-                                        tint = if (isSelected) Color.White else Color(0xFFB8B8CA),
+                                        tint = if (isSelected) modalSelectedAccent else if (isDark) Color(0xFFB8B8CA) else zenithColors.textSecondary,
                                         modifier = Modifier.size(20.dp)
                                     )
                                     Spacer(modifier = Modifier.width(12.dp))
                                     Column(modifier = Modifier.weight(1f)) {
                                         Text(
                                             text = formatted?.title ?: stream.serverName,
-                                            color = Color.White,
+                                            color = modalTextPrimary,
                                             fontSize = 14.sp,
                                             fontWeight = if (isSelected) FontWeight.Bold else FontWeight.SemiBold,
                                             maxLines = 1,
@@ -173,7 +188,7 @@ fun ServerSelectionDialog(
                                         if (detail.isNotBlank()) {
                                             Text(
                                                 text = detail,
-                                                color = Color(0xFFA8A8BE),
+                                                color = modalTextSecondary,
                                                 fontSize = 11.sp,
                                                 maxLines = 1,
                                                 overflow = TextOverflow.Ellipsis
@@ -182,18 +197,19 @@ fun ServerSelectionDialog(
                                     }
                                     val badge = formatted?.qualityBadge ?: stream.qualityBadge.trim()
                                     if (badge.isNotBlank() && !badge.equals("HD", ignoreCase = true)) {
+                                        val is4kBadge = badge.equals("4K", true) || badge.contains("2160")
                                         Surface(
                                             shape = RoundedCornerShape(6.dp),
-                                            color = if (badge.equals("4K", true) || badge.contains("2160")) {
-                                                com.oam.zenithmovies.ui.theme.ZenithTheme.colors.accent.copy(alpha = 0.28f)
+                                            color = if (is4kBadge) {
+                                                zenithColors.accent.copy(alpha = if (isDark) 0.28f else 0.16f)
                                             } else {
-                                                Color.White.copy(alpha = 0.14f)
+                                                modalBadgeBg
                                             },
                                             modifier = Modifier.padding(start = 6.dp, end = if (isSelected) 8.dp else 0.dp)
                                         ) {
                                             Text(
                                                 text = badge,
-                                                color = Color.White,
+                                                color = if (is4kBadge && !isDark) zenithColors.accent else modalTextPrimary,
                                                 fontSize = 10.5.sp,
                                                 fontWeight = FontWeight.Bold,
                                                 modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
@@ -204,7 +220,7 @@ fun ServerSelectionDialog(
                                         Icon(
                                             imageVector = Icons.Default.CheckCircle,
                                             contentDescription = "Selected",
-                                            tint = Color.White,
+                                            tint = modalSelectedAccent,
                                             modifier = Modifier.size(20.dp)
                                         )
                                     }
@@ -218,7 +234,7 @@ fun ServerSelectionDialog(
                         modifier = Modifier
                             .fillMaxWidth()
                             .height(1.dp)
-                            .background(Color.White.copy(alpha = 0.12f))
+                            .background(modalDivider)
                     )
                     Spacer(modifier = Modifier.height(8.dp))
 
@@ -248,13 +264,13 @@ fun ServerSelectionDialog(
                                     Icon(
                                         imageVector = Icons.AutoMirrored.Filled.OpenInNew,
                                         contentDescription = null,
-                                        tint = Color.White,
+                                        tint = modalTextPrimary,
                                         modifier = Modifier.size(16.dp)
                                     )
                                     Spacer(modifier = Modifier.width(6.dp))
                                     Text(
                                         text = "External Player",
-                                        color = Color.White,
+                                        color = modalTextPrimary,
                                         fontSize = 12.sp,
                                         fontWeight = FontWeight.SemiBold,
                                         maxLines = 1,
@@ -285,13 +301,13 @@ fun ServerSelectionDialog(
                                 Icon(
                                     imageVector = Icons.Default.Folder,
                                     contentDescription = null,
-                                    tint = Color.White,
+                                    tint = modalTextPrimary,
                                     modifier = Modifier.size(16.dp)
                                 )
                                 Spacer(modifier = Modifier.width(6.dp))
                                 Text(
                                     text = "Local Video",
-                                    color = Color.White,
+                                    color = modalTextPrimary,
                                     fontSize = 12.sp,
                                     fontWeight = FontWeight.SemiBold,
                                     maxLines = 1,
@@ -308,7 +324,7 @@ fun ServerSelectionDialog(
                         .padding(horizontal = 10.dp)
                         .width(1.dp)
                         .fillMaxHeight()
-                        .background(Color.White.copy(alpha = 0.14f))
+                        .background(modalDivider)
                 )
 
                 // RIGHT COLUMN: Quality
@@ -320,7 +336,7 @@ fun ServerSelectionDialog(
                     Text(
                         text = "Quality",
                         fontWeight = FontWeight.ExtraBold,
-                        color = Color.White,
+                        color = modalTextPrimary,
                         fontSize = 17.sp,
                         textAlign = TextAlign.Center,
                         modifier = Modifier.fillMaxWidth()
@@ -363,7 +379,7 @@ fun ServerSelectionDialog(
 
                     Text(
                         text = subtitleText,
-                        color = Color(0xFFA8A8BE),
+                        color = modalTextSecondary,
                         fontSize = 11.sp,
                         textAlign = TextAlign.Center,
                         modifier = Modifier
@@ -408,9 +424,9 @@ fun ServerSelectionDialog(
                                     backdrop = innerBackdrop,
                                     shape = RoundedCornerShape(12.dp),
                                     isSelected = isSelected,
-                                    accentColor = Color.White,
-                                    selectedTint = Color.White.copy(alpha = 0.16f),
-                                    selectedBorderColor = Color.White.copy(alpha = 0.88f),
+                                    accentColor = modalSelectedAccent,
+                                    selectedTint = modalSelectedTint,
+                                    selectedBorderColor = modalSelectedBorder,
                                     onClick = {
                                         ZenithHaptics.tick(context, isNav = false)
                                         (onSelectQualityStream ?: onSelectStream)(option)
@@ -426,12 +442,12 @@ fun ServerSelectionDialog(
                                     ) {
                                         Surface(
                                             shape = RoundedCornerShape(6.dp),
-                                            color = Color.White.copy(alpha = 0.16f),
+                                            color = modalBadgeBg,
                                             modifier = Modifier.padding(end = 12.dp)
                                         ) {
                                             Text(
                                                 text = pillTag,
-                                                color = Color.White,
+                                                color = modalTextPrimary,
                                                 fontWeight = FontWeight.Bold,
                                                 fontSize = 11.sp,
                                                 modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
@@ -440,13 +456,13 @@ fun ServerSelectionDialog(
                                         Column(modifier = Modifier.weight(1f)) {
                                             Text(
                                                 text = qLabel,
-                                                color = Color.White,
+                                                color = modalTextPrimary,
                                                 fontSize = 14.sp,
                                                 fontWeight = if (isSelected) FontWeight.Bold else FontWeight.SemiBold
                                             )
                                             Text(
                                                 text = subMeta,
-                                                color = Color(0xFFA8A8BE),
+                                                color = modalTextSecondary,
                                                 fontSize = 11.sp
                                             )
                                         }
@@ -454,7 +470,7 @@ fun ServerSelectionDialog(
                                             Icon(
                                                 imageVector = Icons.Default.CheckCircle,
                                                 contentDescription = "Selected",
-                                                tint = Color.White,
+                                                tint = modalSelectedAccent,
                                                 modifier = Modifier.size(20.dp)
                                             )
                                         }
@@ -476,9 +492,9 @@ fun ServerSelectionDialog(
                                     backdrop = innerBackdrop,
                                     shape = RoundedCornerShape(12.dp),
                                     isSelected = true,
-                                    accentColor = Color.White,
-                                    selectedTint = Color.White.copy(alpha = 0.16f),
-                                    selectedBorderColor = Color.White.copy(alpha = 0.88f),
+                                    accentColor = modalSelectedAccent,
+                                    selectedTint = modalSelectedTint,
+                                    selectedBorderColor = modalSelectedBorder,
                                     modifier = Modifier.fillMaxWidth()
                                 ) {
                                     Row(
@@ -489,12 +505,12 @@ fun ServerSelectionDialog(
                                     ) {
                                         Surface(
                                             shape = RoundedCornerShape(6.dp),
-                                            color = Color.White.copy(alpha = 0.16f),
+                                            color = modalBadgeBg,
                                             modifier = Modifier.padding(end = 12.dp)
                                         ) {
                                             Text(
                                                 text = if (qBadge.contains("4K", true) || qBadge.contains("2160")) "UHD" else "HD",
-                                                color = Color.White,
+                                                color = modalTextPrimary,
                                                 fontWeight = FontWeight.Bold,
                                                 fontSize = 11.sp,
                                                 modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
@@ -503,20 +519,20 @@ fun ServerSelectionDialog(
                                         Column(modifier = Modifier.weight(1f)) {
                                             Text(
                                                 text = qBadge,
-                                                color = Color.White,
+                                                color = modalTextPrimary,
                                                 fontSize = 14.sp,
                                                 fontWeight = FontWeight.Bold
                                             )
                                             Text(
                                                 text = metaText.ifBlank { "Direct high-speed cloud stream" },
-                                                color = Color(0xFFA8A8BE),
+                                                color = modalTextSecondary,
                                                 fontSize = 11.sp
                                             )
                                         }
                                         Icon(
                                             imageVector = Icons.Default.CheckCircle,
                                             contentDescription = "Selected",
-                                            tint = Color.White,
+                                            tint = modalSelectedAccent,
                                             modifier = Modifier.size(20.dp)
                                         )
                                     }
@@ -530,9 +546,9 @@ fun ServerSelectionDialog(
                                         backdrop = innerBackdrop,
                                         shape = RoundedCornerShape(12.dp),
                                         isSelected = isAuto,
-                                        accentColor = Color.White,
-                                        selectedTint = Color.White.copy(alpha = 0.16f),
-                                        selectedBorderColor = Color.White.copy(alpha = 0.88f),
+                                        accentColor = modalSelectedAccent,
+                                        selectedTint = modalSelectedTint,
+                                        selectedBorderColor = modalSelectedBorder,
                                         onClick = {
                                             ZenithHaptics.tick(context, isNav = false)
                                             onSelectQuality(-1)
@@ -549,20 +565,20 @@ fun ServerSelectionDialog(
                                             Icon(
                                                 imageVector = Icons.Default.HighQuality,
                                                 contentDescription = null,
-                                                tint = Color.White,
+                                                tint = modalTextPrimary,
                                                 modifier = Modifier.size(20.dp)
                                             )
                                             Spacer(modifier = Modifier.width(12.dp))
                                             Column(modifier = Modifier.weight(1f)) {
                                                 Text(
                                                     text = "Auto",
-                                                    color = Color.White,
+                                                    color = modalTextPrimary,
                                                     fontSize = 14.sp,
                                                     fontWeight = if (isAuto) FontWeight.Bold else FontWeight.SemiBold
                                                 )
                                                 Text(
                                                     text = "Adaptive bitrate",
-                                                    color = Color(0xFFA8A8BE),
+                                                    color = modalTextSecondary,
                                                     fontSize = 11.sp
                                                 )
                                             }
@@ -570,7 +586,7 @@ fun ServerSelectionDialog(
                                                 Icon(
                                                     imageVector = Icons.Default.CheckCircle,
                                                     contentDescription = "Selected",
-                                                    tint = Color.White,
+                                                    tint = modalSelectedAccent,
                                                     modifier = Modifier.size(20.dp)
                                                 )
                                             }
@@ -590,9 +606,9 @@ fun ServerSelectionDialog(
                                     backdrop = innerBackdrop,
                                     shape = RoundedCornerShape(12.dp),
                                     isSelected = isSelected,
-                                    accentColor = Color.White,
-                                    selectedTint = Color.White.copy(alpha = 0.16f),
-                                    selectedBorderColor = Color.White.copy(alpha = 0.88f),
+                                    accentColor = modalSelectedAccent,
+                                    selectedTint = modalSelectedTint,
+                                    selectedBorderColor = modalSelectedBorder,
                                     onClick = {
                                         ZenithHaptics.tick(context, isNav = false)
                                         onSelectQuality(quality.index)
@@ -608,12 +624,12 @@ fun ServerSelectionDialog(
                                     ) {
                                         Surface(
                                             shape = RoundedCornerShape(6.dp),
-                                            color = Color.White.copy(alpha = 0.16f),
+                                            color = modalBadgeBg,
                                             modifier = Modifier.padding(end = 12.dp)
                                         ) {
                                             Text(
                                                 text = "HD",
-                                                color = Color.White,
+                                                color = modalTextPrimary,
                                                 fontWeight = FontWeight.Bold,
                                                 fontSize = 11.sp,
                                                 modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
@@ -622,14 +638,14 @@ fun ServerSelectionDialog(
                                         Column(modifier = Modifier.weight(1f)) {
                                             Text(
                                                 text = quality.label,
-                                                color = Color.White,
+                                                color = modalTextPrimary,
                                                 fontSize = 14.sp,
                                                 fontWeight = if (isSelected) FontWeight.Bold else FontWeight.SemiBold
                                             )
                                             if (metaText.isNotBlank()) {
                                                 Text(
                                                     text = metaText,
-                                                    color = Color(0xFFA8A8BE),
+                                                    color = modalTextSecondary,
                                                     fontSize = 11.sp
                                                 )
                                             }
@@ -638,7 +654,7 @@ fun ServerSelectionDialog(
                                             Icon(
                                                 imageVector = Icons.Default.CheckCircle,
                                                 contentDescription = "Selected",
-                                                tint = Color.White,
+                                                tint = modalSelectedAccent,
                                                 modifier = Modifier.size(20.dp)
                                             )
                                         }
@@ -660,8 +676,9 @@ fun ServerSelectionDialog(
                 },
                 size = 30.dp,
                 iconSize = 16.dp,
-                surfaceTint = Color(0xFF1C1E2B).copy(alpha = 0.56f),
-                fallbackTint = Color(0xFF1C1E2B).copy(alpha = 0.88f),
+                tint = modalTextPrimary,
+                surfaceTint = closeSurfaceTint,
+                fallbackTint = closeFallbackTint,
                 modifier = Modifier
                     .align(Alignment.TopEnd)
                     .padding(10.dp)
@@ -699,6 +716,10 @@ fun VideoQualityDialog(
     onDismiss: () -> Unit
 ) {
     val context = LocalContext.current
+    val zenithColors = ZenithTheme.colors
+    val isDark = zenithColors.isDark
+    val modalTextPrimary = if (isDark) Color.White else zenithColors.textPrimary
+    val modalTextSecondary = if (isDark) Color(0xFFA6A6B8) else zenithColors.textSecondary
 
     LiquidGlassModalOverlay(
         backdrop = backdrop,
@@ -725,7 +746,7 @@ fun VideoQualityDialog(
                     Text(
                         text = "Video Quality",
                         fontWeight = FontWeight.Bold,
-                        color = Color.White,
+                        color = modalTextPrimary,
                         fontSize = 18.sp
                     )
                 }
@@ -740,8 +761,9 @@ fun VideoQualityDialog(
                     },
                     size = 32.dp,
                     iconSize = 18.dp,
-                    surfaceTint = Color(0xFF1C1E2B).copy(alpha = 0.56f),
-                    fallbackTint = Color(0xFF1C1E2B).copy(alpha = 0.88f),
+                    tint = modalTextPrimary,
+                    surfaceTint = if (isDark) Color(0xFF1C1E2B).copy(alpha = 0.56f) else zenithColors.glassSurfaceTint,
+                    fallbackTint = if (isDark) Color(0xFF1C1E2B).copy(alpha = 0.88f) else zenithColors.glassFallbackTint,
                     modifier = Modifier.align(Alignment.CenterEnd)
                 )
             }
@@ -768,7 +790,7 @@ fun VideoQualityDialog(
                         ) {
                             Text(
                                 text = "Auto (Adaptive)",
-                                color = Color(0xFFB4B4C6),
+                                color = modalTextSecondary,
                                 fontSize = 15.sp
                             )
                         }
@@ -808,14 +830,14 @@ fun VideoQualityDialog(
                                 Column(modifier = Modifier.weight(1f)) {
                                     Text(
                                         text = quality.label,
-                                        color = if (isSelected) Color.White else Color(0xFFE0E0EA),
+                                        color = if (isSelected) modalTextPrimary else if (isDark) Color(0xFFE0E0EA) else zenithColors.textPrimary,
                                         fontSize = 15.sp,
                                         fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium
                                     )
                                     if (meta.isNotBlank()) {
                                         Text(
                                             text = meta,
-                                            color = Color(0xFFA6A6B8),
+                                            color = modalTextSecondary,
                                             fontSize = 12.sp
                                         )
                                     }
@@ -851,6 +873,12 @@ fun AudioTrackDialog(
     onDismiss: () -> Unit
 ) {
     val context = LocalContext.current
+    val zenithColors = ZenithTheme.colors
+    val isDark = zenithColors.isDark
+    val modalTextPrimary = if (isDark) Color.White else zenithColors.textPrimary
+    val modalTextSecondary = if (isDark) Color(0xFF9E9EB2) else zenithColors.textSecondary
+    val stepButtonSurfaceTint = if (isDark) Color(0xFF282A3B).copy(alpha = 0.56f) else zenithColors.chipUnselected
+    val stepButtonFallbackTint = if (isDark) Color(0xFF343438) else zenithColors.surfaceVariant
     val configuration = LocalConfiguration.current
     val isLandscape = configuration.orientation == Configuration.ORIENTATION_LANDSCAPE
     val trackListMaxHeight = if (isLandscape) 180.dp else 260.dp
@@ -870,7 +898,7 @@ fun AudioTrackDialog(
             Box(modifier = Modifier.fillMaxWidth()) {
                 Text(
                     text = "Audio",
-                    color = Color.White,
+                    color = modalTextPrimary,
                     fontSize = 18.sp,
                     fontWeight = FontWeight.Bold,
                     textAlign = TextAlign.Center,
@@ -887,8 +915,9 @@ fun AudioTrackDialog(
                     },
                     size = 32.dp,
                     iconSize = 18.dp,
-                    surfaceTint = Color(0xFF1C1E2B).copy(alpha = 0.56f),
-                    fallbackTint = Color(0xFF1C1E2B).copy(alpha = 0.88f),
+                    tint = modalTextPrimary,
+                    surfaceTint = if (isDark) Color(0xFF1C1E2B).copy(alpha = 0.56f) else zenithColors.glassSurfaceTint,
+                    fallbackTint = if (isDark) Color(0xFF1C1E2B).copy(alpha = 0.88f) else zenithColors.glassFallbackTint,
                     modifier = Modifier.align(Alignment.CenterEnd)
                 )
             }
@@ -910,14 +939,14 @@ fun AudioTrackDialog(
                     Icon(
                         imageVector = Icons.Default.AccessTime,
                         contentDescription = null,
-                        tint = Color(0xFFC0C0D0),
+                        tint = if (isDark) Color(0xFFC0C0D0) else zenithColors.textSecondary,
                         modifier = Modifier.size(20.dp)
                     )
                     Spacer(modifier = Modifier.width(12.dp))
                     Column(modifier = Modifier.weight(1f)) {
                         Text(
                             text = "Audio delay",
-                            color = Color.White,
+                            color = modalTextPrimary,
                             fontSize = 15.sp,
                             fontWeight = FontWeight.SemiBold
                         )
@@ -928,7 +957,7 @@ fun AudioTrackDialog(
                         }
                         Text(
                             text = delayStatus,
-                            color = if (audioDelayMs == 0L) Color(0xFF9E9EB2) else Color(0xFFFFCA28),
+                            color = if (audioDelayMs == 0L) modalTextSecondary else if (isDark) Color(0xFFFFCA28) else Color(0xFFB45309),
                             fontSize = 12.sp
                         )
                     }
@@ -943,14 +972,15 @@ fun AudioTrackDialog(
                         },
                         size = 34.dp,
                         iconSize = 16.dp,
-                        surfaceTint = Color(0xFF282A3B).copy(alpha = 0.56f),
-                        fallbackTint = Color(0xFF343438)
+                        tint = modalTextPrimary,
+                        surfaceTint = stepButtonSurfaceTint,
+                        fallbackTint = stepButtonFallbackTint
                     )
 
                     val delayText = String.format(Locale.US, "%.2fs", Math.abs(audioDelayMs) / 1000f)
                     Text(
                         text = if (audioDelayMs < 0) "-$delayText" else delayText,
-                        color = Color.White,
+                        color = modalTextPrimary,
                         fontSize = 14.sp,
                         fontWeight = FontWeight.Bold,
                         textAlign = TextAlign.Center,
@@ -967,8 +997,9 @@ fun AudioTrackDialog(
                         },
                         size = 34.dp,
                         iconSize = 16.dp,
-                        surfaceTint = Color(0xFF282A3B).copy(alpha = 0.56f),
-                        fallbackTint = Color(0xFF343438)
+                        tint = modalTextPrimary,
+                        surfaceTint = stepButtonSurfaceTint,
+                        fallbackTint = stepButtonFallbackTint
                     )
 
                     if (audioDelayMs != 0L) {
@@ -981,13 +1012,13 @@ fun AudioTrackDialog(
                             },
                             shape = RoundedCornerShape(8.dp),
                             isPrimaryGlass = true,
-                            surfaceTint = Color(0xFF281F4D).copy(alpha = 0.56f),
-                            fallbackTint = Color(0xFF281F4D).copy(alpha = 0.90f),
+                            surfaceTint = if (isDark) Color(0xFF281F4D).copy(alpha = 0.56f) else zenithColors.accent,
+                            fallbackTint = if (isDark) Color(0xFF281F4D).copy(alpha = 0.90f) else zenithColors.accent,
                             contentPadding = PaddingValues(horizontal = 8.dp, vertical = 5.dp)
                         ) {
                             Text(
                                 text = "Reset",
-                                color = lerp(ZenithTheme.colors.accent, Color.White, 0.72f),
+                                color = if (isDark) lerp(ZenithTheme.colors.accent, Color.White, 0.72f) else zenithColors.onAccent,
                                 fontSize = 11.5.sp,
                                 fontWeight = FontWeight.SemiBold
                             )
@@ -1013,7 +1044,7 @@ fun AudioTrackDialog(
                     ) {
                         Text(
                             text = "Default Audio (Stereo)",
-                            color = Color(0xFFB4B4C6),
+                            color = modalTextSecondary,
                             fontSize = 14.sp
                         )
                     }
@@ -1048,7 +1079,7 @@ fun AudioTrackDialog(
                                 Icon(
                                     imageVector = Icons.Default.GraphicEq,
                                     contentDescription = null,
-                                    tint = if (isSelected) PlayerTrackPurple else Color.White,
+                                    tint = if (isSelected) PlayerTrackPurple else modalTextPrimary,
                                     modifier = Modifier.size(22.dp)
                                 )
                                 Spacer(modifier = Modifier.width(14.dp))
@@ -1072,7 +1103,7 @@ fun AudioTrackDialog(
                                     }
                                     Text(
                                         text = displayLang,
-                                        color = Color.White,
+                                        color = modalTextPrimary,
                                         fontSize = 15.sp,
                                         fontWeight = FontWeight.Bold
                                     )
@@ -1084,28 +1115,28 @@ fun AudioTrackDialog(
                                         val langBadge = cleanLangCode.uppercase().takeIf { it.any { c -> c.isLetter() } && it != "UND" } ?: "ENG"
                                         AudioBadge(
                                             text = langBadge,
-                                            bgColor = Color(0xFF38384A).copy(alpha = 0.80f),
-                                            textColor = Color(0xFFC8C8EE)
+                                            bgColor = if (isDark) Color(0xFF38384A).copy(alpha = 0.80f) else zenithColors.surfaceVariant,
+                                            textColor = if (isDark) Color(0xFFC8C8EE) else zenithColors.textPrimary
                                         )
                                         if (track.codecLabel.isNotBlank()) {
                                             AudioBadge(
                                                 text = track.codecLabel,
-                                                bgColor = Color(0xFF2E3D4F).copy(alpha = 0.80f),
-                                                textColor = Color(0xFF64B5F6)
+                                                bgColor = if (isDark) Color(0xFF2E3D4F).copy(alpha = 0.80f) else Color(0xFFE0ECFF),
+                                                textColor = if (isDark) Color(0xFF64B5F6) else Color(0xFF1D4ED8)
                                             )
                                         }
                                         if (track.channelLayout.isNotBlank()) {
                                             AudioBadge(
                                                 text = track.channelLayout,
-                                                bgColor = Color(0xFF2E453B).copy(alpha = 0.80f),
-                                                textColor = Color(0xFF81C784)
+                                                bgColor = if (isDark) Color(0xFF2E453B).copy(alpha = 0.80f) else Color(0xFFDDF5E8),
+                                                textColor = if (isDark) Color(0xFF81C784) else Color(0xFF15803D)
                                             )
                                         }
                                         if (track.bitrateText.isNotBlank()) {
                                             AudioBadge(
                                                 text = track.bitrateText,
-                                                bgColor = Color(0xFF3B334A).copy(alpha = 0.80f),
-                                                textColor = Color(0xFFCE93D8)
+                                                bgColor = if (isDark) Color(0xFF3B334A).copy(alpha = 0.80f) else Color(0xFFF3E8FF),
+                                                textColor = if (isDark) Color(0xFFCE93D8) else Color(0xFF7E22CE)
                                             )
                                         }
                                     }
@@ -1129,12 +1160,13 @@ fun AudioTrackDialog(
             // If currently playing a single-audio track but other resolved servers have multi-audio/Hindi
             val otherMultiServers = allStreams.filter { it.isMultiAudio || it.audioLanguages.contains("hi") || it.audioLanguages.size > 1 }
             if (tracks.size <= 1 && otherMultiServers.isNotEmpty()) {
+                val infoAccent = if (isDark) Color(0xFF00E5FF) else Color(0xFF0284C7)
                 Spacer(modifier = Modifier.height(14.dp))
                 LiquidGlassCardItem(
                     backdrop = innerBackdrop,
                     shape = RoundedCornerShape(12.dp),
-                    defaultTint = Color(0xFF162838).copy(alpha = 0.54f),
-                    defaultBorderColor = Color(0xFF00E5FF).copy(alpha = 0.42f),
+                    defaultTint = if (isDark) Color(0xFF162838).copy(alpha = 0.54f) else Color(0xFFE0F2FE).copy(alpha = 0.88f),
+                    defaultBorderColor = infoAccent.copy(alpha = 0.52f),
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     Column(
@@ -1146,13 +1178,13 @@ fun AudioTrackDialog(
                             Icon(
                                 imageVector = Icons.Default.Language,
                                 contentDescription = null,
-                                tint = Color(0xFF00E5FF),
+                                tint = infoAccent,
                                 modifier = Modifier.size(18.dp)
                             )
                             Spacer(modifier = Modifier.width(8.dp))
                             Text(
                                 text = "Dual-Audio / Regional Audio Available",
-                                color = Color.White,
+                                color = modalTextPrimary,
                                 fontSize = 13.sp,
                                 fontWeight = FontWeight.Bold
                             )
@@ -1160,7 +1192,7 @@ fun AudioTrackDialog(
                         Spacer(modifier = Modifier.height(4.dp))
                         Text(
                             text = "Other servers offer multi-audio streams (e.g. Hindi + English). Switch servers to enjoy regional audio.",
-                            color = Color(0xFFA8BED2),
+                            color = if (isDark) Color(0xFFA8BED2) else Color(0xFF334155),
                             fontSize = 11.sp,
                             lineHeight = 15.sp
                         )
@@ -1168,8 +1200,8 @@ fun AudioTrackDialog(
                         LiquidGlassCardItem(
                             backdrop = innerBackdrop,
                             shape = RoundedCornerShape(9.dp),
-                            defaultTint = Color(0xFF00E5FF).copy(alpha = 0.16f),
-                            defaultBorderColor = Color(0xFF00E5FF).copy(alpha = 0.72f),
+                            defaultTint = infoAccent.copy(alpha = 0.16f),
+                            defaultBorderColor = infoAccent.copy(alpha = 0.72f),
                             onClick = {
                                 onDismiss()
                                 onSwitchServer()
@@ -1186,13 +1218,13 @@ fun AudioTrackDialog(
                                 Icon(
                                     imageVector = Icons.Default.Dns,
                                     contentDescription = null,
-                                    tint = Color(0xFF00E5FF),
+                                    tint = infoAccent,
                                     modifier = Modifier.size(14.dp)
                                 )
                                 Spacer(modifier = Modifier.width(6.dp))
                                 Text(
                                     text = "Switch to Multi-Audio Server (${otherMultiServers.size} available)",
-                                    color = Color(0xFF00E5FF),
+                                    color = infoAccent,
                                     fontSize = 12.sp,
                                     fontWeight = FontWeight.SemiBold
                                 )
@@ -1234,13 +1266,24 @@ private fun SubtitleMenuRow(
     backdrop: Backdrop,
     onPress: () -> Unit
 ) {
+    val zenithColors = ZenithTheme.colors
+    val isDark = zenithColors.isDark
+    val rowTextPrimary = if (isDark) Color.White else zenithColors.textPrimary
+    val rowTextSecondary = if (isDark) Color.White.copy(alpha = 0.62f) else zenithColors.textSecondary
+    val selectedAccent = if (isDark) Color.White else zenithColors.accent
+    val selectedTint = if (isDark) {
+        Color.White.copy(alpha = 0.16f)
+    } else {
+        androidx.compose.ui.graphics.lerp(zenithColors.accent, Color.White, 0.85f).copy(alpha = 0.92f)
+    }
+    val selectedBorder = if (isDark) Color.White.copy(alpha = 0.88f) else zenithColors.accent.copy(alpha = 0.88f)
     LiquidGlassCardItem(
         backdrop = backdrop,
         shape = RoundedCornerShape(12.dp),
         isSelected = selected,
-        accentColor = Color.White,
-        selectedTint = Color.White.copy(alpha = 0.16f),
-        selectedBorderColor = Color.White.copy(alpha = 0.88f),
+        accentColor = selectedAccent,
+        selectedTint = selectedTint,
+        selectedBorderColor = selectedBorder,
         onClick = onPress,
         modifier = Modifier
             .fillMaxWidth()
@@ -1256,7 +1299,7 @@ private fun SubtitleMenuRow(
                 Icon(
                     imageVector = icon,
                     contentDescription = null,
-                    tint = if (selected) Color.White else Color.White.copy(alpha = 0.80f),
+                    tint = if (selected) selectedAccent else rowTextPrimary.copy(alpha = 0.80f),
                     modifier = Modifier.size(21.dp)
                 )
                 Spacer(modifier = Modifier.width(12.dp))
@@ -1264,7 +1307,7 @@ private fun SubtitleMenuRow(
             Column(modifier = Modifier.weight(1f)) {
                 Text(
                     text = title,
-                    color = Color.White,
+                    color = rowTextPrimary,
                     fontSize = 15.sp,
                     fontWeight = FontWeight.SemiBold,
                     maxLines = 1,
@@ -1274,7 +1317,7 @@ private fun SubtitleMenuRow(
                     Spacer(modifier = Modifier.height(2.dp))
                     Text(
                         text = detail,
-                        color = Color.White.copy(alpha = 0.62f),
+                        color = rowTextSecondary,
                         fontSize = 12.sp,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
@@ -1286,7 +1329,7 @@ private fun SubtitleMenuRow(
                 Icon(
                     imageVector = Icons.Default.CheckCircle,
                     contentDescription = "Selected",
-                    tint = Color.White,
+                    tint = selectedAccent,
                     modifier = Modifier.size(22.dp)
                 )
             }
@@ -1315,6 +1358,12 @@ fun SubtitleTrackDialog(
     onDismiss: () -> Unit
 ) {
     val context = LocalContext.current
+    val zenithColors = ZenithTheme.colors
+    val isDark = zenithColors.isDark
+    val modalTextPrimary = if (isDark) Color.White else zenithColors.textPrimary
+    val stepButtonSurfaceTint = if (isDark) Color(0xFF282A3B).copy(alpha = 0.56f) else zenithColors.chipUnselected
+    val stepButtonFallbackTint = if (isDark) Color(0xFF343438) else zenithColors.surfaceVariant
+    val stepChipBg = if (isDark) Color(0xFF282A3B).copy(alpha = 0.7f) else zenithColors.chipUnselected
 
     LiquidGlassModalOverlay(
         backdrop = backdrop,
@@ -1330,7 +1379,7 @@ fun SubtitleTrackDialog(
             Box(modifier = Modifier.fillMaxWidth()) {
                 Text(
                     text = "Subtitle",
-                    color = Color.White,
+                    color = modalTextPrimary,
                     fontSize = 18.sp,
                     fontWeight = FontWeight.Bold,
                     textAlign = TextAlign.Center,
@@ -1347,8 +1396,9 @@ fun SubtitleTrackDialog(
                     },
                     size = 32.dp,
                     iconSize = 18.dp,
-                    surfaceTint = Color(0xFF1C1E2B).copy(alpha = 0.56f),
-                    fallbackTint = Color(0xFF1C1E2B).copy(alpha = 0.88f),
+                    tint = modalTextPrimary,
+                    surfaceTint = if (isDark) Color(0xFF1C1E2B).copy(alpha = 0.56f) else zenithColors.glassSurfaceTint,
+                    fallbackTint = if (isDark) Color(0xFF1C1E2B).copy(alpha = 0.88f) else zenithColors.glassFallbackTint,
                     modifier = Modifier.align(Alignment.CenterEnd)
                 )
             }
@@ -1375,13 +1425,13 @@ fun SubtitleTrackDialog(
                             Icon(
                                 imageVector = Icons.Default.AccessTime,
                                 contentDescription = null,
-                                tint = Color.White.copy(alpha = 0.82f),
+                                tint = modalTextPrimary.copy(alpha = 0.82f),
                                 modifier = Modifier.size(18.dp)
                             )
                             Spacer(modifier = Modifier.width(10.dp))
                             Text(
                                 text = "Subtitle sync",
-                                color = Color.White,
+                                color = modalTextPrimary,
                                 fontSize = 14.sp,
                                 fontWeight = FontWeight.SemiBold,
                                 modifier = Modifier.weight(1f)
@@ -1393,7 +1443,12 @@ fun SubtitleTrackDialog(
                             }
                             Text(
                                 text = delayStatus,
-                                color = if (subtitleDelayMs == 0L) Color(0xFF81C784) else Color(0xFFFFCA28),
+                                color = when {
+                                    subtitleDelayMs == 0L && isDark -> Color(0xFF81C784)
+                                    subtitleDelayMs == 0L -> Color(0xFF15803D)
+                                    isDark -> Color(0xFFFFCA28)
+                                    else -> Color(0xFFB45309)
+                                },
                                 fontSize = 11.sp,
                                 fontWeight = FontWeight.Medium
                             )
@@ -1417,12 +1472,12 @@ fun SubtitleTrackDialog(
                         ) {
                             Text(
                                 text = "-0.5s",
-                                color = Color.White,
+                                color = modalTextPrimary,
                                 fontSize = 11.sp,
                                 fontWeight = FontWeight.SemiBold,
                                 modifier = Modifier
                                     .clip(RoundedCornerShape(8.dp))
-                                    .background(Color(0xFF282A3B).copy(alpha = 0.7f))
+                                    .background(stepChipBg)
                                     .clickable {
                                         ZenithHaptics.tick(context)
                                         onAdjustSubtitleDelay(-500L)
@@ -1436,14 +1491,15 @@ fun SubtitleTrackDialog(
                                 onClick = { onAdjustSubtitleDelay(-50L) },
                                 size = 30.dp,
                                 iconSize = 14.dp,
-                                surfaceTint = Color(0xFF282A3B).copy(alpha = 0.56f),
-                                fallbackTint = Color(0xFF343438)
+                                tint = modalTextPrimary,
+                                surfaceTint = stepButtonSurfaceTint,
+                                fallbackTint = stepButtonFallbackTint
                             )
 
                             val delayText = String.format(Locale.US, "%.2fs", Math.abs(subtitleDelayMs) / 1000f)
                             Text(
                                 text = if (subtitleDelayMs < 0) "-$delayText" else if (subtitleDelayMs > 0) "+$delayText" else "0.0s",
-                                color = Color.White,
+                                color = modalTextPrimary,
                                 fontSize = 13.sp,
                                 fontWeight = FontWeight.Bold,
                                 modifier = Modifier.weight(1f),
@@ -1457,17 +1513,18 @@ fun SubtitleTrackDialog(
                                 onClick = { onAdjustSubtitleDelay(50L) },
                                 size = 30.dp,
                                 iconSize = 14.dp,
-                                surfaceTint = Color(0xFF282A3B).copy(alpha = 0.56f),
-                                fallbackTint = Color(0xFF343438)
+                                tint = modalTextPrimary,
+                                surfaceTint = stepButtonSurfaceTint,
+                                fallbackTint = stepButtonFallbackTint
                             )
                             Text(
                                 text = "+0.5s",
-                                color = Color.White,
+                                color = modalTextPrimary,
                                 fontSize = 11.sp,
                                 fontWeight = FontWeight.SemiBold,
                                 modifier = Modifier
                                     .clip(RoundedCornerShape(8.dp))
-                                    .background(Color(0xFF282A3B).copy(alpha = 0.7f))
+                                    .background(stepChipBg)
                                     .clickable {
                                         ZenithHaptics.tick(context)
                                         onAdjustSubtitleDelay(500L)

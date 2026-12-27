@@ -48,6 +48,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.zIndex
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shape
@@ -64,6 +65,7 @@ import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.DpOffset
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
@@ -137,8 +139,13 @@ fun Modifier.liquidGlassSurface(
     val zenithColors = ZenithTheme.colors
     val isDark = zenithColors.isDark
     val useLiquidGlass = zenithColors.liquidGlassEnabled
+    val blurScale = lerp(0f, 1.85f, zenithColors.blurAmount.coerceIn(0f, 1f))
+    val glassStrength = zenithColors.glassEffectAmount.coerceIn(0f, 1f)
+    val lensScale = lerp(0.12f, 1.45f, glassStrength)
+    val highlightScale = lerp(0.12f, 1.35f, glassStrength)
+    val effectiveBlurRadius = (blurRadius * blurScale).coerceIn(0.dp, 42.dp)
     val effectiveShadowAlpha = if (isDark) shadowAlpha else (shadowAlpha * 0.36f)
-    val effectiveHighlightAlpha = if (isDark) highlightAlpha else (highlightAlpha * 0.75f)
+    val effectiveHighlightAlpha = (if (isDark) highlightAlpha else (highlightAlpha * 0.85f)) * highlightScale
 
     if (zenithColors.performanceMode) {
         // Low-end device Performance Mode: flat crisp surface, zero GPU blur or offscreen shader passes
@@ -159,19 +166,19 @@ fun Modifier.liquidGlassSurface(
     }
 
     if (!useLiquidGlass) {
-        // Battery & performance matte blur mode: lightweight frosted blur (no vibrancy/lens/refraction shaders)
-        val matteBlurRadius = (blurRadius * 0.7f).coerceIn(6.dp, 18.dp)
+        // Battery & performance matte blur mode: lightweight frosted blur scaled cleanly by blurAmount
+        val matteBlurRadius = (blurRadius * blurScale * 0.80f).coerceIn(0.dp, 28.dp)
         val matteSurfaceTint = androidx.compose.ui.graphics.lerp(
             surfaceTint,
             fallbackTint,
-            0.55f
+            0.48f
         )
         return this
             .drawBackdrop(
                 backdrop = backdrop,
                 shape = { shape },
                 effects = {
-                    if (isApi31Plus && matteBlurRadius > 0.dp) {
+                    if (isApi31Plus && matteBlurRadius > 0.5.dp) {
                         blur(matteBlurRadius.toPx())
                     }
                 },
@@ -210,15 +217,17 @@ fun Modifier.liquidGlassSurface(
             backdrop = backdrop,
             shape = { shape },
             effects = {
-                vibrancy()
-                if (blurRadius > 0.dp) {
-                    blur(blurRadius.toPx())
+                if (glassStrength >= 0.18f) {
+                    vibrancy()
+                }
+                if (effectiveBlurRadius > 0.5.dp) {
+                    blur(effectiveBlurRadius.toPx())
                 }
                 lens(
-                    refractionHeight = refractionHeight.toPx(),
-                    refractionAmount = refractionAmount.toPx(),
-                    depthEffect = depthEffect,
-                    chromaticAberration = chromaticAberration
+                    refractionHeight = (refractionHeight * lensScale).toPx(),
+                    refractionAmount = (refractionAmount * lensScale).toPx(),
+                    depthEffect = depthEffect && glassStrength >= 0.15f,
+                    chromaticAberration = chromaticAberration && glassStrength >= 0.28f
                 )
             },
             highlight = {
@@ -389,14 +398,14 @@ fun LiquidGlassPillButton(
     surfaceTint: Color = when {
         ZenithTheme.colors.isDark && isPrimaryGlass -> Color.White.copy(alpha = 0.24f)
         ZenithTheme.colors.isDark -> Color(0xFF1C1E2B).copy(alpha = 0.56f)
-        isPrimaryGlass -> Color(0xFF13151F).copy(alpha = 0.82f)
-        else -> ZenithTheme.colors.glassSurfaceTint
+        isPrimaryGlass -> ZenithTheme.colors.accent.copy(alpha = 0.92f)
+        else -> Color.White.copy(alpha = 0.88f)
     },
     fallbackTint: Color = when {
         ZenithTheme.colors.isDark && isPrimaryGlass -> Color.White.copy(alpha = 0.26f)
         ZenithTheme.colors.isDark -> Color(0xFF1E202C).copy(alpha = 0.90f)
-        isPrimaryGlass -> Color(0xFF13151F).copy(alpha = 0.94f)
-        else -> ZenithTheme.colors.glassFallbackTint
+        isPrimaryGlass -> ZenithTheme.colors.accent
+        else -> Color(0xFFFAFBFD).copy(alpha = 0.96f)
     },
     contentPadding: PaddingValues = PaddingValues(horizontal = 20.dp, vertical = 11.dp),
     content: @Composable RowScope.() -> Unit
@@ -957,13 +966,26 @@ fun LiquidGlassCardItem(
     shape: Shape = RoundedCornerShape(14.dp),
     isSelected: Boolean = false,
     accentColor: Color = ZenithTheme.colors.accent,
-    selectedTint: Color = androidx.compose.ui.graphics.lerp(accentColor, Color(0xFF14151E), 0.72f).copy(alpha = 0.56f),
-    defaultTint: Color = Color(0xFF1A1C28).copy(alpha = 0.44f),
+    selectedTint: Color = if (ZenithTheme.colors.isDark) {
+        androidx.compose.ui.graphics.lerp(accentColor, Color(0xFF14151E), 0.72f).copy(alpha = 0.56f)
+    } else {
+        androidx.compose.ui.graphics.lerp(accentColor, Color.White, 0.84f).copy(alpha = 0.90f)
+    },
+    defaultTint: Color = if (ZenithTheme.colors.isDark) {
+        Color(0xFF1A1C28).copy(alpha = 0.44f)
+    } else {
+        ZenithTheme.colors.glassSurfaceTint
+    },
     selectedBorderColor: Color = accentColor.copy(alpha = 0.85f),
-    defaultBorderColor: Color = Color.White.copy(alpha = 0.14f),
+    defaultBorderColor: Color = if (ZenithTheme.colors.isDark) {
+        Color.White.copy(alpha = 0.14f)
+    } else {
+        Color(0xFFD5DCEB)
+    },
     onClick: (() -> Unit)? = null,
     content: @Composable BoxScope.() -> Unit
 ) {
+    val isDark = ZenithTheme.colors.isDark
     val interactionSource = remember { MutableInteractionSource() }
     val isPressed by interactionSource.collectIsPressedAsState()
     val pressScale by animateFloatAsState(
@@ -971,6 +993,12 @@ fun LiquidGlassCardItem(
         animationSpec = spring(dampingRatio = 0.65f, stiffness = 480f),
         label = "GlassCardItemScale"
     )
+    val resolvedFallbackTint = when {
+        isDark && isSelected -> selectedTint.copy(alpha = 0.90f)
+        isDark -> Color(0xFF1A1C28).copy(alpha = 0.86f)
+        isSelected -> androidx.compose.ui.graphics.lerp(accentColor, Color(0xFFF6F8FC), 0.86f).copy(alpha = 0.94f)
+        else -> ZenithTheme.colors.glassFallbackTint
+    }
 
     Box(
         modifier = modifier
@@ -987,11 +1015,15 @@ fun LiquidGlassCardItem(
                 refractionHeight = 6.dp,
                 refractionAmount = 13.dp,
                 surfaceTint = if (isSelected) selectedTint else defaultTint,
-                fallbackTint = if (isSelected) selectedTint.copy(alpha = 0.90f) else Color(0xFF1A1C28).copy(alpha = 0.86f),
-                highlightAlpha = if (isSelected) 0.76f else 0.40f,
+                fallbackTint = resolvedFallbackTint,
+                highlightAlpha = if (isSelected) 0.76f else if (isDark) 0.40f else 0.55f,
                 shadowRadius = 0.dp,
                 shadowAlpha = 0f,
-                innerShadowColor = if (isSelected) Color.White.copy(alpha = 0.20f) else Color.White.copy(alpha = 0.06f)
+                innerShadowColor = when {
+                    !isDark -> Color.White.copy(alpha = 0.55f)
+                    isSelected -> Color.White.copy(alpha = 0.20f)
+                    else -> Color.White.copy(alpha = 0.06f)
+                }
             )
             .border(
                 BorderStroke(
@@ -1046,6 +1078,79 @@ fun WatchTrailerPillButton(
             color = contentTint,
             fontSize = 15.sp,
             fontWeight = FontWeight.SemiBold
+        )
+    }
+}
+
+/**
+ * Rounded floating capsule pill header used across top-level tabs (Movies, TV Shows, Downloads, Settings).
+ */
+@Composable
+fun ScreenHeaderPill(
+    title: String,
+    icon: ImageVector,
+    modifier: Modifier = Modifier,
+    fontSize: TextUnit = 22.sp,
+    backdrop: Backdrop? = null
+) {
+    val zenithColors = ZenithTheme.colors
+    val pillShape = RoundedCornerShape(50)
+    val glassSurfaceModifier = if (backdrop != null) {
+        Modifier.liquidGlassSurface(
+            backdrop = backdrop,
+            shape = pillShape,
+            blurRadius = 14.dp,
+            refractionHeight = 9.dp,
+            refractionAmount = 20.dp,
+            surfaceTint = zenithColors.glassSurfaceTint,
+            fallbackTint = zenithColors.glassFallbackTint,
+            highlightAlpha = if (zenithColors.isDark) 0.62f else 0.52f,
+            shadowRadius = if (zenithColors.isDark) 12.dp else 8.dp,
+            shadowAlpha = if (zenithColors.isDark) 0.40f else 0.16f,
+            innerShadowColor = if (zenithColors.isDark) Color.White.copy(alpha = 0.12f) else Color.White.copy(alpha = 0.45f)
+        )
+    } else {
+        Modifier
+            .then(
+                if (zenithColors.isDark) {
+                    Modifier
+                } else {
+                    Modifier.shadow(
+                        elevation = 4.dp,
+                        shape = pillShape,
+                        ambientColor = Color(0xFF0F172A).copy(alpha = 0.08f),
+                        spotColor = Color(0xFF0F172A).copy(alpha = 0.08f)
+                    )
+                }
+            )
+            .clip(pillShape)
+            .background(zenithColors.surface.copy(alpha = if (zenithColors.isDark) 0.86f else 0.96f))
+            .border(
+                width = 0.85.dp,
+                color = if (zenithColors.isDark) Color.White.copy(alpha = 0.14f) else zenithColors.cardBorder,
+                shape = pillShape
+            )
+    }
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        modifier = modifier
+            .then(glassSurfaceModifier)
+            .padding(horizontal = 14.dp, vertical = 8.dp)
+    ) {
+        Icon(
+            imageVector = icon,
+            contentDescription = null,
+            tint = zenithColors.textPrimary,
+            modifier = Modifier.size(22.dp)
+        )
+        Spacer(modifier = Modifier.width(8.dp))
+        Text(
+            text = title,
+            color = zenithColors.textPrimary,
+            fontSize = fontSize,
+            fontWeight = FontWeight.Bold,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
         )
     }
 }

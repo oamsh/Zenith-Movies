@@ -129,6 +129,7 @@ class PlayerActivity : ComponentActivity() {
 
     // PiP & Lifecycle Session State
     private val isPipModeState = mutableStateOf(false)
+    private val isLandscapeModeState = mutableStateOf(false)
     private var enteredPipSession: Boolean = false
     private var isExplicitBackExit: Boolean = false
 
@@ -159,7 +160,14 @@ class PlayerActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        makeImmersive()
+        val startInLandscape = intent.getBooleanExtra(EXTRA_START_IN_LANDSCAPE, false)
+        isLandscapeModeState.value = startInLandscape
+        requestedOrientation = if (startInLandscape) {
+            android.content.pm.ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+        } else {
+            android.content.pm.ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
+        }
+        makeImmersive(startInLandscape)
         val prevPlayer = activePlayerRef?.get()
         if (prevPlayer != null && prevPlayer !== this && !prevPlayer.isFinishing && !prevPlayer.isDestroyed) {
             prevPlayer.isExplicitBackExit = true
@@ -286,7 +294,8 @@ class PlayerActivity : ComponentActivity() {
 
         setContent {
             ZenithMoviesTheme {
-                val isInPip by isPipModeState
+                        val isInPip by isPipModeState
+                        val isLandscapeMode by isLandscapeModeState
                 val playbackState by engine.playbackState.collectAsState()
                 val playerUiState by playerEngine.uiState.collectAsState()
                 val castSessionState by localCastManager.state.collectAsState()
@@ -1785,11 +1794,7 @@ class PlayerActivity : ComponentActivity() {
                         val isSubtitleActive = (playerUiState.selectedSubtitleTrackIndex >= 0) ||
                             (dualSubState.mode != SubtitleMode.OFF)
 
-                        val aspectRatioLabel = when (currentAspectRatioMode) {
-                            AspectRatioFrameLayout.RESIZE_MODE_FILL -> "Fill"
-                            AspectRatioFrameLayout.RESIZE_MODE_ZOOM -> "Zoom"
-                            else -> "Fit"
-                        }
+                        val aspectRatioLabel = PlayerResizeHelper.resizeModeLabel(currentAspectRatioMode)
 
                         val playerModalBackdrop = rememberLayerBackdrop()
                         Box(
@@ -1815,6 +1820,10 @@ class PlayerActivity : ComponentActivity() {
                                 aspectRatioLabel = aspectRatioLabel,
                                 resizeMode = currentAspectRatioMode,
                                 isInPipMode = isInPip,
+                                isLandscape = isLandscapeMode,
+                                onToggleFullscreen = {
+                                    applyOrientationMode(!isLandscapeMode)
+                                },
                                 onPlayerViewReady = { pv -> playerViewRef = pv },
                                 onBackClick = { handleBackPress() },
                                 onEnterPip = { enterPipMode() },
@@ -1827,16 +1836,16 @@ class PlayerActivity : ComponentActivity() {
                                 onOpenVideoEnhanceDialog = { showVideoEnhanceDialog = true },
                                 onNextEpisode = { triggerNextEpisode() },
                                 onToggleAspectRatio = {
-                                    val nextMode = when (currentAspectRatioMode) {
-                                        AspectRatioFrameLayout.RESIZE_MODE_FIT -> AspectRatioFrameLayout.RESIZE_MODE_FILL
-                                        AspectRatioFrameLayout.RESIZE_MODE_FILL -> AspectRatioFrameLayout.RESIZE_MODE_ZOOM
-                                        else -> AspectRatioFrameLayout.RESIZE_MODE_FIT
-                                    }
+                                    val nextMode = PlayerResizeHelper.nextResizeMode(currentAspectRatioMode)
                                     currentAspectRatioMode = nextMode
-                                    val label = when (nextMode) {
-                                        AspectRatioFrameLayout.RESIZE_MODE_FILL -> "Fill"
-                                        AspectRatioFrameLayout.RESIZE_MODE_ZOOM -> "Zoom"
-                                        else -> "Fit"
+                                    val label = PlayerResizeHelper.resizeModeLabel(nextMode)
+                                    playerViewRef?.let { pv ->
+                                        PlayerResizeHelper.applyResizeMode(
+                                            playerView = pv,
+                                            targetMode = nextMode,
+                                            fallbackVideoWidth = playerUiState.activeVideoWidth,
+                                            fallbackVideoHeight = playerUiState.activeVideoHeight
+                                        )
                                     }
                                     ZenithToastManager.show(this@PlayerActivity, "Screen: $label")
                                 },
@@ -2206,6 +2215,7 @@ class PlayerActivity : ComponentActivity() {
                                 isTv = isTv,
                                 currentSeason = currentSeason,
                                 currentEpisode = currentEpisode,
+                                backdrop = playerModalBackdrop,
                                 onSubtitleSelected = { subItem ->
                                     playerEngine.addCustomSubtitle(subItem, autoSelect = true)
                                     lifecycleScope.launch(Dispatchers.IO) {
@@ -2314,7 +2324,8 @@ class PlayerActivity : ComponentActivity() {
                             posterUrl = artworkPosterUrl ?: seriesBackdropUrl,
                             backdropUrl = seriesBackdropUrl ?: artworkPosterUrl,
                             onCancel = { handleBackPress() },
-                            providerName = if (isTrailer) "YouTube Trailer" else "Zenith Cloud Engine"
+                            providerName = if (isTrailer) "YouTube Trailer" else "Zenith Cloud Engine",
+                            applyStatusBarInset = !isLandscapeMode
                         )
                     }
 
@@ -2694,9 +2705,11 @@ class PlayerActivity : ComponentActivity() {
         } else {
             saveWatchProgress()
             updateLastResumeIntent()
+            val isLandscape = resources.configuration.orientation == Configuration.ORIENTATION_LANDSCAPE
+            isLandscapeModeState.value = isLandscape
             val isAtLeastStarted = lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.STARTED)
             if (!isFinishing && isAtLeastStarted) {
-                makeImmersive()
+                makeImmersive(isLandscape)
                 playerViewRef?.onResume()
                 nativePlayerEngine?.recoverIfNeeded(autoPlay = false)
                 nativePlayerEngine?.refreshCurrentFrameIfPaused()
@@ -2714,6 +2727,25 @@ class PlayerActivity : ComponentActivity() {
         }
     }
 
+    private fun applyOrientationMode(landscape: Boolean) {
+        isLandscapeModeState.value = landscape
+        requestedOrientation = if (landscape) {
+            android.content.pm.ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+        } else {
+            android.content.pm.ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
+        }
+        makeImmersive(landscape)
+    }
+
+    override fun onConfigurationChanged(newConfig: Configuration) {
+        super.onConfigurationChanged(newConfig)
+        if (!isInPictureInPictureMode) {
+            val isLandscape = newConfig.orientation == Configuration.ORIENTATION_LANDSCAPE
+            isLandscapeModeState.value = isLandscape
+            makeImmersive(isLandscape)
+        }
+    }
+
     private fun handleBackPress() {
         isExplicitBackExit = true
         enteredPipSession = false
@@ -2722,17 +2754,46 @@ class PlayerActivity : ComponentActivity() {
         activePlayerRef = null
         lastPlayerResumeIntent = null
         saveWatchProgress()
+        publishInlineReturnState()
         nativePlayerEngine?.player?.pause()
         finish()
     }
 
-    private fun makeImmersive() {
+    private fun publishInlineReturnState() {
+        if (intent.getBooleanExtra(EXTRA_IS_TRAILER, false)) return
+        val engine = nativePlayerEngine ?: return
+        val currentPos = engine.currentPlaybackPositionMs().coerceAtLeast(0L)
+        val tmdb = intent.getIntExtra(EXTRA_TMDB_ID, -1)
+        val lockedProvider = intent.getStringExtra(EXTRA_LOCKED_PROVIDER_ID)?.takeIf { it.isNotBlank() }
+        val activeLink = (activeLockedEpisodeLink ?: intent.getStringExtra(EXTRA_VEGA_STREAM_LINK))?.takeIf { it.isNotBlank() }
+        if (tmdb == -1 && (lockedProvider == null || activeLink == null)) return
+        lastInlineReturnState = InlineReturnState(
+            tmdbId = tmdb,
+            isTv = intent.getBooleanExtra(EXTRA_IS_TV, false),
+            season = activeSeason,
+            episode = activeEpisode,
+            episodeTitle = activeEpisodeTitle,
+            positionMs = currentPos,
+            stream = engine.currentActiveStream(),
+            lockedProviderId = lockedProvider,
+            providerStreamLink = activeLink,
+            timestampMs = System.currentTimeMillis()
+        )
+    }
+
+    private fun makeImmersive(landscape: Boolean = isLandscapeModeState.value) {
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         androidx.core.view.WindowCompat.setDecorFitsSystemWindows(window, false)
         val controller = androidx.core.view.WindowCompat.getInsetsController(window, window.decorView)
-        controller.systemBarsBehavior =
-            androidx.core.view.WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
-        controller.hide(androidx.core.view.WindowInsetsCompat.Type.systemBars())
+        if (landscape) {
+            controller.systemBarsBehavior =
+                androidx.core.view.WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+            controller.hide(androidx.core.view.WindowInsetsCompat.Type.systemBars())
+        } else {
+            controller.show(androidx.core.view.WindowInsetsCompat.Type.systemBars())
+            controller.isAppearanceLightStatusBars = false
+            controller.isAppearanceLightNavigationBars = false
+        }
     }
 
     override fun onStart() {
@@ -2740,7 +2801,7 @@ class PlayerActivity : ComponentActivity() {
         enteredPipSession = false
         wasPipClosedInBackground = false
         PipSessionStore.clearPendingRestore(this)
-        makeImmersive()
+        makeImmersive(isLandscapeModeState.value)
         playerViewRef?.onResume()
         nativePlayerEngine?.recoverIfNeeded(autoPlay = false)
         nativePlayerEngine?.refreshCurrentFrameIfPaused()
@@ -2752,7 +2813,7 @@ class PlayerActivity : ComponentActivity() {
         enteredPipSession = false
         wasPipClosedInBackground = false
         PipSessionStore.clearPendingRestore(this)
-        makeImmersive()
+        makeImmersive(isLandscapeModeState.value)
         playerViewRef?.onResume()
         nativePlayerEngine?.recoverIfNeeded(autoPlay = false)
         nativePlayerEngine?.refreshCurrentFrameIfPaused()
@@ -2858,6 +2919,39 @@ class PlayerActivity : ComponentActivity() {
         const val EXTRA_IS_TRAILER = "extra_is_trailer"
         const val EXTRA_OFFLINE_SUBTITLE_PATH = "extra_offline_subtitle_path"
         const val EXTRA_OFFLINE_SUBTITLE_LABEL = "extra_offline_subtitle_label"
+        const val EXTRA_START_IN_LANDSCAPE = "extra_start_in_landscape"
+
+        data class InlineReturnState(
+            val tmdbId: Int,
+            val isTv: Boolean,
+            val season: Int,
+            val episode: Int,
+            val episodeTitle: String?,
+            val positionMs: Long,
+            val stream: StreamItem?,
+            val lockedProviderId: String?,
+            val providerStreamLink: String?,
+            val timestampMs: Long
+        )
+
+        @Volatile
+        internal var lastInlineReturnState: InlineReturnState? = null
+
+        fun consumeInlineReturnState(
+            tmdbId: Int,
+            isTv: Boolean,
+            lockedProviderId: String? = null
+        ): InlineReturnState? {
+            val state = lastInlineReturnState ?: return null
+            val matches = if (lockedProviderId != null) {
+                state.lockedProviderId == lockedProviderId
+            } else {
+                state.tmdbId == tmdbId && state.isTv == isTv
+            }
+            if (!matches) return null
+            lastInlineReturnState = null
+            return state
+        }
 
         fun launchTrailer(
             context: Context,
@@ -2866,7 +2960,8 @@ class PlayerActivity : ComponentActivity() {
             seasonNumber: Int? = null,
             releaseYear: String? = null,
             posterUrl: String? = null,
-            backdropUrl: String? = null
+            backdropUrl: String? = null,
+            startInLandscape: Boolean = false
         ) {
             val cleanTitle = title.trim().ifBlank { "Title" }
             val validSeason = if (isTv && seasonNumber != null && seasonNumber > 0) seasonNumber else null
@@ -2879,6 +2974,7 @@ class PlayerActivity : ComponentActivity() {
                 putExtra(EXTRA_TMDB_ID, -1)
                 putExtra(EXTRA_IS_TRAILER, true)
                 putExtra(EXTRA_IS_TV, isTv)
+                putExtra(EXTRA_START_IN_LANDSCAPE, startInLandscape)
                 if (validSeason != null) putExtra(EXTRA_SEASON, validSeason)
                 putExtra(EXTRA_TITLE, displayTitle)
                 putExtra(EXTRA_CLEAN_TITLE, cleanTitle)
@@ -2905,7 +3001,9 @@ class PlayerActivity : ComponentActivity() {
             tmdbId: Int = -1,
             postLink: String? = null,
             totalEpisodes: Int = 1,
-            startPositionMs: Long = 0L
+            startPositionMs: Long = 0L,
+            selectedStream: StreamItem? = null,
+            startInLandscape: Boolean = false
         ) {
             val intent = Intent(context, PlayerActivity::class.java).apply {
                 putExtra(EXTRA_TMDB_ID, tmdbId)
@@ -2918,11 +3016,25 @@ class PlayerActivity : ComponentActivity() {
                 putExtra(EXTRA_SEASON, season)
                 putExtra(EXTRA_EPISODE, episode)
                 putExtra(EXTRA_START_POSITION_MS, startPositionMs)
+                putExtra(EXTRA_START_IN_LANDSCAPE, startInLandscape)
                 putExtra(EXTRA_TOTAL_EPISODES, totalEpisodes.coerceAtLeast(1))
                 putExtra(EXTRA_POSTER_URL, posterUrl)
                 putExtra(EXTRA_BACKDROP_URL, backdropUrl)
                 putExtra(EXTRA_EPISODE_TITLE, episodeTitle)
                 if (!cleanTitle.isNullOrBlank()) putExtra(EXTRA_CLEAN_TITLE, cleanTitle)
+                if (selectedStream != null && !selectedStream.url.startsWith("dummy://")) {
+                    putExtra(EXTRA_STREAM_URL, selectedStream.url)
+                    putExtra(EXTRA_STREAM_TITLE, selectedStream.title)
+                    putExtra(EXTRA_STREAM_SERVER, selectedStream.serverName)
+                    putExtra(EXTRA_STREAM_QUALITY, selectedStream.qualityBadge)
+                    putExtra(EXTRA_STREAM_AUDIO, selectedStream.audioInfo)
+                    putExtra(EXTRA_STREAM_PROVIDER_ID, selectedStream.providerId)
+                    putExtra(EXTRA_STREAM_PROVIDER_NAME, selectedStream.providerName)
+                    putExtra(EXTRA_STREAM_MEDIA_TYPE, selectedStream.mediaType.name)
+                    if (selectedStream.headers.isNotEmpty()) {
+                        putExtra(EXTRA_STREAM_HEADERS, HashMap(selectedStream.headers))
+                    }
+                }
             }
             context.startActivity(intent)
         }
@@ -2944,7 +3056,8 @@ class PlayerActivity : ComponentActivity() {
             releaseYear: String? = null,
             cleanTitle: String? = null,
             isUnreleased: Boolean = false,
-            releaseDateLabel: String? = null
+            releaseDateLabel: String? = null,
+            startInLandscape: Boolean = false
         ) {
             val intent = Intent(context, PlayerActivity::class.java).apply {
                 putExtra(EXTRA_TMDB_ID, tmdbId)
@@ -2953,6 +3066,7 @@ class PlayerActivity : ComponentActivity() {
                 putExtra(EXTRA_SEASON, season)
                 putExtra(EXTRA_EPISODE, episode)
                 putExtra(EXTRA_START_POSITION_MS, startPositionMs)
+                putExtra(EXTRA_START_IN_LANDSCAPE, startInLandscape)
                 putExtra(EXTRA_POSTER_URL, posterUrl)
                 putExtra(EXTRA_BACKDROP_URL, backdropUrl)
                 putExtra(EXTRA_EPISODE_TITLE, episodeTitle)
@@ -3005,6 +3119,8 @@ private fun NativePlayerScreen(
     aspectRatioLabel: String = "Fit",
     resizeMode: Int,
     isInPipMode: Boolean = false,
+    isLandscape: Boolean = true,
+    onToggleFullscreen: (() -> Unit)? = null,
     onPlayerViewReady: (PlayerView) -> Unit = {},
     onBackClick: () -> Unit,
     onEnterPip: () -> Unit = {},
@@ -3038,34 +3154,20 @@ private fun NativePlayerScreen(
 
     val activePlayer by playerEngine.activePlayerState.collectAsState()
 
-    val applyPlayerResizeMode: (PlayerView, Int) -> Unit = remember {
-        { pv, targetMode ->
-            if (pv.resizeMode != targetMode) {
-                pv.resizeMode = targetMode
-            }
-            val contentFrame = pv.findViewById<AspectRatioFrameLayout>(
-                androidx.media3.ui.R.id.exo_content_frame
-            )
-            if (contentFrame != null && contentFrame.resizeMode != targetMode) {
-                contentFrame.resizeMode = targetMode
-            }
-            pv.post {
-                if (pv.resizeMode != targetMode) {
-                    pv.resizeMode = targetMode
-                }
-                contentFrame?.let { frame ->
-                    frame.resizeMode = targetMode
-                    frame.requestLayout()
-                }
-                pv.videoSurfaceView?.requestLayout()
-                pv.requestLayout()
-            }
-        }
-    }
-
-    LaunchedEffect(resizeMode, localPlayerView, uiState.activeVideoWidth, uiState.activeVideoHeight) {
+    LaunchedEffect(
+        resizeMode,
+        localPlayerView,
+        activePlayer,
+        uiState.activeVideoWidth,
+        uiState.activeVideoHeight
+    ) {
         val pv = localPlayerView ?: return@LaunchedEffect
-        applyPlayerResizeMode(pv, resizeMode)
+        PlayerResizeHelper.applyResizeMode(
+            playerView = pv,
+            targetMode = resizeMode,
+            fallbackVideoWidth = uiState.activeVideoWidth,
+            fallbackVideoHeight = uiState.activeVideoHeight
+        )
     }
 
     // Apply GPU Video Sharpening shader (AGSL on TextureView for API 33+, Media3 GlEffect on API 24-32)
@@ -3141,7 +3243,12 @@ private fun NativePlayerScreen(
                         setShutterBackgroundColor(android.graphics.Color.TRANSPARENT)
                         setKeepContentOnPlayerReset(true)
                         player = activePlayer ?: playerEngine.player
-                        applyPlayerResizeMode(this, resizeMode)
+                        PlayerResizeHelper.applyResizeMode(
+                            playerView = this,
+                            targetMode = resizeMode,
+                            fallbackVideoWidth = uiState.activeVideoWidth,
+                            fallbackVideoHeight = uiState.activeVideoHeight
+                        )
                         com.oam.zenithmovies.ai.VideoShaderEnhancer.applySurfaceSharpenEffect(
                             videoSurfaceView = videoSurfaceView,
                             enabled = sharpenEnabled,
@@ -3173,8 +3280,13 @@ private fun NativePlayerScreen(
                     if (playerView.player !== targetPlayer) {
                         playerView.player = targetPlayer
                     }
-                    if (playerView.resizeMode != resizeMode) {
-                        applyPlayerResizeMode(playerView, resizeMode)
+                    if (PlayerResizeHelper.needsResizeSync(playerView, resizeMode)) {
+                        PlayerResizeHelper.applyResizeMode(
+                            playerView = playerView,
+                            targetMode = resizeMode,
+                            fallbackVideoWidth = uiState.activeVideoWidth,
+                            fallbackVideoHeight = uiState.activeVideoHeight
+                        )
                     }
                     // If dual subtitle/auto-translate is off, let ExoPlayer render native subtitles;
                     // when auto-translate is active, DualSubtitleOverlay exclusively renders translated text
@@ -3263,6 +3375,11 @@ private fun NativePlayerScreen(
                 onNextEpisode = onNextEpisode,
                 onToggleAspectRatio = onToggleAspectRatio,
                 onEnterPip = onEnterPip,
+                isLandscape = isLandscape,
+                isInlinePortrait = false,
+                showFullscreenToggle = onToggleFullscreen != null,
+                showPipButton = true,
+                onToggleFullscreen = onToggleFullscreen,
                 onOpenExternalPlayer = onOpenExternalPlayer,
                 onRetry = onRetry
             )

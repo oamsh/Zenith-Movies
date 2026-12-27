@@ -8,6 +8,7 @@ import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.gestures.awaitEachGesture
@@ -32,7 +33,6 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -46,15 +46,26 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.geometry.RoundRect
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.StrokeJoin
+import androidx.compose.ui.graphics.drawscope.Fill
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.lerp as colorLerp
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.positionChange
 import androidx.compose.ui.input.pointer.util.VelocityTracker
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
@@ -82,16 +93,19 @@ import com.kyant.backdrop.shadow.Shadow
 import com.oam.zenithmovies.core.haptics.ZenithHaptics
 import com.oam.zenithmovies.ui.theme.ZenithTheme
 import kotlinx.coroutines.launch
+import kotlin.math.PI
 import kotlin.math.abs
+import kotlin.math.cos
 import kotlin.math.roundToInt
+import kotlin.math.sin
 
 private val FloatingBarOuterShape = RoundedCornerShape(34.dp)
 private val FloatingBarInnerPillShape = RoundedCornerShape(29.dp)
 
 private val GlassDockDarkSurfaceTint = Color(0xFF14151E).copy(alpha = 0.44f)
 private val GlassDockDarkFallbackTint = Color(0xFF14151C).copy(alpha = 0.88f)
-private val GlassDockLightSurfaceTint = Color.White.copy(alpha = 0.70f)
-private val GlassDockLightFallbackTint = Color(0xFFFDFEFE).copy(alpha = 0.94f)
+private val GlassDockLightSurfaceTint = Color(0xFFFAFBFD).copy(alpha = 0.62f)
+private val GlassDockLightFallbackTint = Color(0xFFFDFEFE).copy(alpha = 0.96f)
 
 /**
  * Bottom content clearance so scrollable lists clear the floating glass pill bar cleanly.
@@ -210,26 +224,38 @@ fun FloatingGlassBottomBar(
                     .layerBackdrop(panelBackdrop)
                     .then(
                         if (useLiquidGlass) {
+                            val blurScale = lerp(0f, 1.85f, zenithColors.blurAmount.coerceIn(0f, 1f))
+                            val glassStrength = zenithColors.glassEffectAmount.coerceIn(0f, 1f)
+                            val lensScale = lerp(0.12f, 1.45f, glassStrength)
+                            val highlightScale = lerp(0.12f, 1.35f, glassStrength)
+                            val dockBlurRadius = (9f.dp * blurScale).coerceIn(0.dp, 36.dp)
+                            val lightDockAlpha = lerp(0.84f, 0.44f, glassStrength)
+                            val darkDockAlpha = lerp(0.76f, 0.34f, glassStrength)
                             Modifier
                                 .drawBackdrop(
                                     backdrop = backdrop,
                                     shape = { FloatingBarOuterShape },
                                     effects = {
-                                        vibrancy()
-                                        blur(9f.dp.toPx())
+                                        if (glassStrength >= 0.18f) {
+                                            vibrancy()
+                                        }
+                                        if (dockBlurRadius > 0.5.dp) {
+                                            blur(dockBlurRadius.toPx())
+                                        }
                                         lens(
-                                            refractionHeight = 12f.dp.toPx(),
-                                            refractionAmount = 24f.dp.toPx(),
-                                            depthEffect = true,
-                                            chromaticAberration = true
+                                            refractionHeight = (12f.dp * lensScale).toPx(),
+                                            refractionAmount = (24f.dp * lensScale).toPx(),
+                                            depthEffect = glassStrength >= 0.15f,
+                                            chromaticAberration = glassStrength >= 0.28f
                                         )
                                     },
                                     highlight = {
-                                        if (isApi33Plus) {
+                                        val hAlpha = 0.58f * highlightScale
+                                        if (isApi33Plus && hAlpha > 0.02f) {
                                             Highlight(
                                                 width = 0.85.dp,
                                                 blurRadius = 1.dp,
-                                                alpha = 0.58f,
+                                                alpha = hAlpha,
                                                 style = HighlightStyle.Default
                                             )
                                         } else {
@@ -246,9 +272,9 @@ fun FloatingGlassBottomBar(
                                     onDrawSurface = {
                                         drawRect(
                                             color = when {
-                                                isDark && isApi31Plus -> GlassDockDarkSurfaceTint
+                                                isDark && isApi31Plus -> Color(0xFF14151E).copy(alpha = darkDockAlpha)
                                                 isDark -> GlassDockDarkFallbackTint
-                                                isApi31Plus -> GlassDockLightSurfaceTint
+                                                isApi31Plus -> Color(0xFFFAFBFD).copy(alpha = lightDockAlpha)
                                                 else -> GlassDockLightFallbackTint
                                             }
                                         )
@@ -282,13 +308,15 @@ fun FloatingGlassBottomBar(
                                     shape = FloatingBarOuterShape
                                 )
                         } else {
+                            val blurScale = lerp(0f, 1.85f, zenithColors.blurAmount.coerceIn(0f, 1f))
+                            val matteDockBlur = (8.dp * blurScale * 0.80f).coerceIn(0.dp, 28.dp)
                             Modifier
                                 .drawBackdrop(
                                     backdrop = backdrop,
                                     shape = { FloatingBarOuterShape },
                                     effects = {
-                                        if (isApi31Plus) {
-                                            blur(8.dp.toPx())
+                                        if (isApi31Plus && matteDockBlur > 0.5.dp) {
+                                            blur(matteDockBlur.toPx())
                                         }
                                     },
                                     highlight = { null },
@@ -296,15 +324,15 @@ fun FloatingGlassBottomBar(
                                         Shadow(
                                             radius = 14.dp,
                                             offset = DpOffset(0.dp, 4.dp),
-                                            color = Color.Black.copy(alpha = 0.42f)
+                                            color = if (isDark) Color.Black.copy(alpha = 0.42f) else Color(0xFF101320).copy(alpha = 0.14f)
                                         )
                                     },
                                     onDrawSurface = {
                                         drawRect(
                                             color = if (isDark) {
-                                                GlassDockDarkFallbackTint.copy(alpha = 0.86f)
+                                                GlassDockDarkFallbackTint.copy(alpha = 0.82f)
                                             } else {
-                                                GlassDockLightFallbackTint
+                                                Color(0xFFFAFBFD).copy(alpha = 0.78f)
                                             }
                                         )
                                     }
@@ -660,8 +688,13 @@ private fun FloatingGlassNavItem(
         animationSpec = spring(dampingRatio = 0.65f, stiffness = 420f),
         label = "NavItemLift"
     )
+    val selectionProgress by animateFloatAsState(
+        targetValue = if (isSelected) 1f else 0f,
+        animationSpec = tween(durationMillis = 220),
+        label = "NavIconSelection"
+    )
     val zenithColors = ZenithTheme.colors
-    val contentTint by animateColorAsState(
+    val labelTint by animateColorAsState(
         targetValue = if (isSelected) zenithColors.navActive else zenithColors.navInactive,
         animationSpec = tween(durationMillis = 200),
         label = "NavItemTint"
@@ -672,12 +705,14 @@ private fun FloatingGlassNavItem(
         verticalArrangement = Arrangement.Center,
         modifier = modifier.padding(horizontal = 2.dp, vertical = 4.dp)
     ) {
-        Icon(
-            imageVector = tab.icon,
-            contentDescription = tab.title,
-            tint = contentTint,
+        FloatingNavDuotoneIcon(
+            tab = tab,
+            selectionProgress = selectionProgress,
+            isDark = zenithColors.isDark,
+            accent = zenithColors.accent,
+            performanceMode = zenithColors.performanceMode,
             modifier = Modifier
-                .size(21.dp)
+                .size(23.dp)
                 .offset(y = iconLiftDp)
                 .graphicsLayer {
                     scaleX = iconBounce.value
@@ -689,7 +724,7 @@ private fun FloatingGlassNavItem(
 
         Text(
             text = tab.title,
-            color = contentTint,
+            color = labelTint,
             fontSize = 10.sp,
             lineHeight = 11.sp,
             fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Medium,
@@ -697,5 +732,268 @@ private fun FloatingGlassNavItem(
             softWrap = false,
             overflow = TextOverflow.Ellipsis
         )
+    }
+}
+
+/**
+ * Borderless iOS-style frosted duotone filled navigation icon designed specifically for
+ * [FloatingGlassBottomBar]: soft translucent glass silhouette when inactive, and [accent] +
+ * crisp duotone highlight with subtle ambient glow when active inside the glass droplet.
+ */
+@Composable
+private fun FloatingNavDuotoneIcon(
+    tab: BottomNavTab,
+    selectionProgress: Float,
+    isDark: Boolean,
+    accent: Color,
+    performanceMode: Boolean,
+    modifier: Modifier = Modifier
+) {
+    val activeTop = remember(accent, isDark) {
+        if (isDark) colorLerp(accent, Color.White, 0.30f) else colorLerp(accent, Color.White, 0.14f)
+    }
+    val activeBottom = remember(accent, isDark) {
+        if (isDark) accent else colorLerp(accent, Color.Black, 0.14f)
+    }
+    val inactiveBase = if (isDark) {
+        Color.White.copy(alpha = 0.36f)
+    } else {
+        Color(0xFF475069).copy(alpha = 0.30f)
+    }
+    val inactiveInner = if (isDark) {
+        Color.White.copy(alpha = 0.90f)
+    } else {
+        Color(0xFF1A2033).copy(alpha = 0.86f)
+    }
+    val activeInner = Color.White.copy(alpha = 0.97f)
+
+    val startColor = colorLerp(inactiveBase, activeTop, selectionProgress)
+    val endColor = colorLerp(inactiveBase, activeBottom, selectionProgress)
+    val innerColor = colorLerp(inactiveInner, activeInner, selectionProgress)
+
+    Canvas(
+        modifier = modifier.semantics {
+            this.role = Role.Image
+            this.contentDescription = tab.title
+        }
+    ) {
+        val w = size.width
+        val h = size.height
+        val s = minOf(w, h) / 24f
+
+        // Soft theme-colored ambient glow behind active glyph only (no box border)
+        if (selectionProgress > 0.05f && !performanceMode) {
+            drawCircle(
+                brush = Brush.radialGradient(
+                    colors = listOf(
+                        accent.copy(alpha = (if (isDark) 0.28f else 0.16f) * selectionProgress),
+                        Color.Transparent
+                    ),
+                    center = Offset(w * 0.5f, h * 0.5f),
+                    radius = 14f * s
+                ),
+                radius = 14f * s,
+                center = Offset(w * 0.5f, h * 0.5f)
+            )
+        }
+
+        val bodyBrush = Brush.linearGradient(
+            colors = listOf(startColor, endColor),
+            start = Offset(0f, 0f),
+            end = Offset(w, h)
+        )
+
+        when (tab) {
+            BottomNavTab.HOME -> {
+                val house = Path().apply {
+                    moveTo(12f * s, 2.7f * s)
+                    cubicTo(11.1f * s, 2.7f * s, 10.2f * s, 3.0f * s, 9.4f * s, 3.65f * s)
+                    lineTo(4.6f * s, 7.65f * s)
+                    cubicTo(3.6f * s, 8.48f * s, 3.1f * s, 9.5f * s, 3.1f * s, 10.8f * s)
+                    lineTo(3.1f * s, 17.8f * s)
+                    cubicTo(3.1f * s, 19.7f * s, 4.4f * s, 21.0f * s, 6.3f * s, 21.0f * s)
+                    lineTo(17.7f * s, 21.0f * s)
+                    cubicTo(19.6f * s, 21.0f * s, 20.9f * s, 19.7f * s, 20.9f * s, 17.8f * s)
+                    lineTo(20.9f * s, 10.8f * s)
+                    cubicTo(20.9f * s, 9.5f * s, 20.4f * s, 8.48f * s, 19.4f * s, 7.65f * s)
+                    lineTo(14.6f * s, 3.65f * s)
+                    cubicTo(13.8f * s, 3.0f * s, 12.9f * s, 2.7f * s, 12f * s, 2.7f * s)
+                    close()
+                }
+                drawPath(house, brush = bodyBrush, style = Fill)
+
+                val doorway = Path().apply {
+                    addRoundRect(
+                        RoundRect(
+                            left = 9.8f * s,
+                            top = 13.0f * s,
+                            right = 14.2f * s,
+                            bottom = 18.6f * s,
+                            cornerRadius = CornerRadius(2.2f * s, 2.2f * s)
+                        )
+                    )
+                }
+                drawPath(doorway, color = innerColor, style = Fill)
+            }
+
+            BottomNavTab.MOVIES -> {
+                val frame = Path().apply {
+                    addRoundRect(
+                        RoundRect(
+                            left = 2.4f * s,
+                            top = 4.2f * s,
+                            right = 21.6f * s,
+                            bottom = 19.8f * s,
+                            cornerRadius = CornerRadius(4.4f * s, 4.4f * s)
+                        )
+                    )
+                }
+                drawPath(frame, brush = bodyBrush, style = Fill)
+
+                // Film perforation accents along left and right edges
+                val sprocketCoords = listOf(
+                    Rect(4.3f * s, 7.2f * s, 5.7f * s, 9.6f * s),
+                    Rect(4.3f * s, 14.4f * s, 5.7f * s, 16.8f * s),
+                    Rect(18.3f * s, 7.2f * s, 19.7f * s, 9.6f * s),
+                    Rect(18.3f * s, 14.4f * s, 19.7f * s, 16.8f * s)
+                )
+                sprocketCoords.forEach { r ->
+                    drawRoundRect(
+                        color = innerColor.copy(alpha = innerColor.alpha * 0.72f),
+                        topLeft = r.topLeft,
+                        size = r.size,
+                        cornerRadius = CornerRadius(0.7f * s, 0.7f * s)
+                    )
+                }
+
+                // Centered rounded Play badge
+                val playTri = Path().apply {
+                    moveTo(9.8f * s, 9.2f * s)
+                    cubicTo(9.8f * s, 8.6f * s, 10.45f * s, 8.25f * s, 10.95f * s, 8.55f * s)
+                    lineTo(15.35f * s, 11.35f * s)
+                    cubicTo(15.85f * s, 11.67f * s, 15.85f * s, 12.33f * s, 15.35f * s, 12.65f * s)
+                    lineTo(10.95f * s, 15.45f * s)
+                    cubicTo(10.45f * s, 15.75f * s, 9.8f * s, 15.4f * s, 9.8f * s, 14.8f * s)
+                    close()
+                }
+                drawPath(playTri, color = innerColor, style = Fill)
+            }
+
+            BottomNavTab.TV_SHOWS -> {
+                val antennas = Path().apply {
+                    moveTo(8.5f * s, 2.8f * s)
+                    lineTo(12.0f * s, 5.6f * s)
+                    lineTo(15.5f * s, 2.8f * s)
+                }
+                drawPath(
+                    path = antennas,
+                    brush = bodyBrush,
+                    style = Stroke(
+                        width = 2.0f * s,
+                        cap = StrokeCap.Round,
+                        join = StrokeJoin.Round
+                    )
+                )
+
+                val tvBody = Path().apply {
+                    addRoundRect(
+                        RoundRect(
+                            left = 2.3f * s,
+                            top = 5.2f * s,
+                            right = 21.7f * s,
+                            bottom = 17.4f * s,
+                            cornerRadius = CornerRadius(3.8f * s, 3.8f * s)
+                        )
+                    )
+                    addRoundRect(
+                        RoundRect(
+                            left = 7.8f * s,
+                            top = 18.8f * s,
+                            right = 16.2f * s,
+                            bottom = 20.5f * s,
+                            cornerRadius = CornerRadius(0.85f * s, 0.85f * s)
+                        )
+                    )
+                }
+                drawPath(tvBody, brush = bodyBrush, style = Fill)
+
+                // Crisp live broadcast wave inside the screen
+                val signalWave = Path().apply {
+                    moveTo(7.0f * s, 11.4f * s)
+                    lineTo(9.4f * s, 11.4f * s)
+                    lineTo(10.9f * s, 8.7f * s)
+                    lineTo(13.0f * s, 14.0f * s)
+                    lineTo(14.5f * s, 11.4f * s)
+                    lineTo(17.0f * s, 11.4f * s)
+                }
+                drawPath(
+                    path = signalWave,
+                    color = innerColor,
+                    style = Stroke(
+                        width = 2.0f * s,
+                        cap = StrokeCap.Round,
+                        join = StrokeJoin.Round
+                    )
+                )
+            }
+
+            BottomNavTab.DOWNLOADS -> {
+                val dockTray = Path().apply {
+                    moveTo(4.0f * s, 13.8f * s)
+                    cubicTo(4.0f * s, 13.0f * s, 5.4f * s, 13.0f * s, 5.4f * s, 13.8f * s)
+                    lineTo(5.4f * s, 16.8f * s)
+                    cubicTo(5.4f * s, 18.0f * s, 6.2f * s, 18.7f * s, 7.5f * s, 18.7f * s)
+                    lineTo(16.5f * s, 18.7f * s)
+                    cubicTo(17.8f * s, 18.7f * s, 18.6f * s, 18.0f * s, 18.6f * s, 16.8f * s)
+                    lineTo(18.6f * s, 13.8f * s)
+                    cubicTo(18.6f * s, 13.0f * s, 20.2f * s, 13.0f * s, 20.2f * s, 13.8f * s)
+                    lineTo(20.2f * s, 17.2f * s)
+                    cubicTo(20.2f * s, 19.5f * s, 18.8f * s, 20.7f * s, 16.6f * s, 20.7f * s)
+                    lineTo(7.4f * s, 20.7f * s)
+                    cubicTo(5.2f * s, 20.7f * s, 4.0f * s, 19.5f * s, 4.0f * s, 17.2f * s)
+                    close()
+                }
+                drawPath(dockTray, brush = bodyBrush, style = Fill)
+
+                // Bold rounded download arrow
+                val arrow = Path().apply {
+                    moveTo(12f * s, 3.4f * s)
+                    lineTo(12f * s, 14.3f * s)
+                    moveTo(7.6f * s, 10.4f * s)
+                    lineTo(12f * s, 14.9f * s)
+                    lineTo(16.4f * s, 10.4f * s)
+                }
+                drawPath(
+                    path = arrow,
+                    color = innerColor,
+                    style = Stroke(
+                        width = 2.6f * s,
+                        cap = StrokeCap.Round,
+                        join = StrokeJoin.Round
+                    )
+                )
+            }
+
+            BottomNavTab.SETTINGS -> {
+                val gear = Path().apply {
+                    val steps = 96
+                    for (i in 0 until steps) {
+                        val theta = (2.0 * PI * i) / steps
+                        val r = (8.35 + 1.55 * cos(8.0 * theta)).toFloat() * s
+                        val x = 12f * s + r * cos(theta).toFloat()
+                        val y = 12f * s + r * sin(theta).toFloat()
+                        if (i == 0) moveTo(x, y) else lineTo(x, y)
+                    }
+                    close()
+                }
+                drawPath(gear, brush = bodyBrush, style = Fill)
+
+                drawCircle(
+                    color = innerColor,
+                    radius = 3.25f * s,
+                    center = Offset(12f * s, 12f * s)
+                )
+            }
+        }
     }
 }

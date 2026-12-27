@@ -31,13 +31,13 @@ class PerformanceModePolicyTest {
     fun imageLoaderProfile_capsCacheUsesRgb565AndDisablesCrossfadeWhenEnabled() {
         val standard = PerformanceModePolicy.imageLoaderProfile(performanceMode = false)
         assertEquals(0.25, standard.memoryCachePercent, 0.0001)
-        assertEquals(250L * 1024L * 1024L, standard.diskCacheMaxBytes)
+        assertEquals(100L * 1024L * 1024L, standard.diskCacheMaxBytes)
         assertFalse(standard.allowRgb565)
         assertTrue(standard.crossfadeEnabled)
 
         val lowEnd = PerformanceModePolicy.imageLoaderProfile(performanceMode = true)
         assertEquals(0.12, lowEnd.memoryCachePercent, 0.0001)
-        assertEquals(120L * 1024L * 1024L, lowEnd.diskCacheMaxBytes)
+        assertEquals(50L * 1024L * 1024L, lowEnd.diskCacheMaxBytes)
         assertTrue(lowEnd.allowRgb565)
         assertFalse(lowEnd.crossfadeEnabled)
     }
