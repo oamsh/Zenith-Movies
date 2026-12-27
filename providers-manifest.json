@@ -34,7 +34,7 @@
     },
     {
       "id": "zxcstream",
-      "version": 1,
+      "version": 2,
       "displayName": "ZxcStream",
       "mode": "extract",
       "minAppVersionCode": 12,
@@ -43,7 +43,7 @@
         {
           "name": "extract",
           "url": "https://raw.githubusercontent.com/oamsh/Zenith-Movies/master/remote_providers/zxcstream/extract.js",
-          "sha256": "949f5c5947ff049aa760f51013b6cea814da6ede90baec0d63eade180635818a"
+          "sha256": "b03794539fa08aee742f2b9d460568fdedde4fdbe15fd597d6bf50046b593cdb"
         }
       ]
     }

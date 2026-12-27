@@ -232,8 +232,7 @@ async function evpBytesToKey(hostCrypto, passwordBytes, saltBytes) {
     combined.set(prev, 0);
     combined.set(passwordBytes, prev.length);
     combined.set(saltBytes, prev.length + passwordBytes.length);
-    const digestHex = await hostCrypto.md5({
-      data: bytesToHex(combined),
+    const digestHex = await hostCrypto.md5(bytesToHex(combined), {
       inputEncoding: "hex",
       outputEncoding: "hex",
     });
@@ -280,15 +279,17 @@ async function cryptoJsDecrypt(hostCrypto, ciphertext, passphrase) {
     if (trimmed.startsWith("v3_")) {
       const raw = decodeBase64(trimmed.slice(3));
       if (raw.length <= 16) return null;
-      return await hostCrypto.aesCbcDecrypt({
-        ciphertext: encodeBase64(raw.subarray(16)),
-        ciphertextEncoding: "base64",
-        key: passphrase,
-        keyEncoding: "utf8",
-        iv: encodeBase64(raw.subarray(0, 16)),
-        ivEncoding: "base64",
-        outputEncoding: "utf8",
-      });
+      return await hostCrypto.aesCbcDecrypt(
+        encodeBase64(raw.subarray(16)),
+        passphrase,
+        encodeBase64(raw.subarray(0, 16)),
+        {
+          ciphertextEncoding: "base64",
+          keyEncoding: "utf8",
+          ivEncoding: "base64",
+          outputEncoding: "utf8",
+        }
+      );
     }
     const raw = decodeBase64(trimmed);
     if (raw.length <= 16) return null;
@@ -297,15 +298,17 @@ async function cryptoJsDecrypt(hostCrypto, ciphertext, passphrase) {
     const salt = raw.subarray(8, 16);
     const ct = raw.subarray(16);
     const { key, iv } = await evpBytesToKey(hostCrypto, utf8ToBytes(passphrase), salt);
-    return await hostCrypto.aesCbcDecrypt({
-      ciphertext: encodeBase64(ct),
-      ciphertextEncoding: "base64",
-      key: encodeBase64(key),
-      keyEncoding: "base64",
-      iv: encodeBase64(iv),
-      ivEncoding: "base64",
-      outputEncoding: "utf8",
-    });
+    return await hostCrypto.aesCbcDecrypt(
+      encodeBase64(ct),
+      encodeBase64(key),
+      encodeBase64(iv),
+      {
+        ciphertextEncoding: "base64",
+        keyEncoding: "base64",
+        ivEncoding: "base64",
+        outputEncoding: "utf8",
+      }
+    );
   } catch {
     return null;
   }
