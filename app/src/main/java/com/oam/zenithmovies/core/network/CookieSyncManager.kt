@@ -237,6 +237,26 @@ object CookieSyncManager {
     }
 
     /**
+     * Removes a single cookie by name for any matching domain entry and expires it in WebView.
+     */
+    fun removeHostCookie(url: String, cookieName: String) {
+        val host = extractHost(url) ?: return
+        synchronized(this) {
+            hostCookieJar.forEach { (domain, map) ->
+                if (domainMatches(host, domain)) {
+                    map.remove(cookieName)
+                }
+            }
+            persistCookiesLocked()
+        }
+        val cm = cookieManager ?: return
+        runCatching {
+            cm.setCookie(url, "$cookieName=; Max-Age=0; Expires=Thu, 01 Jan 1970 00:00:00 GMT; Path=/")
+            flush()
+        }
+    }
+
+    /**
      * Clears all cookies (useful on session reset or testing).
      */
     fun clearAll() {

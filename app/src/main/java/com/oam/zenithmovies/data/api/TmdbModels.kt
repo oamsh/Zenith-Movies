@@ -103,7 +103,8 @@ data class MovieDto(
     @SerializedName("vote_count") val voteCount: Int,
     @SerializedName("genre_ids") val genreIds: List<Int>? = null,
     @SerializedName("original_language") val originalLanguage: String? = null,
-    @SerializedName("origin_country") val originCountry: List<String>? = null
+    @SerializedName("origin_country") val originCountry: List<String>? = null,
+    val popularity: Double = 0.0
 ) {
     val fullPosterUrl: String?
         get() = posterPath?.let { "https://image.tmdb.org/t/p/w500$it" }
@@ -123,7 +124,8 @@ data class TvDto(
     @SerializedName("vote_count") val voteCount: Int,
     @SerializedName("genre_ids") val genreIds: List<Int>? = null,
     @SerializedName("original_language") val originalLanguage: String? = null,
-    @SerializedName("origin_country") val originCountry: List<String>? = null
+    @SerializedName("origin_country") val originCountry: List<String>? = null,
+    val popularity: Double = 0.0
 ) {
     val fullPosterUrl: String?
         get() = posterPath?.let { "https://image.tmdb.org/t/p/w500$it" }
@@ -143,6 +145,10 @@ data class MovieDetailsDto(
     val runtime: Int?,
     val tagline: String?,
     @SerializedName("original_language") val originalLanguage: String? = null,
+    @SerializedName("origin_country") val originCountry: List<String>? = null,
+    @SerializedName("production_countries") val productionCountries: List<ProductionCountryDto>? = null,
+    @SerializedName("vote_count") val voteCount: Int = 0,
+    val popularity: Double = 0.0,
     val status: String? = null,
     val genres: List<GenreDto>? = null,
     @SerializedName("imdb_id") val imdbId: String? = null,
@@ -331,6 +337,11 @@ data class ProductionCompanyDto(
     val name: String
 )
 
+data class ProductionCountryDto(
+    @SerializedName("iso_3166_1") val iso31661: String? = null,
+    val name: String? = null
+)
+
 data class CreatorDto(
     val id: Int,
     val name: String,
@@ -403,6 +414,9 @@ data class TvDetailsDto(
     val tagline: String? = null,
     @SerializedName("original_language") val originalLanguage: String? = null,
     @SerializedName("origin_country") val originCountry: List<String>? = null,
+    @SerializedName("production_countries") val productionCountries: List<ProductionCountryDto>? = null,
+    @SerializedName("vote_count") val voteCount: Int = 0,
+    val popularity: Double = 0.0,
     val status: String? = null,
     val genres: List<GenreDto>? = null,
     @SerializedName("imdb_id") val imdbId: String? = null,
@@ -513,7 +527,8 @@ data class HomeMediaItem(
     val isTv: Boolean = false,
     val genreIds: List<Int>? = emptyList(),
     val originalLanguage: String? = null,
-    val originCountry: List<String>? = emptyList()
+    val originCountry: List<String>? = emptyList(),
+    val popularity: Double = 0.0
 ) {
     val safeGenreIds: List<Int>
         get() = genreIds.orEmpty()
@@ -581,7 +596,9 @@ fun MovieDto.toHomeMediaItem(): HomeMediaItem = HomeMediaItem(
     voteCount = voteCount,
     isTv = false,
     genreIds = genreIds.orEmpty(),
-    originalLanguage = originalLanguage
+    originalLanguage = originalLanguage,
+    originCountry = originCountry.orEmpty(),
+    popularity = popularity
 )
 
 fun TvDto.toHomeMediaItem(): HomeMediaItem = HomeMediaItem(
@@ -596,7 +613,8 @@ fun TvDto.toHomeMediaItem(): HomeMediaItem = HomeMediaItem(
     isTv = true,
     genreIds = genreIds.orEmpty(),
     originalLanguage = originalLanguage,
-    originCountry = originCountry.orEmpty()
+    originCountry = originCountry.orEmpty(),
+    popularity = popularity
 )
 
 fun MovieDetailsDto.toHeroBannerItem(): HeroBannerItem = HeroBannerItem(

@@ -99,6 +99,7 @@ import com.oam.zenithmovies.ui.screens.home.HomeScreen
 import com.oam.zenithmovies.ui.screens.movies.MoviesScreen
 import com.oam.zenithmovies.ui.screens.settings.SettingsScreen
 import com.oam.zenithmovies.ui.screens.tvshows.TvShowsScreen
+import com.oam.zenithmovies.assistant.presentation.AssistantScreen
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.Home
@@ -138,6 +139,7 @@ private sealed interface DetailRoute {
     data class MovieDetails(val movieId: Int) : DetailRoute
     data class TvShowDetails(val tvId: Int) : DetailRoute
     data class CastDetails(val contentTitle: String, val cast: List<CastMemberDto>) : DetailRoute
+    data object ZenithAssistant : DetailRoute
 }
 
 private sealed class ScreenUiState {
@@ -512,6 +514,18 @@ fun MainScreen() {
                                         }
                                     )
                                 }
+                                DetailRoute.ZenithAssistant -> {
+                                    AssistantScreen(
+                                        onBackClick = {
+                                            if (detailStack.isNotEmpty()) {
+                                                detailStack.removeAt(detailStack.lastIndex)
+                                            }
+                                        },
+                                        onMovieClick = { movieId ->
+                                            detailStack.add(DetailRoute.MovieDetails(movieId))
+                                        }
+                                    )
+                                }
                             }
                         }
                         is ScreenUiState.TabScreen -> {
@@ -540,6 +554,9 @@ fun MainScreen() {
                                                 posterUrl = post.imageUrl
                                             )
                                         )
+                                    },
+                                    onOpenAssistant = {
+                                        detailStack.add(DetailRoute.ZenithAssistant)
                                     }
                                 )
                                 BottomNavTab.MOVIES -> MoviesScreen(
@@ -555,6 +572,9 @@ fun MainScreen() {
                                                 posterUrl = post.imageUrl
                                             )
                                         )
+                                    },
+                                    onOpenAssistant = {
+                                        detailStack.add(DetailRoute.ZenithAssistant)
                                     }
                                 )
                                 BottomNavTab.TV_SHOWS -> TvShowsScreen(
@@ -584,7 +604,8 @@ fun MainScreen() {
 
         val isOnDetailBottomHiddenRoute = currentDetailRoute is DetailRoute.MovieDetails ||
             currentDetailRoute is DetailRoute.TvShowDetails ||
-            currentDetailRoute is DetailRoute.ProviderDetails
+            currentDetailRoute is DetailRoute.ProviderDetails ||
+            currentDetailRoute is DetailRoute.ZenithAssistant
         val showBottomNavBar = !isOnDetailBottomHiddenRoute &&
             (!appearanceConfig.immersiveStickyScroll || !isBottomBarScrollHidden)
         val showHomeModePill = currentDetailRoute == null &&

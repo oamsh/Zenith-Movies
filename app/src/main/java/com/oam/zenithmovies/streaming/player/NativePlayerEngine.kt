@@ -40,6 +40,7 @@ import com.oam.zenithmovies.core.network.NetworkClient
 import com.oam.zenithmovies.core.network.RemoteSourceFailures
 import com.oam.zenithmovies.core.network.UserAgent
 import com.oam.zenithmovies.data.provider.BingeApiProvider
+import com.oam.zenithmovies.data.provider.VidPrimeProvider
 import com.oam.zenithmovies.data.provider.VidSrcMovProvider
 import com.oam.zenithmovies.data.repository.AppearancePreferencesManager
 import com.oam.zenithmovies.data.repository.PerformanceModePolicy
@@ -1384,12 +1385,14 @@ class NativePlayerEngine(
         val extraInterceptors = when (stream.providerId) {
             BingeApiProvider.PROVIDER_ID -> listOf(BingeApiProvider.createMediaInterceptor())
             VidSrcMovProvider.PROVIDER_ID -> listOf(VidSrcMovProvider.createMediaInterceptor())
+            VidPrimeProvider.PROVIDER_ID -> listOf(VidPrimeProvider.createMediaInterceptor())
             else -> emptyList()
         }
         val okHttpClient = NetworkClient.createMediaOkHttpClient(
             headers = mergedHeaders,
             telemetryContext = telemetryContext,
             useSystemDns = useSystemDns,
+            preferDualStackIpv6 = stream.providerId == VidSrcMovProvider.PROVIDER_ID,
             extraInterceptors = extraInterceptors
         )
         val okHttpFactory = OkHttpDataSource.Factory(okHttpClient)

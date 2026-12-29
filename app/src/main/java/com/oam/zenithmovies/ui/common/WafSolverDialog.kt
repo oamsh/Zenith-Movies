@@ -82,21 +82,45 @@ fun WafSolverDialog() {
     var webViewInstance by remember(activeChallenge.id) { mutableStateOf<WebView?>(null) }
     var hasResolved by remember(activeChallenge.id) { mutableStateOf(false) }
 
-    fun checkAndResolve() {
+    var pageFinishedAtMs by remember(activeChallenge.id) { mutableStateOf(0L) }
+
+    fun checkAndResolve(forceManual: Boolean = false) {
         if (hasResolved) return
         CookieSyncManager.flush()
         val cookies = CookieManager.getInstance().getCookie(activeChallenge.url) ?: ""
         val targetCookie = activeChallenge.waitForCookie
 
         if (cookies.contains(targetCookie)) {
-            hasResolved = true
-            CookieSyncManager.storeWafCookies(activeChallenge.url, cookies)
-            ZenithHaptics.success(context)
-            webViewInstance?.evaluateJavascript("(function(){return document.documentElement.outerHTML;})();") { html ->
-                val cleanHtml = html?.removeSurrounding("\"")
+            webViewInstance?.evaluateJavascript(
+                "(function(){return JSON.stringify({title:document.title||'',html:document.documentElement?document.documentElement.outerHTML:''});})();"
+            ) { rawJson ->
+                if (hasResolved) return@evaluateJavascript
+                val unescaped = rawJson
+                    ?.takeIf { it != "null" }
+                    ?.removeSurrounding("\"")
+                    ?.replace("\\\\", "\\")
                     ?.replace("\\\"", "\"")
                     ?.replace("\\n", "\n")
-                    ?: ""
+                    .orEmpty()
+                val lower = unescaped.lowercase()
+                val stillOnChallenge = lower.contains("just a moment") ||
+                    lower.contains("attention required") ||
+                    lower.contains("challenge-form") ||
+                    lower.contains("cf-challenge-running")
+                // Do not tear down the WebView mid-reload while Cloudflare is still transitioning to the target page
+                if (!forceManual && (stillOnChallenge || (isLoading && lower.isBlank()))) {
+                    return@evaluateJavascript
+                }
+                // Let verification hosts finish executing post-Turnstile JS beacons/redirects briefly
+                if (!forceManual && activeChallenge.host.startsWith("userver.", ignoreCase = true)) {
+                    val settledMs = if (pageFinishedAtMs > 0L) System.currentTimeMillis() - pageFinishedAtMs else 0L
+                    if (isLoading || settledMs < 900L) {
+                        return@evaluateJavascript
+                    }
+                }
+                hasResolved = true
+                CookieSyncManager.storeWafCookies(activeChallenge.url, cookies)
+                ZenithHaptics.success(context)
                 val ua = webViewInstance?.settings?.userAgentString ?: UserAgent.MODERN_MOBILE_CHROME
                 WafResolver.completeChallenge(
                     challengeId = activeChallenge.id,
@@ -104,7 +128,7 @@ fun WafSolverDialog() {
                         url = activeChallenge.url,
                         userAgent = ua,
                         cookies = cookies,
-                        html = cleanHtml
+                        html = unescaped
                     )
                 )
             }
@@ -242,12 +266,12 @@ fun WafSolverDialog() {
                                     override fun onPageFinished(view: WebView?, url: String?) {
                                         super.onPageFinished(view, url)
                                         isLoading = false
+                                        pageFinishedAtMs = System.currentTimeMillis()
                                         checkAndResolve()
                                     }
 
                                     override fun onLoadResource(view: WebView?, url: String?) {
                                         super.onLoadResource(view, url)
-                                        checkAndResolve()
                                     }
                                 }
 
@@ -267,7 +291,7 @@ fun WafSolverDialog() {
                 Button(
                     onClick = {
                         ZenithHaptics.click(context)
-                        checkAndResolve()
+                        checkAndResolve(forceManual = true)
                         if (!hasResolved) {
                             // Force resolve with whatever cookies are present
                             val cookies = CookieManager.getInstance().getCookie(activeChallenge.url) ?: ""

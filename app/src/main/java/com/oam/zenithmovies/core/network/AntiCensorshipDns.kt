@@ -58,6 +58,7 @@ object AntiCensorshipDns : Dns {
     }
 
     private val dnsCache = ConcurrentHashMap<String, CacheEntry>()
+    private val dualStackCache = ConcurrentHashMap<String, CacheEntry>()
 
     // Known fallback Anycast IPs for TMDB API and CDN (bypasses total ISP DNS blockage)
     private val HARDCODED_FALLBACKS = mapOf(
@@ -87,9 +88,19 @@ object AntiCensorshipDns : Dns {
         urlTemplate = "https://1.1.1.1/dns-query?name=%s&type=A",
         acceptHeader = "application/dns-json"
     )
+    private val CLOUDFLARE_PRIMARY_AAAA = DohEndpoint(
+        label = "Cloudflare DoH (AAAA)",
+        urlTemplate = "https://1.1.1.1/dns-query?name=%s&type=AAAA",
+        acceptHeader = "application/dns-json"
+    )
     private val CLOUDFLARE_SECONDARY = DohEndpoint(
         label = "Cloudflare Secondary DoH (1.0.0.1)",
         urlTemplate = "https://1.0.0.1/dns-query?name=%s&type=A",
+        acceptHeader = "application/dns-json"
+    )
+    private val CLOUDFLARE_SECONDARY_AAAA = DohEndpoint(
+        label = "Cloudflare Secondary DoH (1.0.0.1 AAAA)",
+        urlTemplate = "https://1.0.0.1/dns-query?name=%s&type=AAAA",
         acceptHeader = "application/dns-json"
     )
     private val GOOGLE_ENDPOINT = DohEndpoint(
@@ -97,11 +108,37 @@ object AntiCensorshipDns : Dns {
         urlTemplate = "https://8.8.8.8/resolve?name=%s&type=A",
         acceptHeader = "application/json"
     )
+    private val GOOGLE_ENDPOINT_AAAA = DohEndpoint(
+        label = "Google DoH (8.8.8.8 AAAA)",
+        urlTemplate = "https://8.8.8.8/resolve?name=%s&type=AAAA",
+        acceptHeader = "application/json"
+    )
     private val ADGUARD_ENDPOINT = DohEndpoint(
         label = "AdGuard DoH",
         urlTemplate = "https://94.140.14.14/resolve?name=%s&type=A",
         acceptHeader = "application/dns-json"
     )
+    private val ADGUARD_ENDPOINT_AAAA = DohEndpoint(
+        label = "AdGuard DoH (AAAA)",
+        urlTemplate = "https://94.140.14.14/resolve?name=%s&type=AAAA",
+        acceptHeader = "application/dns-json"
+    )
+
+    private val dohQueryExecutor by lazy {
+        Executors.newCachedThreadPool { r ->
+            Thread(r, "zenith-doh-query").apply { isDaemon = true }
+        }
+    }
+
+    /**
+     * Dual-stack DoH DNS resolver querying A + AAAA concurrently and preferring verified reachable
+     * native IPv6 edges over congested IPv4 routes (with instant IPv4 fallback when IPv6 is
+     * unreachable). Ideal for hosts whose tokens bind to IP family (e.g. VidSrc.mov).
+     */
+    val dualStackIpv6FirstDns: Dns = object : Dns {
+        override fun lookup(hostname: String): List<InetAddress> =
+            lookupDualStack(hostname, preferNativeIpv6 = true)
+    }
 
     private val dohPool = ConnectionPool(8, 2, TimeUnit.MINUTES)
 
@@ -114,8 +151,8 @@ object AntiCensorshipDns : Dns {
         OkHttpClient.Builder()
             .dispatcher(dispatcher)
             .connectionPool(dohPool)
-            .connectTimeout(2_000, TimeUnit.MILLISECONDS)
-            .readTimeout(2_500, TimeUnit.MILLISECONDS)
+            .connectTimeout(1_500, TimeUnit.MILLISECONDS)
+            .readTimeout(1_800, TimeUnit.MILLISECONDS)
             .build()
     }
 
@@ -211,12 +248,14 @@ object AntiCensorshipDns : Dns {
      */
     fun clearCache() {
         dnsCache.clear()
+        dualStackCache.clear()
     }
 
     fun invalidateHost(hostname: String) {
         val clean = hostname.lowercase().trim()
         if (clean.isNotBlank()) {
             dnsCache.remove(clean)
+            dualStackCache.remove(clean)
         }
     }
 
@@ -338,11 +377,114 @@ object AntiCensorshipDns : Dns {
         throw UnknownHostException("Unable to resolve host '$hostname' via System DNS or DoH")
     }
 
-    private fun resolveSystemFiltered(hostname: String): List<InetAddress> {
+    /**
+     * Resolves both IPv6 (`AAAA`) and IPv4 (`A`) records via DoH / System DNS and ranks verified
+     * reachable endpoints, placing native IPv6 first when [preferNativeIpv6] is true.
+     */
+    fun lookupDualStack(
+        hostname: String,
+        preferNativeIpv6: Boolean = true
+    ): List<InetAddress> {
+        val lowerHost = hostname.lowercase().trim()
+        val now = System.currentTimeMillis()
+        val startNs = System.nanoTime()
+
+        fun elapsedMs(): Long = TimeUnit.NANOSECONDS.toMillis((System.nanoTime() - startNs).coerceAtLeast(0L))
+
+        dualStackCache[lowerHost]?.let { entry ->
+            if (now < entry.expiresAtMs && entry.addresses.isNotEmpty()) {
+                runCatching {
+                    com.oam.zenithmovies.streaming.diagnostics.StreamingDiagnostics.recordDnsResolution(
+                        lowerHost,
+                        "cache_dual",
+                        0L
+                    )
+                }
+                return entry.addresses
+            }
+            dualStackCache.remove(lowerHost, entry)
+        }
+
+        if (lowerHost == "localhost" || lowerHost.endsWith(".local")) {
+            return Dns.SYSTEM.lookup(hostname)
+        }
+
+        if (activeProvider == DnsProvider.SYSTEM) {
+            val sysResult = resolveSystemFiltered(hostname, preferIpv6 = preferNativeIpv6)
+            if (sysResult.isNotEmpty()) {
+                val ordered = finalizeCandidateOrderDualStack(sysResult, preferNativeIpv6)
+                putDualStackCache(lowerHost, ordered, DEFAULT_FALLBACK_TTL_MS, now)
+                runCatching {
+                    com.oam.zenithmovies.streaming.diagnostics.StreamingDiagnostics.recordDnsResolution(
+                        lowerHost,
+                        "system_dual",
+                        elapsedMs()
+                    )
+                }
+                return ordered
+            }
+        }
+
+        val v4Future = dohQueryExecutor.submit(Callable { resolveViaDoH(lowerHost, orderedEndpoints()) })
+        val v6Future = dohQueryExecutor.submit(Callable { resolveViaDoH(lowerHost, orderedAaaaEndpoints()) })
+        val v4Outcome = runCatching { v4Future.get(4_500L, TimeUnit.MILLISECONDS) }.getOrDefault(DohQueryResult.Failed)
+        val v6Outcome = runCatching { v6Future.get(4_500L, TimeUnit.MILLISECONDS) }.getOrDefault(DohQueryResult.Failed)
+
+        val resolvedList = ArrayList<InetAddress>()
+        var ttlMs = DEFAULT_FALLBACK_TTL_MS
+        if (v6Outcome is DohQueryResult.Resolved) {
+            resolvedList.addAll(v6Outcome.addresses)
+            ttlMs = minOf(ttlMs, v6Outcome.ttlMs)
+        }
+        if (v4Outcome is DohQueryResult.Resolved) {
+            resolvedList.addAll(v4Outcome.addresses)
+            ttlMs = minOf(ttlMs, v4Outcome.ttlMs)
+        }
+        val distinctNative = resolvedList.distinct()
+        if (distinctNative.isNotEmpty()) {
+            val ordered = finalizeCandidateOrderDualStack(distinctNative, preferNativeIpv6)
+            putDualStackCache(lowerHost, ordered, ttlMs, now)
+            runCatching {
+                com.oam.zenithmovies.streaming.diagnostics.StreamingDiagnostics.recordDnsResolution(
+                    lowerHost,
+                    "doh_dual:${activeProvider.id}",
+                    elapsedMs()
+                )
+            }
+            return ordered
+        }
+
+        val sysFallback = resolveSystemFiltered(hostname, preferIpv6 = preferNativeIpv6)
+        if (sysFallback.isNotEmpty()) {
+            val ordered = finalizeCandidateOrderDualStack(sysFallback, preferNativeIpv6)
+            putDualStackCache(lowerHost, ordered, DEFAULT_FALLBACK_TTL_MS, now)
+            runCatching {
+                com.oam.zenithmovies.streaming.diagnostics.StreamingDiagnostics.recordDnsResolution(
+                    lowerHost,
+                    "system_dual_fallback",
+                    elapsedMs()
+                )
+            }
+            return ordered
+        }
+
+        if (v4Outcome is DohQueryResult.NxDomain && v6Outcome !is DohQueryResult.Resolved) {
+            throw UnknownHostException("Domain does not exist (NXDOMAIN): $hostname")
+        }
+        throw UnknownHostException("Unable to resolve dual-stack host '$hostname' via System DNS or DoH")
+    }
+
+    private fun resolveSystemFiltered(hostname: String, preferIpv6: Boolean = false): List<InetAddress> {
         return try {
             Dns.SYSTEM.lookup(hostname)
                 .filterNot { Nat64Dns.isBlockedExternalAddress(it) }
-                .sortedBy { if (it is Inet4Address) 0 else 1 }
+                .sortedBy { addr ->
+                    if (preferIpv6) {
+                        if (addr is java.net.Inet6Address) 0 else 1
+                    } else {
+                        if (addr is Inet4Address) 0 else 1
+                    }
+                }
         } catch (_: Exception) {
             emptyList()
         }
@@ -361,6 +503,27 @@ object AntiCensorshipDns : Dns {
             addresses = withNat64,
             nativeAddresses = nativeSet
         ) { addr -> probeTcpReachabilityNs(addr, port = 443, timeoutMs = 900) }
+    }
+
+    private fun finalizeCandidateOrderDualStack(
+        nativeAddresses: List<InetAddress>,
+        preferNativeIpv6: Boolean
+    ): List<InetAddress> {
+        val v6 = nativeAddresses.filterIsInstance<java.net.Inet6Address>().take(4)
+        val v4 = nativeAddresses.filterIsInstance<Inet4Address>().take(4)
+        val balancedNative = if (preferNativeIpv6) (v6 + v4) else (v4 + v6)
+        val withNat64 = if (v6.isNotEmpty()) {
+            balancedNative
+        } else {
+            orderWithNat64(balancedNative)
+        }
+        val nativeSet = nativeAddresses.toSet()
+        return rankReachableAddresses(
+            addresses = withNat64,
+            nativeAddresses = nativeSet,
+            preferNativeIpv6 = preferNativeIpv6,
+            maxWaitMs = 1_600L
+        ) { addr -> probeTcpReachabilityNs(addr, port = 443, timeoutMs = 1_400) }
     }
 
     private fun probeTcpReachabilityNs(addr: InetAddress, port: Int, timeoutMs: Int): Long? {
@@ -386,6 +549,8 @@ object AntiCensorshipDns : Dns {
     internal fun rankReachableAddresses(
         addresses: List<InetAddress>,
         nativeAddresses: Set<InetAddress> = emptySet(),
+        preferNativeIpv6: Boolean = false,
+        maxWaitMs: Long = 1_050L,
         probe: (InetAddress) -> Long?
     ): List<InetAddress> {
         if (addresses.size <= 1) return addresses
@@ -393,7 +558,7 @@ object AntiCensorshipDns : Dns {
         val futures = candidates.map { addr ->
             addr to reachabilityExecutor.submit(Callable { probe(addr) })
         }
-        val deadlineNs = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(1_050L)
+        val deadlineNs = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(maxWaitMs)
         val rtts = HashMap<InetAddress, Long>(candidates.size)
         for ((addr, fut) in futures) {
             val remainingNs = (deadlineNs - System.nanoTime()).coerceAtLeast(1L)
@@ -408,6 +573,12 @@ object AntiCensorshipDns : Dns {
         val reachable = addresses.filter { it in rtts }.sortedWith(
             compareBy<InetAddress> { addr ->
                 if (nativeAddresses.isNotEmpty() && addr !in nativeAddresses) 1 else 0
+            }.thenBy { addr ->
+                if (preferNativeIpv6 && addr in nativeAddresses) {
+                    if (addr is java.net.Inet6Address) 0 else 1
+                } else {
+                    0
+                }
             }.thenBy { rtts[it] ?: Long.MAX_VALUE }
         )
         val remaining = addresses.filterNot { it in rtts }
@@ -437,16 +608,39 @@ object AntiCensorshipDns : Dns {
         )
     }
 
+    private fun putDualStackCache(hostname: String, addresses: List<InetAddress>, ttlMs: Long, now: Long) {
+        if (dualStackCache.size >= MAX_CACHE_ENTRIES) {
+            val expiredKeys = dualStackCache.entries.filter { now >= it.value.expiresAtMs }.map { it.key }
+            expiredKeys.forEach { dualStackCache.remove(it) }
+            if (dualStackCache.size >= MAX_CACHE_ENTRIES) {
+                dualStackCache.clear()
+            }
+        }
+        dualStackCache[hostname] = CacheEntry(
+            addresses = addresses,
+            expiresAtMs = now + ttlMs.coerceIn(MIN_TTL_MS, MAX_TTL_MS)
+        )
+    }
+
     private fun orderedEndpoints(): List<DohEndpoint> = when (activeProvider) {
         DnsProvider.ADGUARD -> listOf(ADGUARD_ENDPOINT, CLOUDFLARE_PRIMARY, GOOGLE_ENDPOINT, CLOUDFLARE_SECONDARY)
         DnsProvider.GOOGLE -> listOf(GOOGLE_ENDPOINT, CLOUDFLARE_PRIMARY, CLOUDFLARE_SECONDARY)
         else -> listOf(CLOUDFLARE_PRIMARY, GOOGLE_ENDPOINT, CLOUDFLARE_SECONDARY)
     }
 
-    private fun resolveViaDoH(hostname: String): DohQueryResult {
+    private fun orderedAaaaEndpoints(): List<DohEndpoint> = when (activeProvider) {
+        DnsProvider.ADGUARD -> listOf(ADGUARD_ENDPOINT_AAAA, CLOUDFLARE_PRIMARY_AAAA, GOOGLE_ENDPOINT_AAAA, CLOUDFLARE_SECONDARY_AAAA)
+        DnsProvider.GOOGLE -> listOf(GOOGLE_ENDPOINT_AAAA, CLOUDFLARE_PRIMARY_AAAA, CLOUDFLARE_SECONDARY_AAAA)
+        else -> listOf(CLOUDFLARE_PRIMARY_AAAA, GOOGLE_ENDPOINT_AAAA, CLOUDFLARE_SECONDARY_AAAA)
+    }
+
+    private fun resolveViaDoH(
+        hostname: String,
+        endpoints: List<DohEndpoint> = orderedEndpoints()
+    ): DohQueryResult {
         var sawNxDomain = false
         var hadTransientError = false
-        for (endpoint in orderedEndpoints()) {
+        for (endpoint in endpoints) {
             when (val res = queryDohEndpoint(endpoint, hostname)) {
                 is DohQueryResult.Resolved -> return res
                 DohQueryResult.NxDomain -> sawNxDomain = true
@@ -456,7 +650,7 @@ object AntiCensorshipDns : Dns {
         if (hadTransientError) {
             runCatching { dohPool.evictAll() }
             // Single transient retry across primary endpoint after connection eviction
-            val retryRes = queryDohEndpoint(orderedEndpoints().first(), hostname)
+            val retryRes = queryDohEndpoint(endpoints.first(), hostname)
             if (retryRes is DohQueryResult.Resolved) return retryRes
         }
         return if (sawNxDomain) DohQueryResult.NxDomain else DohQueryResult.Failed
@@ -529,6 +723,7 @@ object AntiCensorshipDns : Dns {
 
     internal fun clearCacheForTest() {
         dnsCache.clear()
+        dualStackCache.clear()
         speedProbeOverrideForTest = null
     }
 }

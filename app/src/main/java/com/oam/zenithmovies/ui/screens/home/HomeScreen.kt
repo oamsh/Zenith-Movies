@@ -166,7 +166,8 @@ fun HomeScreen(
     onMovieClick: (movieId: Int) -> Unit = {},
     onTvClick: (tvId: Int) -> Unit = {},
     onOpenVegaCategory: (providerId: String, title: String, filter: String, initialPosts: List<VegaPost>) -> Unit = { _, _, _, _ -> },
-    onVegaPostClick: (VegaPost) -> Unit = {}
+    onVegaPostClick: (VegaPost) -> Unit = {},
+    onOpenAssistant: () -> Unit = {}
 ) {
     val activeProviderId by viewModel.activeProviderIdFlow.collectAsState()
     val isSingleProviderMode = activeProviderId != CatalogProviderManager.ALL_DEFAULT
@@ -1152,9 +1153,14 @@ fun HomeScreen(
                 .statusBarsPadding()
                 .padding(horizontal = 16.dp, vertical = 8.dp)
         ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
             Box(
                 modifier = Modifier
-                    .fillMaxWidth()
+                    .weight(1f)
                     .height(48.dp)
                     .liquidGlassSurface(
                         backdrop = homeContentBackdrop,
@@ -1240,6 +1246,43 @@ fun HomeScreen(
                         }
                     }
                 }
+            }
+
+            Box(
+                modifier = Modifier
+                    .size(48.dp)
+                    .liquidGlassSurface(
+                        backdrop = homeContentBackdrop,
+                        shape = RoundedCornerShape(24.dp),
+                        blurRadius = 16.dp,
+                        refractionHeight = 10.dp,
+                        refractionAmount = 22.dp,
+                        surfaceTint = zenithColors.glassSurfaceTint,
+                        fallbackTint = zenithColors.glassFallbackTint,
+                        highlightAlpha = if (zenithColors.isDark) 0.65f else 0.52f,
+                        shadowRadius = if (zenithColors.isDark) 16.dp else 10.dp,
+                        shadowAlpha = if (zenithColors.isDark) 0.45f else 0.14f,
+                        innerShadowColor = if (zenithColors.isDark) Color.White.copy(alpha = 0.14f) else Color.White.copy(alpha = 0.55f)
+                    )
+                    .then(
+                        if (zenithColors.isDark) Modifier
+                        else Modifier.border(0.85.dp, zenithColors.cardBorder.copy(alpha = 0.75f), RoundedCornerShape(24.dp))
+                    )
+                    .clip(RoundedCornerShape(24.dp))
+                    .clickable {
+                        ZenithHaptics.click(context)
+                        viewModel.clearSearch()
+                        onOpenAssistant()
+                    },
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(
+                    imageVector = Icons.Default.AutoAwesome,
+                    contentDescription = "Zenith Assistant",
+                    tint = accentColor,
+                    modifier = Modifier.size(20.dp)
+                )
+            }
             }
 
             // Real-time Global Search Results Overlay (Frosted Liquid Glass Card)

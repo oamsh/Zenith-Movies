@@ -664,7 +664,11 @@ class PlayerActivity : ComponentActivity() {
                                     fastLocked
                                 } else {
                                     val cachedOttTmdbId = com.oam.zenithmovies.data.provider.OttMirrorClient
-                                        .getCachedTmdbId(ottProvider, currentEpisodeLink) ?: resolvedTmdbId
+                                        .getCachedTmdbId(ottProvider, currentEpisodeLink)
+                                        ?: providerPostLink?.let {
+                                            com.oam.zenithmovies.data.provider.OttMirrorClient.getCachedTmdbId(ottProvider, it)
+                                        }
+                                        ?: resolvedTmdbId
                                     kotlinx.coroutines.withTimeoutOrNull(18_000L) {
                                         MultiProviderResolver.resolveAllStreams(
                                             tmdbId = cachedOttTmdbId,
@@ -1535,7 +1539,7 @@ class PlayerActivity : ComponentActivity() {
                                             engine.updateResolvingStatus("Connecting to $providerTitle...")
                                         }
                                         val primaryStreams = kotlinx.coroutines.withTimeoutOrNull(
-                                            if (ottProvider != null) 9_000L else 42_000L
+                                            if (ottProvider != null) 14_000L else 42_000L
                                         ) {
                                             if (ottProvider != null) {
                                                 VegaProviderRepository.getStreamsFast(
@@ -1543,7 +1547,7 @@ class PlayerActivity : ComponentActivity() {
                                                     link = activeProviderLink,
                                                     type = vegaStreamType,
                                                     fallbackTitle = seriesCleanName,
-                                                    maxHandshakeWaitMs = 4_500L
+                                                    maxHandshakeWaitMs = 9_500L
                                                 )
                                             } else {
                                                 VegaProviderRepository.getStreams(
@@ -1562,16 +1566,66 @@ class PlayerActivity : ComponentActivity() {
                                                 )
                                             }
                                         }
-                                        val hasFastPlayable = primaryStreams.orEmpty().any {
+                                        val postSyncStreams = if (
+                                            ottProvider != null &&
+                                            primaryStreams.orEmpty().none {
+                                                it.url.startsWith("http://", ignoreCase = true) ||
+                                                    it.url.startsWith("https://", ignoreCase = true)
+                                            }
+                                        ) {
+                                            var syncWaitedMs = 0L
+                                            var notified = false
+                                            while (
+                                                (com.oam.zenithmovies.core.network.WafResolver.activeChallenge.value != null && syncWaitedMs < 35_000L) ||
+                                                (com.oam.zenithmovies.data.provider.OttMirrorClient.isSessionRefreshActive() && syncWaitedMs < 14_000L)
+                                            ) {
+                                                if (!notified) {
+                                                    notified = true
+                                                    runOnUiThread {
+                                                        engine.updateResolvingStatus("Verifying OTT Mirror session...")
+                                                    }
+                                                }
+                                                kotlinx.coroutines.delay(500L)
+                                                syncWaitedMs += 500L
+                                            }
+                                            if (syncWaitedMs > 0L) {
+                                                kotlinx.coroutines.withTimeoutOrNull(6_000L) {
+                                                    VegaProviderRepository.getStreamsFast(
+                                                        providerId = lockedProviderId,
+                                                        link = activeProviderLink,
+                                                        type = vegaStreamType,
+                                                        fallbackTitle = seriesCleanName,
+                                                        maxHandshakeWaitMs = 2_000L
+                                                    )
+                                                }?.also { fetched ->
+                                                    if (fetched.isNotEmpty()) {
+                                                        com.oam.zenithmovies.data.provider.StreamCacheManager.putProviderStreams(
+                                                            lockedProviderId,
+                                                            activeProviderLink,
+                                                            fetched
+                                                        )
+                                                    }
+                                                }
+                                            } else {
+                                                primaryStreams
+                                            }
+                                        } else {
+                                            primaryStreams
+                                        }
+                                        val hasFastPlayable = postSyncStreams.orEmpty().any {
                                             it.url.startsWith("http://", ignoreCase = true) ||
                                                 it.url.startsWith("https://", ignoreCase = true)
                                         }
                                         if (hasFastPlayable || ottProvider == null) {
-                                            primaryStreams
+                                            postSyncStreams
                                         } else {
                                             usedCloudFallback = true
                                             val cachedOttTmdbId = com.oam.zenithmovies.data.provider.OttMirrorClient
-                                                .getCachedTmdbId(ottProvider, activeProviderLink) ?: resolvedTmdbId
+                                                .getCachedTmdbId(ottProvider, activeProviderLink)
+                                                ?: providerPostLink?.let {
+                                                    com.oam.zenithmovies.data.provider.OttMirrorClient.getCachedTmdbId(ottProvider, it)
+                                                }
+                                                ?: resolvedTmdbId
                                             val preferredFallbackServer = if (cachedOttTmdbId > 0) {
                                                 serverPrefMgr.getPreferredServer(cachedOttTmdbId, isTv, currentSeason, currentEpisode)
                                             } else {

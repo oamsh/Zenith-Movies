@@ -288,6 +288,7 @@ object RemoteJsProviderRunner {
             "cinesrc" -> "CineSrc"
             "bingeapi" -> "BingeAPI"
             "vidsrc_mov" -> "VidSrc.mov"
+            "vidprime" -> "VidPrime"
             "castle" -> "Castle"
             "cinejoy" -> "Cinejoy"
             "movy" -> "Movy"

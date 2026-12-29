@@ -26,6 +26,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.ArrowForward
+import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material3.Icon
 import com.oam.zenithmovies.ui.common.GridPageSkeleton
 import com.oam.zenithmovies.ui.common.LiquidGlassDarkCanvas
@@ -119,6 +120,7 @@ object MoviesScreenStateHolder {
 fun MoviesScreen(
     onMovieClick: (Int) -> Unit = {},
     onVegaPostClick: (VegaPost) -> Unit = {},
+    onOpenAssistant: () -> Unit = {},
     repository: MovieRepository = remember { MovieRepository() }
 ) {
     val activeProviderId by CatalogProviderManager.effectiveCatalogProviderIdFlow.collectAsState()
@@ -313,12 +315,44 @@ fun MoviesScreen(
                 .statusBarsPadding()
                 .padding(bottom = 8.dp)
         ) {
-            ScreenHeaderPill(
-                title = "Movies",
-                icon = TablerIcons.Movie,
-                backdrop = gridBackdrop,
-                modifier = Modifier.padding(start = 16.dp, top = 12.dp, bottom = 6.dp)
-            )
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                ScreenHeaderPill(
+                    title = "Movies",
+                    icon = TablerIcons.Movie,
+                    backdrop = gridBackdrop
+                )
+
+                LiquidGlassPillButton(
+                    backdrop = gridBackdrop,
+                    onClick = {
+                        ZenithHaptics.click(context)
+                        onOpenAssistant()
+                    },
+                    isPrimaryGlass = false,
+                    shape = RoundedCornerShape(50),
+                    contentPadding = PaddingValues(horizontal = 13.dp, vertical = 9.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.AutoAwesome,
+                        contentDescription = "Zenith Assistant",
+                        tint = zenithColors.accent,
+                        modifier = Modifier.size(16.dp)
+                    )
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text(
+                        text = "Assistant",
+                        color = zenithColors.textPrimary,
+                        fontSize = 12.5.sp,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                }
+            }
 
             LiquidGlassSearchField(
                 query = MoviesScreenStateHolder.searchQuery,

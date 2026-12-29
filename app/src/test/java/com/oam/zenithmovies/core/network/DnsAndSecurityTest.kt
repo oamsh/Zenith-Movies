@@ -307,4 +307,32 @@ class DnsAndSecurityTest {
         }
         assertEquals(listOf(nat64V6, nativeV4), ipv6OnlyNetwork)
     }
+
+    @Test
+    fun dualStackIpv6PreferencePrioritizesReachableNativeIpv6WithIpv4Fallback() {
+        val nativeV6 = InetAddress.getByName("2606:4700:3032::ac43:d992")
+        val nativeV4 = InetAddress.getByName("104.21.75.81")
+        val nativeSet = setOf(nativeV6, nativeV4)
+
+        val dualStack = AntiCensorshipDns.rankReachableAddresses(
+            addresses = listOf(nativeV4, nativeV6),
+            nativeAddresses = nativeSet,
+            preferNativeIpv6 = true
+        ) { addr ->
+            // Even when IPv4 TCP SYN/ACK is slightly faster, dual-stack native IPv6 is prioritized
+            // to avoid congested IPv4 peering while retaining IPv4 as immediate fallback.
+            if (addr == nativeV4) 20_000_000L else 45_000_000L
+        }
+        assertEquals(listOf(nativeV6, nativeV4), dualStack)
+
+        // When IPv6 is unreachable (IPv4-only carrier), native IPv4 wins with zero stall.
+        val ipv4OnlyCarrier = AntiCensorshipDns.rankReachableAddresses(
+            addresses = listOf(nativeV6, nativeV4),
+            nativeAddresses = nativeSet,
+            preferNativeIpv6 = true
+        ) { addr ->
+            if (addr == nativeV4) 25_000_000L else null
+        }
+        assertEquals(listOf(nativeV4, nativeV6), ipv4OnlyCarrier)
+    }
 }

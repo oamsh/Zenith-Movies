@@ -364,6 +364,24 @@ class VidSrcMovProviderTest {
         assertEquals(1, report.streamCount)
     }
 
+    @Test
+    fun stampTokenOverwriteAndPoolFallbackWithoutChildProbeWorkCleanly() = runBlocking {
+        val raw = "https://cdn.vidsrc.mock/plp/abc1234567890123456789012345678901234567890?token=old_tok"
+        assertEquals(raw, VidSrcMovProvider.stampTokenOnUrl(raw, "new_tok"))
+        assertEquals(
+            "https://cdn.vidsrc.mock/plp/abc1234567890123456789012345678901234567890?token=new_tok",
+            VidSrcMovProvider.stampTokenOnUrl(raw, "new_tok", overwrite = true)
+        )
+
+        VidSrcMovProvider.registerHostToken(
+            streamOrigin = "https://cdn.vidsrc.mock",
+            token = "tok-live",
+            genToken = "gen",
+            playerOrigin = "https://player.mock"
+        )
+        assertTrue(VidSrcMovProvider.isKnownVidSrcHost("cdn.vidsrc.mock"))
+    }
+
     private fun textResponse(
         request: okhttp3.Request,
         code: Int,

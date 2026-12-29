@@ -78,6 +78,7 @@ object VidSrcMovProvider {
     private const val CHROME_USER_AGENT = UserAgent.MODERN_MOBILE_CHROME
 
     private const val TOKEN_TTL_MS = 18 * 60_000L
+    private const val POOL_HOST_CACHE_TTL_MS = 15 * 60_000L
     private const val WASM_CACHE_TTL_MS = 10 * 60_000L
     private const val MAX_WASM_CACHE = 4
     private const val MAX_PHOTO_OFFSET_BYTES = 50_000_000L
@@ -131,9 +132,16 @@ object VidSrcMovProvider {
 
     private val hostTokens = ConcurrentHashMap<String, HostTokenEntry>()
     private val wasmCache = ConcurrentHashMap<String, CachedWasmBytes>()
+    private val knownVidSrcHosts = ConcurrentHashMap.newKeySet<String>()
 
     @Volatile
     private var discoveredWrapperUrl: String? = null
+
+    @Volatile
+    private var cachedPoolApiHost: String? = null
+
+    @Volatile
+    private var cachedPoolApiHostAtMs: Long = 0L
 
     @Volatile
     internal var httpClientOverrideForTest: OkHttpClient? = null
@@ -163,22 +171,50 @@ object VidSrcMovProvider {
         wasmDecryptOverrideForTest = null
         extractionOverrideForTest = null
         discoveredWrapperUrl = null
+        cachedPoolApiHost = null
+        cachedPoolApiHostAtMs = 0L
         hostTokens.clear()
         wasmCache.clear()
+        knownVidSrcHosts.clear()
+    }
+
+    internal fun isKnownVidSrcHost(host: String?): Boolean {
+        val clean = host?.trim()?.lowercase(Locale.US).orEmpty()
+        return clean.isNotBlank() && knownVidSrcHosts.contains(clean)
+    }
+
+    private fun activePoolHostOrNull(): String? {
+        val host = cachedPoolApiHost ?: return null
+        if (System.currentTimeMillis() - cachedPoolApiHostAtMs > POOL_HOST_CACHE_TTL_MS) {
+            cachedPoolApiHost = null
+            return null
+        }
+        return host
+    }
+
+    private fun recordPoolHost(host: String?) {
+        val clean = host?.trim()?.takeIf { it.isNotBlank() } ?: return
+        cachedPoolApiHost = clean
+        cachedPoolApiHostAtMs = System.currentTimeMillis()
+        knownVidSrcHosts.add(clean.lowercase(Locale.US))
     }
 
     private val httpClient: OkHttpClient by lazy {
         ProviderCloudSupport.sharedProviderClient.newBuilder()
+            .dns(com.oam.zenithmovies.core.network.AntiCensorshipDns.dualStackIpv6FirstDns)
             .connectTimeout(5, TimeUnit.SECONDS)
-            .readTimeout(7, TimeUnit.SECONDS)
+            .readTimeout(8, TimeUnit.SECONDS)
+            .retryOnConnectionFailure(true)
             .addInterceptor(createMediaInterceptor())
             .build()
     }
 
     private val tokenRefreshClient: OkHttpClient by lazy {
         ProviderCloudSupport.sharedProviderClient.newBuilder()
+            .dns(com.oam.zenithmovies.core.network.AntiCensorshipDns.dualStackIpv6FirstDns)
             .connectTimeout(4, TimeUnit.SECONDS)
-            .readTimeout(5, TimeUnit.SECONDS)
+            .readTimeout(6, TimeUnit.SECONDS)
+            .retryOnConnectionFailure(true)
             .build()
     }
 
@@ -248,11 +284,11 @@ object VidSrcMovProvider {
             SA_PATH_RE.containsMatchIn(path)
     }
 
-    internal fun stampTokenOnUrl(url: String, token: String): String {
+    internal fun stampTokenOnUrl(url: String, token: String, overwrite: Boolean = false): String {
         if (token.isBlank()) return url
         val parsed = url.toHttpUrlOrNull() ?: return url
-        if (!parsed.queryParameter("token").isNullOrBlank() ||
-            !parsed.queryParameter("cast_token").isNullOrBlank()
+        if (!overwrite && (!parsed.queryParameter("token").isNullOrBlank() ||
+            !parsed.queryParameter("cast_token").isNullOrBlank())
         ) {
             return url
         }
@@ -281,6 +317,7 @@ object VidSrcMovProvider {
         playerOrigin: String
     ) {
         if (streamOrigin.isBlank() || token.isBlank()) return
+        streamOrigin.toHttpUrlOrNull()?.host?.lowercase(Locale.US)?.let { knownVidSrcHosts.add(it) }
         hostTokens[streamOrigin.lowercase(Locale.US)] = HostTokenEntry(
             token = token,
             genToken = genToken,
@@ -347,7 +384,7 @@ object VidSrcMovProvider {
         override fun read(sink: Buffer, byteCount: Long): Long {
             while (bytesToSkip > 0L) {
                 discardBuf.clear()
-                val step = min(bytesToSkip, 8192L)
+                val step = min(bytesToSkip, 32768L)
                 val skipped = super.read(discardBuf, step)
                 if (skipped == -1L) return -1L
                 bytesToSkip -= skipped
@@ -384,7 +421,7 @@ object VidSrcMovProvider {
                 } else {
                     entry.token
                 }
-                effectiveUrl = stampTokenOnUrl(origUrl, activeToken)
+                effectiveUrl = stampTokenOnUrl(origUrl, activeToken, overwrite = true)
             }
         }
 
@@ -407,12 +444,16 @@ object VidSrcMovProvider {
         }
 
         var response = chain.proceed(buildTargetRequest(effectiveUrl))
-        if (response.code == 403 && isTokenPath && origin != null && httpClientOverrideForTest == null) {
+        if ((response.code == 401 || response.code == 403) &&
+            isTokenPath &&
+            origin != null &&
+            httpClientOverrideForTest == null
+        ) {
             val entry = hostTokens[origin]
             val refreshed = entry?.let { refreshHostTokenSync(origin, it) }
             if (!refreshed.isNullOrBlank()) {
                 val retriedBase = origReq.url.newBuilder().removeAllQueryParameters("token").build().toString()
-                val retriedUrl = stampTokenOnUrl(retriedBase, refreshed)
+                val retriedUrl = stampTokenOnUrl(retriedBase, refreshed, overwrite = true)
                 if (retriedUrl != effectiveUrl) {
                     response.close()
                     response = chain.proceed(buildTargetRequest(retriedUrl))
@@ -738,6 +779,40 @@ object VidSrcMovProvider {
         }
 
         @SuppressLint("SetJavaScriptEnabled", "JavascriptInterface")
+        fun prewarmAsync() {
+            if (webView != null && readyDeferred.isCompleted) return
+            runCatching {
+                val ctx = ZenithApp.instance.applicationContext
+                mainHandler.post {
+                    if (webView != null) return@post
+                    try {
+                        val newReady = CompletableDeferred<Unit>()
+                        readyDeferred = newReady
+                        val wv = WebView(ctx).apply {
+                            settings.javaScriptEnabled = true
+                            settings.allowFileAccess = false
+                            settings.allowContentAccess = false
+                            addJavascriptInterface(Bridge(), "__vsWasmBridge")
+                            webViewClient = object : WebViewClient() {
+                                override fun shouldInterceptRequest(
+                                    view: WebView?,
+                                    request: WebResourceRequest?
+                                ): WebResourceResponse? {
+                                    val u = request?.url?.toString().orEmpty()
+                                    return if (u == ORIGIN) null
+                                    else WebResourceResponse("text/plain", "utf-8", ByteArrayInputStream(ByteArray(0)))
+                                }
+                            }
+                        }
+                        webView = wv
+                        wv.loadDataWithBaseURL(ORIGIN, HTML, "text/html", "utf-8", null)
+                    } catch (_: Throwable) {
+                    }
+                }
+            }
+        }
+
+        @SuppressLint("SetJavaScriptEnabled", "JavascriptInterface")
         private suspend fun ensureReady() {
             if (webView != null && readyDeferred.isCompleted) return
             initMutex.withLock {
@@ -941,150 +1016,159 @@ object VidSrcMovProvider {
         val client = activeClient()
         val safeSeason = season.coerceAtLeast(1)
         val safeEpisode = episode.coerceAtLeast(1)
+        val suppliedImdb = imdbId?.trim()?.takeIf { it.startsWith("tt") }
 
-        val (landingUrl, wrapperOrigin) = fetchLandingSrc(client, tmdbId, isTv, safeSeason, safeEpisode)
-            ?: return@withContext emptyList()
-        val playerOrigin = originOf(landingUrl) ?: return@withContext emptyList()
+        if (wasmDecryptOverrideForTest == null) {
+            WasmDecryptor.prewarmAsync()
+        }
 
-        val landRes = HlsManifestInspectHelper.executeHttp(
-            client = client,
-            url = landingUrl,
-            headers = mapOf("User-Agent" to CHROME_USER_AGENT, "Referer" to "$wrapperOrigin/"),
-            timeoutMs = 5_500L
-        ) ?: return@withContext emptyList()
-        val cfgObj = parseCfgJson(landRes.body) ?: return@withContext emptyList()
-        val metaApi = cfgObj.stringOrNull("metaApi")
-        val playerRel = cfgObj.stringOrNull("playerUrl") ?: return@withContext emptyList()
-        val playerUrl = HlsManifestInspectHelper.resolveRelativeUri(playerRel, playerOrigin)
+        coroutineScope {
+            val earlyStremioJob = if (!suppliedImdb.isNullOrBlank()) {
+                async {
+                    fetchStremioSubtitles(client, suppliedImdb, isTv, safeSeason, safeEpisode)
+                }
+            } else {
+                null
+            }
 
-        val (metaRes, playerRes) = coroutineScope {
+            val (landingUrl, wrapperOrigin) = fetchLandingSrc(client, tmdbId, isTv, safeSeason, safeEpisode)
+                ?: return@coroutineScope emptyList()
+            val playerOrigin = originOf(landingUrl) ?: return@coroutineScope emptyList()
+
+            val landRes = HlsManifestInspectHelper.executeHttp(
+                client = client,
+                url = landingUrl,
+                headers = mapOf("User-Agent" to CHROME_USER_AGENT, "Referer" to "$wrapperOrigin/"),
+                timeoutMs = 5_000L
+            ) ?: return@coroutineScope emptyList()
+            val cfgObj = parseCfgJson(landRes.body) ?: return@coroutineScope emptyList()
+            val metaApi = cfgObj.stringOrNull("metaApi")
+            val playerRel = cfgObj.stringOrNull("playerUrl") ?: return@coroutineScope emptyList()
+            val playerUrl = HlsManifestInspectHelper.resolveRelativeUri(playerRel, playerOrigin)
+
             val metaDef = async {
-                if (metaApi.isNullOrBlank()) null
-                else HlsManifestInspectHelper.executeHttp(
-                    client = client,
-                    url = metaApi,
-                    headers = mapOf(
-                        "User-Agent" to CHROME_USER_AGENT,
-                        "Origin" to playerOrigin,
-                        "Referer" to "$playerOrigin/"
-                    ),
-                    timeoutMs = 4_500L
-                )
+                if (metaApi.isNullOrBlank()) {
+                    null
+                } else {
+                    HlsManifestInspectHelper.executeHttp(
+                        client = client,
+                        url = metaApi,
+                        headers = mapOf(
+                            "User-Agent" to CHROME_USER_AGENT,
+                            "Origin" to playerOrigin,
+                            "Referer" to "$playerOrigin/"
+                        ),
+                        timeoutMs = 3_500L
+                    )
+                }
             }
             val playerDef = async {
                 HlsManifestInspectHelper.executeHttp(
                     client = client,
                     url = playerUrl,
                     headers = mapOf("User-Agent" to CHROME_USER_AGENT, "Referer" to landingUrl),
-                    timeoutMs = 5_500L
+                    timeoutMs = 5_000L
                 )
             }
-            metaDef.await() to playerDef.await()
-        }
 
-        val metaJson = metaRes?.takeIf { it.code in 200..299 }?.body?.let {
-            runCatching { JsonParser.parseString(it).asJsonObject }.getOrNull()
-        }
-        val metaData = metaJson?.getAsJsonObject("data")
-        val resolvedImdbId = imdbId?.trim()?.takeIf { it.startsWith("tt") }
-            ?: metaData?.stringOrNull("imdb_id")?.takeIf { it.startsWith("tt") }
-            ?: ""
-        val fileNameHint = metaData?.stringOrNull("file_name")
-        val poolHost = metaData?.stringOrNull("stream_urls_api_host")
-        val metaSubs = parseDefaultSubtitles(metaJson, playerOrigin)
+            val playerRes = playerDef.await()
+            val warmPoolHost = activePoolHostOrNull()
+            val metaWaitCapMs = if (warmPoolHost != null && !suppliedImdb.isNullOrBlank()) 1_400L else 3_200L
+            val metaRes = withTimeoutOrNull(metaWaitCapMs) { metaDef.await() }
 
-        val playerHtml = playerRes?.takeIf { it.code in 200..299 }?.body ?: return@withContext emptyList()
-        val configObj = parsePlayerConfigJson(playerHtml) ?: return@withContext emptyList()
-        if (configObj.get("rateLimited")?.takeIf { it.isJsonPrimitive }?.asBoolean == true) {
-            Log.w(TAG, "VidSrc.mov player reported rateLimited=true for tmdb=$tmdbId")
-            return@withContext emptyList()
-        }
-        if (configObj.stringOrNull("apiToken").isNullOrBlank() &&
-            (configObj.has("turnstile") || configObj.has("cstCaptcha"))
-        ) {
-            Log.w(TAG, "VidSrc.mov player gated by interactive challenge for tmdb=$tmdbId")
-            return@withContext emptyList()
-        }
+            val metaJson = metaRes?.takeIf { it.code in 200..299 }?.body?.let {
+                runCatching { JsonParser.parseString(it).asJsonObject }.getOrNull()
+            }
+            val metaData = metaJson?.getAsJsonObject("data")
+            val resolvedImdbId = suppliedImdb
+                ?: metaData?.stringOrNull("imdb_id")?.takeIf { it.startsWith("tt") }
+                ?: ""
+            val fileNameHint = metaData?.stringOrNull("file_name")
+            val discoveredPoolHost = metaData?.stringOrNull("stream_urls_api_host")
+            if (discoveredPoolHost != null) recordPoolHost(discoveredPoolHost)
+            val poolHost = discoveredPoolHost ?: warmPoolHost
+            val metaSubs = parseDefaultSubtitles(metaJson, playerOrigin)
 
-        val stremioSubsJob = coroutineScope {
-            async {
+            val playerHtml = playerRes?.takeIf { it.code in 200..299 }?.body ?: return@coroutineScope emptyList()
+            val configObj = parsePlayerConfigJson(playerHtml) ?: return@coroutineScope emptyList()
+            if (configObj.get("rateLimited")?.takeIf { it.isJsonPrimitive }?.asBoolean == true) {
+                Log.w(TAG, "VidSrc.mov player reported rateLimited=true for tmdb=$tmdbId")
+                return@coroutineScope emptyList()
+            }
+            if (configObj.stringOrNull("apiToken").isNullOrBlank() &&
+                (configObj.has("turnstile") || configObj.has("cstCaptcha"))
+            ) {
+                Log.w(TAG, "VidSrc.mov player gated by interactive challenge for tmdb=$tmdbId")
+                return@coroutineScope emptyList()
+            }
+
+            val stremioSubsJob = earlyStremioJob ?: async {
                 if (resolvedImdbId.isBlank()) emptyList()
-                else {
-                    val subBase = (stremioSubBaseOverrideForTest ?: DEFAULT_STREMIO_SUB_BASE).trimEnd('/')
-                    val subUrl = if (isTv) {
-                        "$subBase/subtitles/series/$resolvedImdbId:$safeSeason:$safeEpisode.json"
-                    } else {
-                        "$subBase/subtitles/movie/$resolvedImdbId.json"
-                    }
-                    val subRes = HlsManifestInspectHelper.executeHttp(
-                        client = client,
-                        url = subUrl,
-                        headers = mapOf("User-Agent" to CHROME_USER_AGENT),
-                        timeoutMs = 2_200L,
-                        maxBodyBytes = 256 * 1024
-                    )
-                    parseStremioSubtitles(subRes?.takeIf { it.code in 200..299 }?.body)
-                }
+                else fetchStremioSubtitles(client, resolvedImdbId, isTv, safeSeason, safeEpisode)
             }
-        }
 
-        var apiUrl = buildStreamApiUrl(configObj, poolHost, isTv, safeSeason, safeEpisode)
-            ?: return@withContext emptyList()
-        val apiHeaders = mapOf(
-            "User-Agent" to CHROME_USER_AGENT,
-            "Origin" to playerOrigin,
-            "Referer" to "$playerOrigin/"
-        )
-        var apiRes = HlsManifestInspectHelper.executeHttp(
-            client = client,
-            url = apiUrl,
-            headers = apiHeaders,
-            timeoutMs = 6_000L,
-            maxBodyBytes = 512 * 1024
-        )
-        var apiJson = apiRes?.takeIf { it.code in 200..299 }?.body?.let {
-            runCatching { JsonParser.parseString(it).asJsonObject }.getOrNull()
-        }
-        if ((apiJson == null || apiJson.stringOrNull("status_code") != "200") && !poolHost.isNullOrBlank()) {
-            // Pool host failed; re-render playerUrl once for a fresh single-use apiToken and retry direct host
-            val refreshPlayerRes = HlsManifestInspectHelper.executeHttp(
-                client = client,
-                url = playerUrl,
-                headers = mapOf("User-Agent" to CHROME_USER_AGENT, "Referer" to landingUrl),
-                timeoutMs = 4_500L
+            var apiUrl = buildStreamApiUrl(configObj, poolHost, isTv, safeSeason, safeEpisode)
+                ?: return@coroutineScope emptyList()
+            val apiHeaders = mapOf(
+                "User-Agent" to CHROME_USER_AGENT,
+                "Origin" to playerOrigin,
+                "Referer" to "$playerOrigin/"
             )
-            val refreshedConfig = refreshPlayerRes?.takeIf { it.code in 200..299 }?.body?.let(::parsePlayerConfigJson)
-            if (refreshedConfig != null) {
-                apiUrl = buildStreamApiUrl(refreshedConfig, null, isTv, safeSeason, safeEpisode) ?: apiUrl
-                apiRes = HlsManifestInspectHelper.executeHttp(
+            var apiRes = HlsManifestInspectHelper.executeHttp(
+                client = client,
+                url = apiUrl,
+                headers = apiHeaders,
+                timeoutMs = 4_800L,
+                maxBodyBytes = 512 * 1024
+            )
+            var apiJson = apiRes?.takeIf { it.code in 200..299 }?.body?.let {
+                runCatching { JsonParser.parseString(it).asJsonObject }.getOrNull()
+            }
+            if ((apiJson == null || apiJson.stringOrNull("status_code") != "200") && !poolHost.isNullOrBlank()) {
+                // Pool host failed; drop cached pool host, refresh apiToken once, and retry direct host
+                cachedPoolApiHost = null
+                val refreshPlayerRes = HlsManifestInspectHelper.executeHttp(
                     client = client,
-                    url = apiUrl,
-                    headers = apiHeaders,
-                    timeoutMs = 6_000L,
-                    maxBodyBytes = 512 * 1024
+                    url = playerUrl,
+                    headers = mapOf("User-Agent" to CHROME_USER_AGENT, "Referer" to landingUrl),
+                    timeoutMs = 4_500L
                 )
-                apiJson = apiRes?.takeIf { it.code in 200..299 }?.body?.let {
-                    runCatching { JsonParser.parseString(it).asJsonObject }.getOrNull()
+                val refreshedConfig = refreshPlayerRes?.takeIf { it.code in 200..299 }?.body?.let(::parsePlayerConfigJson)
+                if (refreshedConfig != null) {
+                    apiUrl = buildStreamApiUrl(refreshedConfig, null, isTv, safeSeason, safeEpisode) ?: apiUrl
+                    apiRes = HlsManifestInspectHelper.executeHttp(
+                        client = client,
+                        url = apiUrl,
+                        headers = apiHeaders,
+                        timeoutMs = 5_000L,
+                        maxBodyBytes = 512 * 1024
+                    )
+                    apiJson = apiRes?.takeIf { it.code in 200..299 }?.body?.let {
+                        runCatching { JsonParser.parseString(it).asJsonObject }.getOrNull()
+                    }
                 }
             }
-        }
 
-        if (apiJson == null || apiJson.stringOrNull("status_code") != "200") {
-            return@withContext emptyList()
-        }
+            if (apiJson == null || apiJson.stringOrNull("status_code") != "200") {
+                return@coroutineScope emptyList()
+            }
 
-        val apiFileName = apiJson.getAsJsonObject("data")?.stringOrNull("file_name") ?: fileNameHint
-        val genToken = apiJson.stringOrNull("gen_token")
-            ?: apiJson.getAsJsonObject("data")?.stringOrNull("gen_token")
-            ?: configObj.stringOrNull("apiToken").orEmpty()
-        val apiSubs = parseDefaultSubtitles(apiJson, playerOrigin)
+            val apiDataObj = apiJson.getAsJsonObject("data")
+            recordPoolHost(apiDataObj?.stringOrNull("stream_urls_api_host"))
+            val apiFileName = apiDataObj?.stringOrNull("file_name") ?: fileNameHint
+            val genToken = apiJson.stringOrNull("gen_token")
+                ?: apiDataObj?.stringOrNull("gen_token")
+                ?: configObj.stringOrNull("apiToken").orEmpty()
+            val apiSubs = parseDefaultSubtitles(apiJson, playerOrigin)
 
-        val decryptedUrls = decryptStreamUrls(client, apiJson)
-        if (decryptedUrls.isEmpty()) return@withContext emptyList()
+            val decryptedUrls = decryptStreamUrls(client, apiJson)
+            if (decryptedUrls.isEmpty()) return@coroutineScope emptyList()
 
-        // Mint one /generate.php token per distinct stream origin concurrently
-        val origins = decryptedUrls.mapNotNull(::originOf).distinct()
-        coroutineScope {
+            // Mint one /generate.php token per distinct stream origin concurrently
+            val origins = decryptedUrls.mapNotNull(::originOf).distinct()
+            origins.forEach { o ->
+                o.toHttpUrlOrNull()?.host?.lowercase(Locale.US)?.let { knownVidSrcHosts.add(it) }
+            }
             origins.map { sOrigin ->
                 async {
                     val existing = hostTokens[sOrigin]
@@ -1106,31 +1190,31 @@ object VidSrcMovProvider {
                     }
                 }
             }.awaitAll()
-        }
 
-        val externalSubs = withTimeoutOrNull(1_800L) { stremioSubsJob.await() }.orEmpty()
-        val baseSubs = rankSubtitles(
-            HlsManifestInspectHelper.mergeAndNormalizeSubtitles(apiSubs, metaSubs, externalSubs)
-        )
-
-        val verified = coroutineScope {
-            decryptedUrls.mapIndexed { idx, rawStreamUrl ->
+            // Probe all server master playlists concurrently (fast #EXTM3U validation without downloading
+            // multi-hundred KB child playlists or Range-ignored 1.4MB /staticp/ segments during search).
+            val verifiedWithLatency = decryptedUrls.mapIndexed { idx, rawStreamUrl ->
                 async {
                     val sOrigin = originOf(rawStreamUrl)
                     val activeToken = sOrigin?.let { hostTokens[it]?.token }.orEmpty()
-                    val probeUrl = stampTokenOnUrl(rawStreamUrl, activeToken)
+                    val probeUrl = stampTokenOnUrl(rawStreamUrl, activeToken, overwrite = true)
                     val streamHeaders = mapOf(
                         "User-Agent" to CHROME_USER_AGENT,
                         "Origin" to playerOrigin,
                         "Referer" to "$playerOrigin/"
                     )
-                    val manifest = HlsManifestInspectHelper.probeHlsStreamPlayable(
+                    val tStartNs = System.nanoTime()
+                    val manifest = probeMasterManifestPlayable(
                         client = client,
                         streamUrl = probeUrl,
-                        headers = streamHeaders,
-                        allowWrappedImageContentType = false
+                        headers = streamHeaders
                     ) ?: return@async null
+                    val probeMs = TimeUnit.NANOSECONDS.toMillis((System.nanoTime() - tStartNs).coerceAtLeast(0L))
 
+                    val externalSubs = withTimeoutOrNull(700L) { stremioSubsJob.await() }.orEmpty()
+                    val baseSubs = rankSubtitles(
+                        HlsManifestInspectHelper.mergeAndNormalizeSubtitles(apiSubs, metaSubs, externalSubs)
+                    )
                     val mergedSubs = rankSubtitles(
                         HlsManifestInspectHelper.mergeAndNormalizeSubtitles(
                             manifest.embeddedSubtitles,
@@ -1159,7 +1243,7 @@ object VidSrcMovProvider {
                         }
                     }
 
-                    StreamItem(
+                    val item = StreamItem(
                         url = probeUrl,
                         headers = streamHeaders,
                         mediaType = StreamMediaType.HLS,
@@ -1176,14 +1260,59 @@ object VidSrcMovProvider {
                         isDirectFile = false,
                         stripDefaultReferer = true
                     ).also(onStreamFound)
+                    probeMs to item
                 }
-            }.awaitAll().filterNotNull()
-        }
+            }.awaitAll().filterNotNull().sortedBy { it.first }
 
-        if (verified.isNotEmpty()) {
-            Log.i(TAG, "Resolved ${verified.size} VidSrc.mov stream(s) & ${baseSubs.size} subtitle(s) for tmdb=$tmdbId")
+            val verified = verifiedWithLatency.map { it.second }
+            if (verified.isNotEmpty()) {
+                Log.i(TAG, "Resolved ${verified.size} VidSrc.mov stream(s) (fastest=${verifiedWithLatency.first().first}ms) for tmdb=$tmdbId")
+            }
+            verified
         }
-        verified
+    }
+
+    private suspend fun fetchStremioSubtitles(
+        client: OkHttpClient,
+        imdbId: String,
+        isTv: Boolean,
+        season: Int,
+        episode: Int
+    ): List<SubtitleItem> {
+        val subBase = (stremioSubBaseOverrideForTest ?: DEFAULT_STREMIO_SUB_BASE).trimEnd('/')
+        val subUrl = if (isTv) {
+            "$subBase/subtitles/series/$imdbId:$season:$episode.json"
+        } else {
+            "$subBase/subtitles/movie/$imdbId.json"
+        }
+        val subRes = HlsManifestInspectHelper.executeHttp(
+            client = client,
+            url = subUrl,
+            headers = mapOf("User-Agent" to CHROME_USER_AGENT),
+            timeoutMs = 2_200L,
+            maxBodyBytes = 256 * 1024
+        )
+        return parseStremioSubtitles(subRes?.takeIf { it.code in 200..299 }?.body)
+    }
+
+    private suspend fun probeMasterManifestPlayable(
+        client: OkHttpClient,
+        streamUrl: String,
+        headers: Map<String, String>
+    ): HlsManifestInspectHelper.MasterManifestInfo? {
+        val masterBody = HlsManifestInspectHelper.executeHttp(
+            client = client,
+            url = streamUrl,
+            headers = headers,
+            timeoutMs = 4_500L,
+            maxBodyBytes = 64 * 1024
+        ) ?: return null
+        if (masterBody.code !in 200..299 || !masterBody.body.contains("#EXTM3U")) return null
+        val effectiveUrl = masterBody.finalUrl.ifBlank { streamUrl }
+        val manifest = HlsManifestInspectHelper.parseManifest(masterBody.body, effectiveUrl)
+        if (manifest.isMaster && manifest.variants.isNotEmpty()) return manifest
+        if (HlsManifestInspectHelper.extractFirstProbeTarget(masterBody.body, effectiveUrl) != null) return manifest
+        return null
     }
 
     private fun JsonObject.stringOrNull(key: String): String? {

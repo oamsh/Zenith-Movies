@@ -408,4 +408,59 @@ class OttMirrorStreamResolverTest {
         assertEquals(1, resolved.size)
         assertEquals("https://cloud.example/fallback.m3u8", resolved.first().url)
     }
+
+    @Test
+    fun `MultiProviderResolver does not poison mediaMetaCache when tmdbId is -1 across different titles`() = runBlocking {
+        MultiProviderResolver.streamingSourceModeOverrideForTest = StreamingSourceMode.MULTI_CLOUD
+        MultiProviderResolver.enabledProviderOrderOverrideForTest = listOf("vegamovies")
+        MultiProviderResolver.metadataResolverOverrideForTest = { tmdbId, title, isTv, season, episode ->
+            val mappedId = if (title.contains("Inception", ignoreCase = true)) 27205 else 157336
+            MultiProviderResolver.ResolvedMediaMeta(
+                tmdbId = if (tmdbId > 0) tmdbId else mappedId,
+                imdbId = if (mappedId == 27205) "tt1375666" else "tt0816692",
+                title = title,
+                year = "2010",
+                releaseDate = "2010-01-01",
+                isTv = isTv,
+                season = season,
+                episode = episode
+            )
+        }
+        MultiProviderResolver.primaryExtractorOverrideForTest = { _, title, _, _, _, _, onStreamFound ->
+            val slug = title.lowercase().replace(" ", "_")
+            val item = StreamItem(
+                url = "https://cloud.example/$slug.m3u8",
+                mediaType = StreamMediaType.HLS,
+                title = title,
+                providerId = "vegamovies",
+                providerName = "VMovies",
+                serverName = "VMovies Cloud",
+                qualityBadge = "1080p"
+            )
+            onStreamFound(item)
+            listOf(item)
+        }
+
+        val first = MultiProviderResolver.resolveAllStreams(
+            tmdbId = -1,
+            initialTitle = "Inception",
+            isTv = false,
+            season = 1,
+            episode = 1,
+            onFirstStream = {},
+            onStreamsUpdated = {}
+        )
+        val second = MultiProviderResolver.resolveAllStreams(
+            tmdbId = -1,
+            initialTitle = "Interstellar",
+            isTv = false,
+            season = 1,
+            episode = 1,
+            onFirstStream = {},
+            onStreamsUpdated = {}
+        )
+
+        assertEquals("https://cloud.example/inception.m3u8", first.first().url)
+        assertEquals("https://cloud.example/interstellar.m3u8", second.first().url)
+    }
 }

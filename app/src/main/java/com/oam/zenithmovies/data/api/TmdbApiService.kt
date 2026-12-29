@@ -55,6 +55,34 @@ interface TmdbApiService {
         @Query("vote_count.gte") voteCountGte: Int? = null
     ): TmdbPageResponse<MovieDto>
 
+    @GET("discover/movie")
+    suspend fun discoverMoviesAssistant(
+        @Query("api_key") apiKey: String = TMDB_API_KEY,
+        @Query("sort_by") sortBy: String = "popularity.desc",
+        @Query("page") page: Int = 1,
+        @Query("with_genres") withGenres: String? = null,
+        @Query("without_genres") withoutGenres: String? = null,
+        @Query("with_origin_country") withOriginCountry: String? = null,
+        @Query("with_original_language") withOriginalLanguage: String? = null,
+        @Query("primary_release_year") primaryReleaseYear: Int? = null,
+        @Query("primary_release_date.gte") primaryReleaseDateGte: String? = null,
+        @Query("primary_release_date.lte") primaryReleaseDateLte: String? = null,
+        @Query("vote_average.gte") voteAverageGte: Double? = null,
+        @Query("vote_count.gte") voteCountGte: Int? = null,
+        @Query("vote_count.lte") voteCountLte: Int? = null,
+        @Query("with_keywords") withKeywords: String? = null,
+        @Query("with_cast") withCast: String? = null,
+        @Query("with_crew") withCrew: String? = null,
+        @Query("with_people") withPeople: String? = null
+    ): TmdbPageResponse<MovieDto>
+
+    @GET("search/keyword")
+    suspend fun searchKeywords(
+        @Query("api_key") apiKey: String = TMDB_API_KEY,
+        @Query("query") query: String,
+        @Query("page") page: Int = 1
+    ): TmdbPageResponse<GenreDto>
+
     @GET("trending/tv/week")
     suspend fun getTrendingTv(
         @Query("api_key") apiKey: String = TMDB_API_KEY,

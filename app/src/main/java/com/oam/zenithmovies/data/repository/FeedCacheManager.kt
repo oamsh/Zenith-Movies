@@ -58,6 +58,13 @@ object FeedCacheManager {
     private val memoryTvSeasonCache = ConcurrentHashMap<String, TvSeasonDetailsDto>()
     private val memoryPagedMoviesCache = ConcurrentHashMap<String, List<MovieDto>>()
     private val memoryPagedTvCache = ConcurrentHashMap<String, List<TvDto>>()
+    private val memoryAssistantMovies = ConcurrentHashMap<Int, MovieDto>()
+
+    fun cacheAssistantMovies(movies: List<MovieDto>) {
+        movies.forEach { m ->
+            if (m.id > 0) memoryAssistantMovies[m.id] = m
+        }
+    }
 
     internal fun sanitizeRegionKey(regionCode: String): String {
         val cleaned = regionCode.trim().uppercase().filter { it in 'A'..'Z' || it in '0'..'9' }
@@ -216,34 +223,71 @@ object FeedCacheManager {
     }
 
     fun findMovieInCachedFeed(movieId: Int): MovieDto? {
-        val home = getHomeFeed() ?: return null
-        home.featuredItems.firstOrNull { !it.isTv && it.id == movieId }?.let { f ->
-            return MovieDto(
-                id = f.id,
-                title = f.title,
-                overview = f.overview,
-                posterPath = f.posterPath,
-                backdropPath = f.backdropPath,
-                releaseDate = f.releaseDate,
-                voteAverage = f.voteAverage,
-                voteCount = 0
-            )
+        getHomeFeed()?.let { home ->
+            home.featuredItems.firstOrNull { !it.isTv && it.id == movieId }?.let { f ->
+                return MovieDto(
+                    id = f.id,
+                    title = f.title,
+                    overview = f.overview,
+                    posterPath = f.posterPath,
+                    backdropPath = f.backdropPath,
+                    releaseDate = f.releaseDate,
+                    voteAverage = f.voteAverage,
+                    voteCount = 0,
+                    genreIds = f.genres?.map { it.id }
+                )
+            }
+            val fromShelf = home.trendingNow.firstOrNull { !it.isTv && it.id == movieId }
+                ?: home.popularItems.firstOrNull { !it.isTv && it.id == movieId }
+                ?: home.genreItems.values.asSequence().flatten().firstOrNull { !it.isTv && it.id == movieId }
+            if (fromShelf != null) {
+                return MovieDto(
+                    id = fromShelf.id,
+                    title = fromShelf.title,
+                    overview = fromShelf.overview,
+                    posterPath = fromShelf.posterPath,
+                    backdropPath = fromShelf.backdropPath,
+                    releaseDate = fromShelf.releaseDate,
+                    voteAverage = fromShelf.voteAverage,
+                    voteCount = fromShelf.voteCount,
+                    genreIds = fromShelf.genreIds,
+                    originalLanguage = fromShelf.originalLanguage,
+                    originCountry = fromShelf.originCountry,
+                    popularity = fromShelf.popularity
+                )
+            }
         }
-        val fromShelf = home.trendingNow.firstOrNull { !it.isTv && it.id == movieId }
-            ?: home.popularItems.firstOrNull { !it.isTv && it.id == movieId }
-            ?: home.genreItems.values.asSequence().flatten().firstOrNull { !it.isTv && it.id == movieId }
-        return fromShelf?.let {
-            MovieDto(
-                id = it.id,
-                title = it.title,
-                overview = it.overview,
-                posterPath = it.posterPath,
-                backdropPath = it.backdropPath,
-                releaseDate = it.releaseDate,
-                voteAverage = it.voteAverage,
-                voteCount = it.voteCount
-            )
+
+        // Also scan cached paged movies, alternate region feeds, assistant hits, and cached details
+        memoryAssistantMovies[movieId]?.let { return it }
+        val snap = readOfflineMovieSnapshot()
+        snap.pagedMovies.firstOrNull { it.id == movieId }?.let { return it }
+        for (feed in snap.homeFeeds) {
+            val hit = feed.trendingNow.firstOrNull { !it.isTv && it.id == movieId }
+                ?: feed.popularItems.firstOrNull { !it.isTv && it.id == movieId }
+                ?: feed.genreItems.values.asSequence().flatten().firstOrNull { !it.isTv && it.id == movieId }
+            if (hit != null) {
+                return MovieDto(
+                    id = hit.id,
+                    title = hit.title,
+                    overview = hit.overview,
+                    posterPath = hit.posterPath,
+                    backdropPath = hit.backdropPath,
+                    releaseDate = hit.releaseDate,
+                    voteAverage = hit.voteAverage,
+                    voteCount = hit.voteCount,
+                    genreIds = hit.genreIds,
+                    originalLanguage = hit.originalLanguage,
+                    originCountry = hit.originCountry,
+                    popularity = hit.popularity
+                )
+            }
         }
+        for (det in snap.movieDetails) {
+            det.recommendations?.results?.firstOrNull { it.id == movieId }?.let { return it }
+            det.similar?.results?.firstOrNull { it.id == movieId }?.let { return it }
+        }
+        return null
     }
 
     fun findTvInCachedFeed(tvId: Int): TvDto? {
@@ -441,5 +485,67 @@ object FeedCacheManager {
         } catch (e: Exception) {
             null
         }
+    }
+
+    // ==========================================
+    // 8. OFFLINE ASSISTANT SNAPSHOT HELPERS
+    // ==========================================
+
+    data class OfflineCacheSnapshot(
+        val homeFeeds: List<CachedHomeFeed>,
+        val pagedMovies: List<MovieDto>,
+        val movieDetails: List<MovieDetailsDto>
+    )
+
+    fun readOfflineMovieSnapshot(overrideCacheDir: File? = null): OfflineCacheSnapshot {
+        val dir = overrideCacheDir ?: runCatching { getCacheDir() }.getOrNull()
+        val feeds = LinkedHashMap<String, CachedHomeFeed>()
+        val paged = mutableListOf<MovieDto>()
+        val detailsMap = LinkedHashMap<Int, MovieDetailsDto>()
+
+        if (overrideCacheDir == null) {
+            inMemoryHomeFeeds.forEach { (k, v) -> feeds[k] = v }
+            memoryPagedMoviesCache.values.forEach { paged.addAll(it) }
+            memoryMovieDetailCache.forEach { (id, d) -> detailsMap[id] = d }
+        }
+
+        if (dir != null && dir.exists() && dir.isDirectory) {
+            dir.listFiles()?.forEach { file ->
+                if (!file.isFile || !file.name.endsWith(".json", ignoreCase = true)) return@forEach
+                val name = file.name
+                when {
+                    name.startsWith("home_feed_") -> {
+                        runCatching {
+                            val feed = gson.fromJson(file.readText(), CachedHomeFeed::class.java)
+                            if (feed != null && feed.schemaVersion >= HOME_FEED_SCHEMA_VERSION) {
+                                val rKey = sanitizeRegionKey(feed.regionCode)
+                                feeds.putIfAbsent(rKey, feed)
+                            }
+                        }
+                    }
+                    name.startsWith("paged_movies_") -> {
+                        runCatching {
+                            val type = object : TypeToken<List<MovieDto>>() {}.type
+                            val list: List<MovieDto> = gson.fromJson(file.readText(), type) ?: emptyList()
+                            paged.addAll(list)
+                        }
+                    }
+                    name.startsWith("movie_") -> {
+                        runCatching {
+                            val d = gson.fromJson(file.readText(), MovieDetailsDto::class.java)
+                            if (d != null && d.id > 0) {
+                                detailsMap.putIfAbsent(d.id, d)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        return OfflineCacheSnapshot(
+            homeFeeds = feeds.values.toList(),
+            pagedMovies = paged,
+            movieDetails = detailsMap.values.toList()
+        )
     }
 }

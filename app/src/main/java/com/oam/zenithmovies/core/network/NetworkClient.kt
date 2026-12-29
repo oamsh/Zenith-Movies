@@ -89,6 +89,7 @@ object NetworkClient {
         telemetryContext: MediaTelemetryContext? = null,
         preferIpv4Dns: Boolean = false,
         useSystemDns: Boolean = false,
+        preferDualStackIpv6: Boolean = false,
         extraInterceptors: List<Interceptor> = emptyList()
     ): OkHttpClient {
         val cookieHeader = headers.entries.firstOrNull { it.key.equals("Cookie", ignoreCase = true) }?.value.orEmpty()
@@ -104,6 +105,8 @@ object NetworkClient {
         } else if (hasExplicitSessionCookies) {
             builder.dns(ipv4PreferringDns)
             builder.cookieJar(CookieJar.NO_COOKIES)
+        } else if (preferDualStackIpv6) {
+            builder.dns(AntiCensorshipDns.dualStackIpv6FirstDns)
         }
         if (telemetryContext != null) {
             builder.eventListenerFactory(StreamingDiagnosticsEventListenerFactory(telemetryContext))

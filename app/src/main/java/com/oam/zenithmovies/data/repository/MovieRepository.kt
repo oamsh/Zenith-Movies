@@ -202,7 +202,11 @@ class MovieRepository(
         backdropPath = backdropPath,
         releaseDate = releaseDate,
         voteAverage = voteAverage,
-        voteCount = voteCount
+        voteCount = voteCount,
+        genreIds = genreIds,
+        originalLanguage = originalLanguage,
+        originCountry = originCountry,
+        popularity = popularity
     )
 
     suspend fun getHeroFeaturedMedia(): Result<List<HeroBannerItem>> = withContext(Dispatchers.IO) {
@@ -788,6 +792,11 @@ class MovieRepository(
                     val fromFeed = FeedCacheManager.findMovieInCachedFeed(movieId)
                     if (fromFeed != null) {
                         Log.d(TAG, "Synthesizing movie details for $movieId from cached feed")
+                        val resolvedGenres = fromFeed.genreIds.orEmpty().mapNotNull { gId ->
+                            com.oam.zenithmovies.assistant.data.GenreDictionary.GENRE_NAME_BY_ID[gId]?.let { gName ->
+                                com.oam.zenithmovies.data.api.GenreDto(id = gId, name = gName)
+                            }
+                        }.takeIf { it.isNotEmpty() }
                         MovieDetailsDto(
                             id = fromFeed.id,
                             title = fromFeed.title,
@@ -798,7 +807,11 @@ class MovieRepository(
                             voteAverage = fromFeed.voteAverage,
                             runtime = 120,
                             tagline = null,
-                            genres = null
+                            originalLanguage = fromFeed.originalLanguage,
+                            originCountry = fromFeed.originCountry,
+                            voteCount = fromFeed.voteCount,
+                            popularity = fromFeed.popularity,
+                            genres = resolvedGenres
                         )
                     } else throw e
                 }

@@ -119,7 +119,7 @@ object StreamCacheManager {
     fun putProviderStreams(providerId: String, link: String, streams: List<StreamItem>) {
         val valid = streams.filter { it.url.startsWith("http", ignoreCase = true) }
         if (valid.isEmpty()) return
-        providerLinkCache[makeProviderKey(providerId, link)] = CacheEntry(valid)
+        providerLinkCache[makeProviderKey(providerId, link)] = CacheEntry(valid.distinctBy { it.url })
     }
 
     fun invalidateProviderStreams(providerId: String, link: String) {

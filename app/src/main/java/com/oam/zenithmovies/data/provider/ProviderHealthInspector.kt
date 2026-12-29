@@ -332,6 +332,16 @@ object ProviderHealthInspector {
                         originalLanguage = "en",
                         onStreamFound = onFound
                     )
+                    "vidprime" -> VidPrimeProvider.extractStreams(
+                        tmdbId = REFERENCE_TMDB_ID,
+                        title = REFERENCE_TITLE,
+                        isTv = false,
+                        season = 1,
+                        episode = 1,
+                        imdbId = REFERENCE_IMDB_ID,
+                        originalLanguage = "en",
+                        onStreamFound = onFound
+                    )
                     "seven_movies" -> SevenMoviesProvider.extractStreams(
                         tmdbId = REFERENCE_TMDB_ID,
                         title = REFERENCE_TITLE,

@@ -485,6 +485,16 @@ fun InlinePortraitPlayer(
                     withContext(Dispatchers.Main) {
                         if (target != null) {
                             currentVegaStreamLink = target.link
+                        } else {
+                            OttMirrorClient.OttProvider.fromId(spec.lockedProviderId)?.let { ott ->
+                                val baseId = (spec.providerPostLink ?: currentVegaStreamLink.orEmpty())
+                                    .substringBefore("|")
+                                    .trim()
+                                val encodedTitle = runCatching {
+                                    java.net.URLEncoder.encode(spec.cleanTitle, "UTF-8")
+                                }.getOrDefault(spec.cleanTitle)
+                                currentVegaStreamLink = "$baseId|${ott.prefix}|$encodedTitle|$targetSeason|$targetEpisode"
+                            }
                         }
                     }
                 }
@@ -628,17 +638,18 @@ fun InlinePortraitPlayer(
                 if (spec.lockedProviderId != null && !activeLink.isNullOrBlank()) {
                     val cachedProv = StreamCacheManager.getProviderStreams(spec.lockedProviderId, activeLink)
                     val ottProvider = OttMirrorClient.OttProvider.fromId(spec.lockedProviderId)
+                    val userAudio = serverPrefMgr.getPreferredAudioLanguage().takeIf { it != "auto" }
                     val rawStreams = if (!cachedProv.isNullOrEmpty()) {
                         cachedProv
                     } else {
-                        withTimeoutOrNull(if (ottProvider != null) 9_000L else 42_000L) {
+                        withTimeoutOrNull(if (ottProvider != null) 14_000L else 42_000L) {
                             if (ottProvider != null) {
                                 VegaProviderRepository.getStreamsFast(
                                     providerId = spec.lockedProviderId,
                                     link = activeLink,
                                     type = spec.vegaStreamType,
                                     fallbackTitle = spec.cleanTitle,
-                                    maxHandshakeWaitMs = 4_500L
+                                    maxHandshakeWaitMs = 9_500L
                                 )
                             } else {
                                 VegaProviderRepository.getStreams(
@@ -654,18 +665,106 @@ fun InlinePortraitPlayer(
                             }
                         }
                     }
-                    val playable = rawStreams.orEmpty().filter {
+                    var usedCloudFallback = false
+                    val initialPlayable = rawStreams.orEmpty().filter {
                         it.url.startsWith("http://", ignoreCase = true) ||
                             it.url.startsWith("https://", ignoreCase = true)
                     }
+                    val finalStreams = if (initialPlayable.isNotEmpty() || ottProvider == null) {
+                        initialPlayable
+                    } else {
+                        // Give an in-flight OTT session refresh or security verification dialog a fair window to finish before falling back
+                        var syncWaitedMs = 0L
+                        var showedVerifyStatus = false
+                        while ((com.oam.zenithmovies.core.network.WafResolver.activeChallenge.value != null && syncWaitedMs < 35_000L) ||
+                            (OttMirrorClient.isSessionRefreshActive() && syncWaitedMs < 14_000L)
+                        ) {
+                            if (!showedVerifyStatus) {
+                                showedVerifyStatus = true
+                                withContext(Dispatchers.Main) {
+                                    streamingEngine.updateResolvingStatus("Verifying OTT Mirror session...")
+                                }
+                            }
+                            delay(500L)
+                            syncWaitedMs += 500L
+                        }
+                        val postWafOtt = if (syncWaitedMs > 0L) {
+                            withTimeoutOrNull(6_000L) {
+                                VegaProviderRepository.getStreamsFast(
+                                    providerId = spec.lockedProviderId,
+                                    link = activeLink,
+                                    type = spec.vegaStreamType,
+                                    fallbackTitle = spec.cleanTitle,
+                                    maxHandshakeWaitMs = 2_000L
+                                )
+                            }.orEmpty().filter {
+                                it.url.startsWith("http://", ignoreCase = true) ||
+                                    it.url.startsWith("https://", ignoreCase = true)
+                            }.also { fetched ->
+                                if (fetched.isNotEmpty()) {
+                                    StreamCacheManager.putProviderStreams(spec.lockedProviderId, activeLink, fetched)
+                                }
+                            }
+                        } else {
+                            emptyList()
+                        }
+                        if (postWafOtt.isNotEmpty()) {
+                            postWafOtt
+                        } else {
+                            usedCloudFallback = true
+                            val cachedOttTmdbId = OttMirrorClient.getCachedTmdbId(ottProvider, activeLink)
+                                ?: OttMirrorClient.getCachedTmdbId(ottProvider, spec.providerPostLink.orEmpty())
+                                ?: spec.tmdbId
+                            withContext(Dispatchers.Main) {
+                                streamingEngine.updateResolvingStatus("Session syncing — checking fast cloud mirrors...")
+                            }
+                            withTimeoutOrNull(28_000L) {
+                                MultiProviderResolver.resolveAllStreams(
+                                    tmdbId = cachedOttTmdbId,
+                                    initialTitle = spec.cleanTitle,
+                                    isTv = spec.isTv,
+                                    season = currentSeason,
+                                    episode = currentEpisode,
+                                    imdbId = spec.imdbId,
+                                    releaseYear = spec.releaseYear,
+                                    preferredAudio = userAudio,
+                                    includeBackgroundEmbeds = true,
+                                    bypassOttMirrorMode = true,
+                                    onStatusUpdate = { status ->
+                                        coroutineScope.launch(Dispatchers.Main) {
+                                            streamingEngine.updateResolvingStatus(status)
+                                        }
+                                    },
+                                    onFirstStream = { first ->
+                                        coroutineScope.launch(Dispatchers.Main) {
+                                            if (streamingEngine.playbackState.value !is PlaybackState.PlayingNative) {
+                                                streamingEngine.handleCapturedStream(first)
+                                            }
+                                        }
+                                    },
+                                    onStreamsUpdated = { updated ->
+                                        coroutineScope.launch(Dispatchers.Main) {
+                                            multiProviderStreams = (multiProviderStreams + updated).distinctBy { it.url }
+                                        }
+                                    }
+                                )
+                            }.orEmpty().filter {
+                                it.url.startsWith("http://", ignoreCase = true) ||
+                                    it.url.startsWith("https://", ignoreCase = true)
+                            }
+                        }
+                    }
                     withContext(Dispatchers.Main) {
-                        if (playable.isNotEmpty()) {
-                            val userAudio = serverPrefMgr.getPreferredAudioLanguage().takeIf { it != "auto" }
-                            val sorted = MultiProviderResolver.sortStreams(playable, preferredAudio = userAudio)
+                        if (finalStreams.isNotEmpty()) {
+                            val sorted = MultiProviderResolver.sortStreams(finalStreams, preferredAudio = userAudio)
                             multiProviderStreams = (multiProviderStreams + sorted).distinctBy { it.url }
                             if (streamingEngine.playbackState.value !is PlaybackState.PlayingNative) {
-                                val target = StreamFastArbiter.findFastestHealthyStream(sorted, userAudio, failedStreamUrls)
-                                    ?: sorted.first()
+                                val target = if (!usedCloudFallback) {
+                                    StreamFastArbiter.findFastestHealthyStream(sorted, userAudio, failedStreamUrls)
+                                        ?: sorted.first()
+                                } else {
+                                    sorted.first()
+                                }
                                 streamingEngine.handleCapturedStream(target)
                             }
                         } else if (streamingEngine.playbackState.value !is PlaybackState.PlayingNative) {
@@ -1521,6 +1620,11 @@ fun InlinePortraitPlayer(
                                     failedStreamUrls.clear()
                                     if (spec.tmdbId > 0) {
                                         StreamCacheManager.invalidate(spec.tmdbId, spec.isTv, currentSeason, currentEpisode)
+                                    }
+                                    val retryProviderId = spec.lockedProviderId
+                                    val retryLink = currentVegaStreamLink
+                                    if (retryProviderId != null && !retryLink.isNullOrBlank()) {
+                                        StreamCacheManager.invalidateProviderStreams(retryProviderId, retryLink)
                                     }
                                     streamingEngine.setResolving("Connecting to fastest streaming server...")
                                     retryNonce++

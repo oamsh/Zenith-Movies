@@ -1524,4 +1524,120 @@ class OttMirrorClientTest {
         """.trimIndent()
         assertFalse(OttMirrorClient.isUnplayableManifestBody(fullHdManifest))
     }
+
+    @Test
+    fun `getBaseUrl defaults to net90 and discovery ignores dead domains before healthy ones`() = runBlocking {
+        var requestedUrls = mutableListOf<String>()
+        OttMirrorClient.transportOverrideForTest = object : OttMirrorClient.HttpTransport {
+            override suspend fun execute(request: OttMirrorClient.HttpRequestSpec): OttMirrorClient.HttpResponseSpec {
+                requestedUrls.add(request.url)
+                return if (request.url.startsWith("https://mobidetect.cc/check.php")) {
+                    OttMirrorClient.HttpResponseSpec(
+                        200,
+                        request.url,
+                        emptyMap(),
+                        """{"token_hash":"aHR0cHM6Ly9uZXQ5MC5jYy9tb2JpbGUvaG9tZT9hcHA9MQ=="}"""
+                    )
+                } else {
+                    OttMirrorClient.HttpResponseSpec(404, request.url, emptyMap(), "")
+                }
+            }
+        }
+
+        val resolved = OttMirrorClient.getBaseUrl(forceRefresh = true)
+        assertEquals("https://net90.cc", resolved)
+        assertEquals(listOf("https://mobidetect.cc/check.php"), requestedUrls)
+
+        OttMirrorClient.resetForTest()
+        OttMirrorClient.transportOverrideForTest = object : OttMirrorClient.HttpTransport {
+            override suspend fun execute(request: OttMirrorClient.HttpRequestSpec): OttMirrorClient.HttpResponseSpec {
+                return OttMirrorClient.HttpResponseSpec(503, request.url, emptyMap(), "")
+            }
+        }
+        val fallbackResolved = OttMirrorClient.getBaseUrl(forceRefresh = true)
+        assertEquals("https://net90.cc", fallbackResolved)
+    }
+
+    @Test
+    fun `unlockMobileSession recovers quickly when userver is gated and allowWafPrompt is false`() = runBlocking {
+        OttMirrorClient.baseUrlOverrideForTest = "https://net90.cc"
+        OttMirrorClient.handshakePollIntervalMsForTest = 5L
+        OttMirrorClient.handshakeMaxWaitMsForTest = 200L
+
+        OttMirrorClient.transportOverrideForTest = object : OttMirrorClient.HttpTransport {
+            override suspend fun execute(request: OttMirrorClient.HttpRequestSpec): OttMirrorClient.HttpResponseSpec {
+                return when {
+                    request.url.contains("/mobile/home") -> OttMirrorClient.HttpResponseSpec(
+                        200,
+                        request.url,
+                        emptyMap(),
+                        """<body data-addhash="hash999"></body>"""
+                    )
+                    request.url.startsWith("https://userver.net90.cc/") -> OttMirrorClient.HttpResponseSpec(
+                        403,
+                        request.url,
+                        mapOf("server" to listOf("cloudflare")),
+                        "<title>Just a moment...</title>"
+                    )
+                    else -> OttMirrorClient.HttpResponseSpec(404, request.url, emptyMap(), "")
+                }
+            }
+        }
+
+        val token = OttMirrorClient.ensureSessionToken(forceRefresh = false, allowWafPrompt = false, maxWaitMs = 2_000L)
+        assertEquals(null, token)
+    }
+
+    @Test
+    fun `secondary PRIME surface empty html with addhash does not wipe live global session token when NETFLIX probe is healthy`() = runBlocking {
+        OttMirrorClient.seedSessionForTest("https://net90.cc", "tok_live_keep::h::1799999999::ni::m")
+        OttMirrorClient.baseUrlOverrideForTest = "https://net90.cc"
+
+        var verifyCalls = 0
+        OttMirrorClient.transportOverrideForTest = object : OttMirrorClient.HttpTransport {
+            override suspend fun execute(request: OttMirrorClient.HttpRequestSpec): OttMirrorClient.HttpResponseSpec {
+                val cookie = request.headers["Cookie"].orEmpty()
+                return when {
+                    request.url.contains("verify2.php") -> {
+                        verifyCalls++
+                        OttMirrorClient.HttpResponseSpec(200, request.url, emptyMap(), """{"statusup":"Waiting for your ads click."}""")
+                    }
+                    request.url.contains("/mobile/home") && cookie.contains("ott=pv") -> OttMirrorClient.HttpResponseSpec(
+                        200,
+                        request.url,
+                        emptyMap(),
+                        """<body data-addhash="temp_pv_gate"></body>"""
+                    )
+                    request.url.contains("/mobile/home") && cookie.contains("ott=nf") -> OttMirrorClient.HttpResponseSpec(
+                        200,
+                        request.url,
+                        emptyMap(),
+                        """<h2>Trending Now</h2><a data-post="70131314"><img data-src="https://imgcdn.kim/nf/v/341/70131314.jpg"/></a>"""
+                    )
+                    request.url.contains("/mobile/playlist.php") && cookie.contains("t_hash_t=tok_live_keep") -> OttMirrorClient.HttpResponseSpec(
+                        200,
+                        request.url,
+                        emptyMap(),
+                        """[{"sources":[{"file":"https://cdn.test/live/1080p.m3u8","label":"Full HD"}]}]"""
+                    )
+                    request.url == "https://cdn.test/live/1080p.m3u8" -> OttMirrorClient.HttpResponseSpec(
+                        200,
+                        request.url,
+                        emptyMap(),
+                        "#EXTM3U\n#EXTINF:10,\nseg0.ts"
+                    )
+                    else -> OttMirrorClient.HttpResponseSpec(404, request.url, emptyMap(), "")
+                }
+            }
+        }
+
+        val pvRows = OttMirrorClient.fetchSurfaceTrays(OttMirrorClient.OttProvider.PRIME, forceRefresh = true, resolveTitlesLimit = 0, allowWafPrompt = false)
+        assertTrue(pvRows.isEmpty())
+        assertEquals(0, verifyCalls)
+
+        // Global session token remains intact for playback
+        val streams = OttMirrorClient.getStreams(OttMirrorClient.OttProvider.NETFLIX, "70131314|nf|Inception", "Inception")
+        assertEquals(1, streams.size)
+        assertEquals("https://cdn.test/live/1080p.m3u8", streams.first().url)
+    }
 }

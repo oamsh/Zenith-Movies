@@ -14,6 +14,7 @@ import android.provider.MediaStore
 import android.util.Log
 import com.oam.zenithmovies.core.network.NetworkClient
 import com.oam.zenithmovies.data.provider.BingeApiProvider
+import com.oam.zenithmovies.data.provider.VidPrimeProvider
 import com.oam.zenithmovies.data.provider.VidSrcMovProvider
 import com.oam.zenithmovies.data.repository.AppearancePreferencesManager
 import kotlinx.coroutines.CancellationException
@@ -113,24 +114,38 @@ class HlsDownloadEngine(
 
     private val executor = Executors.newCachedThreadPool()
 
+    private val vidSrcAwareDns = object : okhttp3.Dns {
+        override fun lookup(hostname: String): List<java.net.InetAddress> {
+            return if (VidSrcMovProvider.isKnownVidSrcHost(hostname)) {
+                com.oam.zenithmovies.core.network.AntiCensorshipDns.dualStackIpv6FirstDns.lookup(hostname)
+            } else {
+                baseOkHttpClient.dns.lookup(hostname)
+            }
+        }
+    }
+
     private val client by lazy {
         baseOkHttpClient.newBuilder()
+            .dns(vidSrcAwareDns)
             .connectTimeout(30, TimeUnit.SECONDS)
             .readTimeout(60, TimeUnit.SECONDS)
             .writeTimeout(0, TimeUnit.MILLISECONDS)
             .retryOnConnectionFailure(true)
             .addInterceptor(VidSrcMovProvider.createMediaInterceptor())
+            .addInterceptor(VidPrimeProvider.createMediaInterceptor())
             .addInterceptor(BingeApiProvider.createMediaInterceptor())
             .build()
     }
 
     private val segmentClient by lazy {
         baseOkHttpClient.newBuilder()
+            .dns(vidSrcAwareDns)
             .connectTimeout(15, TimeUnit.SECONDS)
             .readTimeout(15, TimeUnit.SECONDS)
             .writeTimeout(15, TimeUnit.SECONDS)
             .retryOnConnectionFailure(true)
             .addInterceptor(VidSrcMovProvider.createMediaInterceptor())
+            .addInterceptor(VidPrimeProvider.createMediaInterceptor())
             .addInterceptor(BingeApiProvider.createMediaInterceptor())
             .build()
     }

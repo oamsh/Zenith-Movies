@@ -94,11 +94,25 @@ object OttMirrorStreamResolver {
         val useSandboxMock = VegaProviderRepository.sandboxInvokerOverrideForTest != null
         if (!useSandboxMock) {
             onStatusUpdate("Verifying OTT Mirror session & searching servers...")
-            val token = OttMirrorClient.ensureSessionToken(
+            var token = OttMirrorClient.ensureSessionToken(
                 forceRefresh = false,
                 allowWafPrompt = true,
                 maxWaitMs = 4_500L
             )
+            // If user has the security verification dialog actively open, let them finish instead of failing early
+            var waitedExtraMs = 0L
+            while (token.isNullOrBlank() &&
+                com.oam.zenithmovies.core.network.WafResolver.activeChallenge.value != null &&
+                waitedExtraMs < 25_000L
+            ) {
+                kotlinx.coroutines.delay(500L)
+                waitedExtraMs += 500L
+                token = OttMirrorClient.ensureSessionToken(
+                    forceRefresh = false,
+                    allowWafPrompt = false,
+                    maxWaitMs = 500L
+                )
+            }
             if (token.isNullOrBlank()) {
                 return@withContext emptyList()
             }
