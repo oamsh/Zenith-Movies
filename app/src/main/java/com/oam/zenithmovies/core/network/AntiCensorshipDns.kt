@@ -38,12 +38,18 @@ object AntiCensorshipDns : Dns {
     private const val MIN_TTL_MS = 60_000L
     private const val MAX_TTL_MS = 3_600_000L
     private const val DEFAULT_FALLBACK_TTL_MS = 300_000L
+    private const val STALE_GRACE_MS = 10 * 60_000L
     private const val MAX_CACHE_ENTRIES = 512
 
     private data class CacheEntry(
         val addresses: List<InetAddress>,
         val expiresAtMs: Long
     )
+
+    private val dnsCache = ConcurrentHashMap<String, CacheEntry>()
+    private val dualStackCache = ConcurrentHashMap<String, CacheEntry>()
+    private val hostLookupLocks = ConcurrentHashMap<String, Any>()
+    private val refreshingHosts = ConcurrentHashMap.newKeySet<String>()
 
     private data class DohEndpoint(
         val label: String,
@@ -57,8 +63,7 @@ object AntiCensorshipDns : Dns {
         data object Failed : DohQueryResult()
     }
 
-    private val dnsCache = ConcurrentHashMap<String, CacheEntry>()
-    private val dualStackCache = ConcurrentHashMap<String, CacheEntry>()
+    private val dnsCacheCleanup = Unit // cache storage declared above
 
     // Known fallback Anycast IPs for TMDB API and CDN (bypasses total ISP DNS blockage)
     private val HARDCODED_FALLBACKS = mapOf(
@@ -249,6 +254,7 @@ object AntiCensorshipDns : Dns {
     fun clearCache() {
         dnsCache.clear()
         dualStackCache.clear()
+        refreshingHosts.clear()
     }
 
     fun invalidateHost(hostname: String) {
@@ -256,6 +262,19 @@ object AntiCensorshipDns : Dns {
         if (clean.isNotBlank()) {
             dnsCache.remove(clean)
             dualStackCache.remove(clean)
+            refreshingHosts.remove(clean)
+        }
+    }
+
+    fun prewarmHosts(vararg hostnames: String) {
+        for (raw in hostnames) {
+            val host = raw.trim().lowercase()
+            if (host.isBlank()) continue
+            val existing = dnsCache[host]
+            if (existing != null && System.currentTimeMillis() < existing.expiresAtMs) continue
+            dohQueryExecutor.execute {
+                runCatching { lookup(host) }
+            }
         }
     }
 
@@ -279,7 +298,7 @@ object AntiCensorshipDns : Dns {
 
         fun elapsedMs(): Long = TimeUnit.NANOSECONDS.toMillis((System.nanoTime() - startNs).coerceAtLeast(0L))
 
-        // 1. Check TTL-valid in-memory resolved cache
+        // 1. Check TTL-valid or stale-grace cached resolved entry
         dnsCache[lowerHost]?.let { entry ->
             if (now < entry.expiresAtMs && entry.addresses.isNotEmpty()) {
                 runCatching {
@@ -291,7 +310,19 @@ object AntiCensorshipDns : Dns {
                 }
                 return entry.addresses
             }
-            dnsCache.remove(lowerHost, entry)
+            if (now < entry.expiresAtMs + STALE_GRACE_MS && entry.addresses.isNotEmpty()) {
+                if (refreshingHosts.add(lowerHost)) {
+                    dohQueryExecutor.execute {
+                        try {
+                            resolveAndCacheLocked(hostname, lowerHost, System.currentTimeMillis())
+                        } catch (_: Exception) {
+                        } finally {
+                            refreshingHosts.remove(lowerHost)
+                        }
+                    }
+                }
+                return entry.addresses
+            }
         }
 
         // Localhost / numeric loopback stays system-local without DoH
@@ -299,19 +330,40 @@ object AntiCensorshipDns : Dns {
             return Dns.SYSTEM.lookup(hostname)
         }
 
+        val lock = hostLookupLocks.getOrPut(lowerHost) { Any() }
+        synchronized(lock) {
+            val refreshedNow = System.currentTimeMillis()
+            dnsCache[lowerHost]?.let { entry ->
+                if (refreshedNow < entry.expiresAtMs + STALE_GRACE_MS && entry.addresses.isNotEmpty()) {
+                    return entry.addresses
+                }
+                dnsCache.remove(lowerHost, entry)
+            }
+
+            val resolved = resolveAndCacheLocked(hostname, lowerHost, refreshedNow)
+            val routeLabel = if (activeProvider == DnsProvider.SYSTEM) "system" else "doh:${activeProvider.id}"
+            runCatching {
+                com.oam.zenithmovies.streaming.diagnostics.StreamingDiagnostics.recordDnsResolution(
+                    lowerHost,
+                    routeLabel,
+                    elapsedMs()
+                )
+            }
+            return resolved
+        }
+    }
+
+    private fun resolveAndCacheLocked(
+        hostname: String,
+        lowerHost: String,
+        now: Long
+    ): List<InetAddress> {
         // 2. If user explicitly configured System DNS, use System DNS directly
         if (activeProvider == DnsProvider.SYSTEM) {
             val systemResult = resolveSystemFiltered(hostname)
             if (systemResult.isNotEmpty()) {
                 val ordered = finalizeCandidateOrder(systemResult)
                 putCache(lowerHost, ordered, DEFAULT_FALLBACK_TTL_MS, now)
-                runCatching {
-                    com.oam.zenithmovies.streaming.diagnostics.StreamingDiagnostics.recordDnsResolution(
-                        lowerHost,
-                        "system",
-                        elapsedMs()
-                    )
-                }
                 return ordered
             }
         }
@@ -323,13 +375,6 @@ object AntiCensorshipDns : Dns {
         if (dohOutcome is DohQueryResult.Resolved) {
             val ordered = finalizeCandidateOrder(dohOutcome.addresses)
             putCache(lowerHost, ordered, dohOutcome.ttlMs, now)
-            runCatching {
-                com.oam.zenithmovies.streaming.diagnostics.StreamingDiagnostics.recordDnsResolution(
-                    lowerHost,
-                    "doh:${activeProvider.id}",
-                    elapsedMs()
-                )
-            }
             return ordered
         }
 
@@ -339,13 +384,6 @@ object AntiCensorshipDns : Dns {
             if (systemFallback.isNotEmpty()) {
                 val ordered = finalizeCandidateOrder(systemFallback)
                 putCache(lowerHost, ordered, DEFAULT_FALLBACK_TTL_MS, now)
-                runCatching {
-                    com.oam.zenithmovies.streaming.diagnostics.StreamingDiagnostics.recordDnsResolution(
-                        lowerHost,
-                        "system_fallback",
-                        elapsedMs()
-                    )
-                }
                 return ordered
             }
         }
@@ -360,13 +398,6 @@ object AntiCensorshipDns : Dns {
                 val ordered = orderWithNat64(addresses)
                 runCatching { Log.w(TAG, "DNS resolution bypassed using hardcoded Anycast IPs for $hostname") }
                 putCache(lowerHost, ordered, DEFAULT_FALLBACK_TTL_MS, now)
-                runCatching {
-                    com.oam.zenithmovies.streaming.diagnostics.StreamingDiagnostics.recordDnsResolution(
-                        lowerHost,
-                        "hardcoded_fallback",
-                        elapsedMs()
-                    )
-                }
                 return ordered
             }
         }
@@ -498,11 +529,12 @@ object AntiCensorshipDns : Dns {
 
     private fun finalizeCandidateOrder(nativeAddresses: List<InetAddress>): List<InetAddress> {
         val withNat64 = orderWithNat64(nativeAddresses)
+        if (withNat64.size <= 1) return withNat64
         val nativeSet = nativeAddresses.toSet()
         return rankReachableAddresses(
             addresses = withNat64,
             nativeAddresses = nativeSet
-        ) { addr -> probeTcpReachabilityNs(addr, port = 443, timeoutMs = 900) }
+        ) { addr -> probeTcpReachabilityNs(addr, port = 443, timeoutMs = 450) }
     }
 
     private fun finalizeCandidateOrderDualStack(

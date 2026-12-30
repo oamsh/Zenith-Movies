@@ -62,6 +62,7 @@ import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Schedule
 import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.rounded.Groups
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -206,8 +207,13 @@ fun HomeScreen(
 
     val lazyListState = rememberLazyListState()
     var isSearchBarVisible by remember { mutableStateOf(true) }
+    var showWatchTogetherEntryDialog by remember { mutableStateOf(false) }
 
     val context = LocalContext.current
+    val watchTogetherManager = remember(context) {
+        com.oam.zenithmovies.watchtogether.WatchTogetherManager.getInstance(context)
+    }
+    val wtRoomState by watchTogetherManager.uiState.collectAsState()
     val zenithColors = ZenithTheme.colors
     val density = androidx.compose.ui.platform.LocalDensity.current
     val ambientPrefManager = remember(context) { AmbientBackdropPreferenceManager.getInstance(context) }
@@ -220,6 +226,22 @@ fun HomeScreen(
     )
     val scrollAnimConfig = rememberEffectiveScrollAnimationConfig()
     val homeVerticalMotion = rememberScrollMotionState(lazyListState.isScrollInProgress, scrollAnimConfig.enabled)
+
+    LaunchedEffect(featuredItems, trendingNow, popularItems, recommendedForYou) {
+        val urls = buildList {
+            featuredItems.take(4).forEach {
+                add(it.fullPosterUrl)
+                add(it.fullBackdropUrl)
+                add(it.logoUrl)
+            }
+            recommendedForYou.take(8).forEach { add(it.item.fullPosterUrl) }
+            trendingNow.take(12).forEach { add(it.fullPosterUrl) }
+            popularItems.take(12).forEach { add(it.fullPosterUrl) }
+        }
+        if (urls.isNotEmpty()) {
+            com.oam.zenithmovies.ui.common.ZenithImagePrefetcher.prefetchUrls(context, urls, maxCount = 34)
+        }
+    }
 
     var activeHeroImageUrl by remember { mutableStateOf<String?>(null) }
     val homeHeroHeight = if (isSingleProviderMode) 500.dp else 510.dp
@@ -1272,6 +1294,53 @@ fun HomeScreen(
                     .clickable {
                         ZenithHaptics.click(context)
                         viewModel.clearSearch()
+                        showWatchTogetherEntryDialog = true
+                    },
+                contentAlignment = Alignment.Center
+            ) {
+                Box {
+                    Icon(
+                        imageVector = Icons.Rounded.Groups,
+                        contentDescription = "Watch Together",
+                        tint = if (wtRoomState.isActive) Color(0xFF34D399) else zenithColors.textPrimary,
+                        modifier = Modifier.size(21.dp)
+                    )
+                    if (wtRoomState.isActive) {
+                        Box(
+                            modifier = Modifier
+                                .align(Alignment.TopEnd)
+                                .size(7.dp)
+                                .clip(CircleShape)
+                                .background(Color(0xFF34D399))
+                        )
+                    }
+                }
+            }
+
+            Box(
+                modifier = Modifier
+                    .size(48.dp)
+                    .liquidGlassSurface(
+                        backdrop = homeContentBackdrop,
+                        shape = RoundedCornerShape(24.dp),
+                        blurRadius = 16.dp,
+                        refractionHeight = 10.dp,
+                        refractionAmount = 22.dp,
+                        surfaceTint = zenithColors.glassSurfaceTint,
+                        fallbackTint = zenithColors.glassFallbackTint,
+                        highlightAlpha = if (zenithColors.isDark) 0.65f else 0.52f,
+                        shadowRadius = if (zenithColors.isDark) 16.dp else 10.dp,
+                        shadowAlpha = if (zenithColors.isDark) 0.45f else 0.14f,
+                        innerShadowColor = if (zenithColors.isDark) Color.White.copy(alpha = 0.14f) else Color.White.copy(alpha = 0.55f)
+                    )
+                    .then(
+                        if (zenithColors.isDark) Modifier
+                        else Modifier.border(0.85.dp, zenithColors.cardBorder.copy(alpha = 0.75f), RoundedCornerShape(24.dp))
+                    )
+                    .clip(RoundedCornerShape(24.dp))
+                    .clickable {
+                        ZenithHaptics.click(context)
+                        viewModel.clearSearch()
                         onOpenAssistant()
                     },
                 contentAlignment = Alignment.Center
@@ -1497,6 +1566,16 @@ fun HomeScreen(
                     resumeTargetItem = null
                     launchWatchHistoryPlayback(item, 0L)
                 }
+            )
+        }
+
+        if (showWatchTogetherEntryDialog) {
+            com.oam.zenithmovies.ui.screens.player.WatchTogetherEntryDialog(
+                backdrop = homeContentBackdrop,
+                onRoomJoined = { media ->
+                    watchTogetherManager.requestLaunchForGuest(media)
+                },
+                onDismiss = { showWatchTogetherEntryDialog = false }
             )
         }
 

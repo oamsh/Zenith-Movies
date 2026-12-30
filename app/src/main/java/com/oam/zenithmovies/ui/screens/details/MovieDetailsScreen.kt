@@ -39,6 +39,7 @@ import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.rounded.Groups
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
@@ -147,23 +148,43 @@ fun MovieDetailsScreen(
             ?: watchProgressRepo.getProgress(movieId, isTv = false)
     }
 
-    var movieDetails by remember(movieId) { mutableStateOf<MovieDetailsDto?>(null) }
-    var moreLikeThisMovies by remember(movieId) { mutableStateOf<List<MovieDto>>(emptyList()) }
+    val initialSeed = remember(movieId) { repository.getInstantMovieDetailsSeed(movieId) }
+    var movieDetails by remember(movieId) { mutableStateOf<MovieDetailsDto?>(initialSeed) }
+    var moreLikeThisMovies by remember(movieId) {
+        val seedList = initialSeed?.let { d ->
+            (d.recommendations?.results.orEmpty() + d.similar?.results.orEmpty())
+                .distinctBy { it.id }
+                .filter { it.id != movieId && !it.posterPath.isNullOrBlank() }
+                .take(20)
+        }.orEmpty()
+        mutableStateOf(seedList)
+    }
     var availableReleases by remember(movieId) { mutableStateOf<List<StreamItem>>(emptyList()) }
     var selectedReleaseIndex by remember(movieId) { mutableIntStateOf(0) }
     var showDownloadDialog by remember(movieId) { mutableStateOf(false) }
+    var showWatchTogetherCreateDialog by remember(movieId) { mutableStateOf(false) }
+    val moreMenuState = com.oam.zenithmovies.ui.common.rememberDetailsMoreMenuState(movieId)
     var isReleasesLoading by remember(movieId) { mutableStateOf(true) }
-    var isLoading by remember(movieId) { mutableStateOf(true) }
+    var isLoading by remember(movieId) { mutableStateOf(initialSeed == null) }
     var errorMessage by remember(movieId) { mutableStateOf<String?>(null) }
 
     LaunchedEffect(movieId) {
-        isLoading = true
+        if (movieDetails == null) {
+            isLoading = true
+        }
         errorMessage = null
         scrollState.scrollTo(0)
 
         repository.getMovieDetails(movieId)
             .onSuccess { details ->
                 movieDetails = details
+                isLoading = false
+                com.oam.zenithmovies.ui.common.ZenithImagePrefetcher.prefetchUrls(
+                    context = context,
+                    urls = details.galleryPosterUrls +
+                        details.credits?.cast.orEmpty().take(10).map { it.fullProfileUrl },
+                    maxCount = 14
+                )
                 val recEngine = com.oam.zenithmovies.ai.OnDeviceRecommendationEngine.getInstance(context)
                 recEngine.recordMovieDetailsInteraction(
                     details = details,
@@ -198,18 +219,35 @@ fun MovieDetailsScreen(
                     .filter { it.id != movieId && !it.posterPath.isNullOrBlank() }
 
                 if (combinedSimilar.size >= 20) {
-                    moreLikeThisMovies = combinedSimilar.take(20)
+                    val topSimilar = combinedSimilar.take(20)
+                    moreLikeThisMovies = topSimilar
+                    com.oam.zenithmovies.ui.common.ZenithImagePrefetcher.prefetchUrls(
+                        context = context,
+                        urls = topSimilar.map { it.fullPosterUrl },
+                        maxCount = 10
+                    )
                 } else {
-                    val primaryGenreId = details.genres?.firstOrNull()?.id
-                    val fallbackList = if (primaryGenreId != null) {
-                        repository.getMoviesByGenre(primaryGenreId, limit = 30).getOrDefault(emptyList())
-                    } else {
-                        repository.getPopularMovies(limit = 30).getOrDefault(emptyList())
+                    moreLikeThisMovies = combinedSimilar
+                    launch(Dispatchers.IO) {
+                        val primaryGenreId = details.genres?.firstOrNull()?.id
+                        val fallbackList = if (primaryGenreId != null) {
+                            repository.getMoviesByGenre(primaryGenreId, limit = 30).getOrDefault(emptyList())
+                        } else {
+                            repository.getPopularMovies(limit = 30).getOrDefault(emptyList())
+                        }
+                        val merged = (combinedSimilar + fallbackList)
+                            .distinctBy { it.id }
+                            .filter { it.id != movieId }
+                            .take(20)
+                        withContext(Dispatchers.Main) {
+                            moreLikeThisMovies = merged
+                        }
+                        com.oam.zenithmovies.ui.common.ZenithImagePrefetcher.prefetchUrls(
+                            context = context,
+                            urls = merged.map { it.fullPosterUrl },
+                            maxCount = 10
+                        )
                     }
-                    moreLikeThisMovies = (combinedSimilar + fallbackList)
-                        .distinctBy { it.id }
-                        .filter { it.id != movieId }
-                        .take(20)
                 }
 
                 // Real release and audio language scraping
@@ -332,10 +370,11 @@ fun MovieDetailsScreen(
                     }
                 }
 
-                isLoading = false
             }
             .onFailure { err ->
-                errorMessage = err.localizedMessage ?: "Failed to load movie details"
+                if (movieDetails == null) {
+                    errorMessage = err.localizedMessage ?: "Failed to load movie details"
+                }
                 isLoading = false
             }
     }
@@ -588,17 +627,14 @@ fun MovieDetailsScreen(
                                 .padding(start = 12.dp, top = if (isDarkDetails) 8.dp else 12.dp)
                         )
 
-                        // Floating Liquid Glass Download Button (Top-Right of Movie Poster)
-                        LiquidGlassIconButton(
-                            icon = TablerIcons.Download,
-                            contentDescription = "Download Movie",
+                        // Floating Liquid Glass 3-Dot More Actions Button (Top-Right of Movie Poster)
+                        com.oam.zenithmovies.ui.common.DetailsMoreMenuButton(
+                            state = moreMenuState,
                             backdrop = posterBackdrop,
-                            onClick = {
+                            onToggle = {
                                 ZenithHaptics.click(context)
-                                showDownloadDialog = true
+                                moreMenuState.toggle()
                             },
-                            size = 42.dp,
-                            iconSize = 22.dp,
                             modifier = Modifier
                                 .align(Alignment.TopEnd)
                                 .then(if (isDarkDetails) Modifier.statusBarsPadding() else Modifier)
@@ -1051,6 +1087,65 @@ fun MovieDetailsScreen(
             }
         }
         }
+        }
+
+        if (inlinePlayerSpec == null) {
+            val wtState by com.oam.zenithmovies.watchtogether.WatchTogetherManager
+                .getInstance(context)
+                .uiState
+                .collectAsState()
+            com.oam.zenithmovies.ui.common.LiquidGlassBounceDropdownOverlay(
+                state = moreMenuState,
+                backdrop = modalBackdrop,
+                items = listOf(
+                    com.oam.zenithmovies.ui.common.DetailsMoreActionItem(
+                        id = "download",
+                        title = "Download",
+                        icon = TablerIcons.Download,
+                        onClick = {
+                            moreMenuState.dismiss()
+                            showDownloadDialog = true
+                        }
+                    ),
+                    com.oam.zenithmovies.ui.common.DetailsMoreActionItem(
+                        id = "watch_together",
+                        title = "Watch Together",
+                        icon = Icons.Rounded.Groups,
+                        badgeText = if (wtState.isActive) wtState.displayCode else null,
+                        onClick = {
+                            moreMenuState.dismiss()
+                            showWatchTogetherCreateDialog = true
+                        }
+                    )
+                )
+            )
+        }
+
+        if (showWatchTogetherCreateDialog) {
+            val wtStartPos = watchProgress?.lastPositionMs?.takeIf { it > 5_000L } ?: 0L
+            val wtMedia = com.oam.zenithmovies.watchtogether.WatchTogetherMediaPayload(
+                tmdbId = details.id,
+                title = details.title,
+                cleanTitle = details.title,
+                isTv = false,
+                posterUrl = details.fullPosterUrl,
+                backdropUrl = details.fullBackdropUrl,
+                imdbId = details.imdbId,
+                releaseYear = details.releaseDate?.take(4)
+            )
+            com.oam.zenithmovies.ui.screens.player.WatchTogetherCreateRoomDialog(
+                media = wtMedia,
+                initialPositionMs = wtStartPos,
+                isPlaying = true,
+                backdrop = modalBackdrop,
+                onStartWatchingRoom = {
+                    val playStream = (if (currentRelease?.url?.startsWith("http") == true) currentRelease else null)
+                        ?: availableReleases.firstOrNull { it.url.startsWith("http") }
+                        ?: com.oam.zenithmovies.data.provider.StreamCacheManager.get(details.id, false, 1, 1)?.firstOrNull()
+                    launchInlinePlayer(wtStartPos, playStream)
+                },
+                onDismiss = { showWatchTogetherCreateDialog = false }
+            )
         }
 
         if (showDownloadDialog) {

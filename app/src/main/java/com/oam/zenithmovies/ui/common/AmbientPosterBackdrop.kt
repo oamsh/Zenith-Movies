@@ -681,6 +681,28 @@ fun DetailsPosterSlideshow(
         }
     }
 
+    val buildPosterRequest: (String?) -> ImageRequest? = { url ->
+        url?.takeIf { it.isNotBlank() }?.let { raw ->
+            val thumbPlaceholderKey = when {
+                raw.contains("/t/p/w780/") -> raw.replace("/t/p/w780/", "/t/p/w342/")
+                raw.contains("/t/p/w500/") -> raw.replace("/t/p/w500/", "/t/p/w342/")
+                else -> null
+            }
+            ImageRequest.Builder(context)
+                .data(raw)
+                .memoryCacheKey(raw)
+                .diskCacheKey(raw)
+                .apply {
+                    if (thumbPlaceholderKey != null) {
+                        placeholderMemoryCacheKey(thumbPlaceholderKey)
+                    }
+                }
+                .crossfade(false)
+                .allowHardware(true)
+                .build()
+        }
+    }
+
     Box(
         modifier = modifier
             .fillMaxSize()
@@ -692,8 +714,9 @@ fun DetailsPosterSlideshow(
             .heroAmbientEdgeFade(ambientEnabled && com.oam.zenithmovies.ui.theme.ZenithTheme.colors.isDark)
     ) {
         if (safeUrls.size <= 1) {
+            val singleRequest = remember(activeUrl) { buildPosterRequest(activeUrl) }
             AsyncImage(
-                model = activeUrl,
+                model = singleRequest,
                 contentDescription = contentDescription,
                 contentScale = ContentScale.Crop,
                 alignment = Alignment.TopCenter,
@@ -706,8 +729,10 @@ fun DetailsPosterSlideshow(
                 label = "DetailsPosterSlideshow",
                 modifier = Modifier.fillMaxSize()
             ) { page ->
+                val pageUrl = safeUrls[page]
+                val pageRequest = remember(pageUrl) { buildPosterRequest(pageUrl) }
                 AsyncImage(
-                    model = safeUrls[page],
+                    model = pageRequest,
                     contentDescription = contentDescription,
                     contentScale = ContentScale.Crop,
                     alignment = Alignment.TopCenter,

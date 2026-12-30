@@ -32,13 +32,60 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.platform.LocalContext
-import com.oam.zenithmovies.core.haptics.ZenithHaptics
 import coil.compose.AsyncImage
+import coil.imageLoader
+import coil.request.CachePolicy
+import coil.request.ImageRequest
+import com.oam.zenithmovies.core.haptics.ZenithHaptics
 import com.oam.zenithmovies.data.api.HomeMediaItem
 import com.oam.zenithmovies.data.api.MovieDto
 import com.oam.zenithmovies.data.api.TvDto
 import com.oam.zenithmovies.data.provider.vega.VegaPost
+import com.oam.zenithmovies.data.repository.AppearancePreferencesManager
 import com.oam.zenithmovies.ui.theme.ZenithTheme
+import java.util.Collections
+
+object ZenithImagePrefetcher {
+    private val enqueuedUrls = Collections.synchronizedSet(LinkedHashSet<String>())
+    private const val MAX_TRACKED_URLS = 400
+
+    fun prefetchUrls(
+        context: android.content.Context,
+        urls: Iterable<String?>,
+        maxCount: Int = 36
+    ) {
+        val perfMode = runCatching {
+            AppearancePreferencesManager.getInstance(context).currentConfig.performanceModeEnabled
+        }.getOrDefault(false)
+        val effectiveLimit = if (perfMode) minOf(maxCount, 12) else maxCount
+        if (effectiveLimit <= 0) return
+
+        val loader = context.imageLoader
+        var count = 0
+        for (raw in urls) {
+            if (count >= effectiveLimit) break
+            val url = raw?.trim()?.takeIf { it.startsWith("http", ignoreCase = true) } ?: continue
+            val added = synchronized(enqueuedUrls) {
+                if (enqueuedUrls.size >= MAX_TRACKED_URLS) {
+                    enqueuedUrls.clear()
+                }
+                enqueuedUrls.add(url)
+            }
+            if (!added) continue
+            loader.enqueue(
+                ImageRequest.Builder(context)
+                    .data(url)
+                    .memoryCacheKey(url)
+                    .diskCacheKey(url)
+                    .memoryCachePolicy(CachePolicy.ENABLED)
+                    .diskCachePolicy(CachePolicy.ENABLED)
+                    .allowHardware(true)
+                    .build()
+            )
+            count++
+        }
+    }
+}
 
 /**
  * Shared internal poster card renderer to keep Movie, TV, and mixed Home cards visually consistent
@@ -82,8 +129,21 @@ private fun PosterCardContent(
                 .aspectRatio(2f / 3f)
         ) {
             Box(modifier = Modifier.fillMaxSize()) {
+                val imageRequest = androidx.compose.runtime.remember(posterUrl) {
+                    posterUrl?.takeIf { it.isNotBlank() }?.let { url ->
+                        ImageRequest.Builder(context)
+                            .data(url)
+                            .memoryCacheKey(url)
+                            .diskCacheKey(url)
+                            .memoryCachePolicy(CachePolicy.ENABLED)
+                            .diskCachePolicy(CachePolicy.ENABLED)
+                            .allowHardware(true)
+                            .crossfade(false)
+                            .build()
+                    }
+                }
                 AsyncImage(
-                    model = posterUrl,
+                    model = imageRequest,
                     contentDescription = title,
                     contentScale = ContentScale.Crop,
                     modifier = Modifier.fillMaxSize()

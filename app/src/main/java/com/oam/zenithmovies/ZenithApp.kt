@@ -36,6 +36,7 @@ class ZenithApp : Application(), ImageLoaderFactory {
         super.onCreate()
         instance = this
         com.oam.zenithmovies.core.network.AntiCensorshipDns.initFromPreferences(this)
+        NetworkClient.prewarmMetadataHosts()
         runCatching { CacheMaintenanceManager.pruneWebViewStartupCaches(this) }
         com.oam.zenithmovies.core.network.CookieSyncManager.initialize(this)
         com.oam.zenithmovies.streaming.diagnostics.StreamingDiagnostics.init(this)
@@ -84,7 +85,7 @@ class ZenithApp : Application(), ImageLoaderFactory {
     private fun buildImageLoader(performanceMode: Boolean): ImageLoader {
         val profile = PerformanceModePolicy.imageLoaderProfile(performanceMode)
         return ImageLoader.Builder(this)
-            .okHttpClient { NetworkClient.defaultOkHttpClient }
+            .okHttpClient { NetworkClient.imageOkHttpClient }
             .memoryCache {
                 MemoryCache.Builder(this)
                     .maxSizePercent(profile.memoryCachePercent)
@@ -101,7 +102,7 @@ class ZenithApp : Application(), ImageLoaderFactory {
             .diskCachePolicy(CachePolicy.ENABLED)
             .memoryCachePolicy(CachePolicy.ENABLED)
             .networkCachePolicy(CachePolicy.ENABLED)
-            .crossfade(profile.crossfadeEnabled)
+            .crossfade(false)
             .build()
     }
 

@@ -79,8 +79,13 @@ import kotlin.math.roundToInt
 fun PlayerGestureOverlay(
     backdrop: Backdrop,
     modifier: Modifier = Modifier,
+    isLocked: Boolean = false,
+    isLiveTv: Boolean = false,
     onSingleTap: () -> Unit,
     onSeekBy: (Long) -> Unit,
+    onPreviousChannel: (() -> Unit)? = null,
+    onNextChannel: (() -> Unit)? = null,
+    onTogglePlayPause: (() -> Unit)? = null,
     onInteracted: () -> Unit = {},
     content: @Composable BoxScope.() -> Unit
 ) {
@@ -153,7 +158,7 @@ fun PlayerGestureOverlay(
     Box(
         modifier = modifier
             .fillMaxSize()
-            .pointerInput(Unit) {
+            .pointerInput(isLocked, isLiveTv, onPreviousChannel, onNextChannel, onTogglePlayPause) {
                 val touchSlop = viewConfiguration.touchSlop
                 var lastTapTime = 0L
                 var lastTapPos = Offset.Zero
@@ -171,7 +176,7 @@ fun PlayerGestureOverlay(
                         val isLeftZone = startPos.x < screenWidth * 0.28f
                         val isRightZone = startPos.x > screenWidth * 0.72f
                         val isSafeVerticalY = startPos.y > (screenHeight * 0.08f) && startPos.y < (screenHeight * 0.88f)
-                        val allowVerticalSwipe = (isLeftZone || isRightZone) && isSafeVerticalY
+                        val allowVerticalSwipe = !isLocked && (isLeftZone || isRightZone) && isSafeVerticalY
                         val swipeRange = (screenHeight * 0.75f).coerceAtLeast(300f)
 
                         var isDragging = false
@@ -278,28 +283,36 @@ fun PlayerGestureOverlay(
                             val now = SystemClock.uptimeMillis()
                             val dist = (lastPos - lastTapPos).getDistance()
 
-                            if (now - lastTapTime < 350L && dist < 120.dp.toPx()) {
+                            if (!isLocked && now - lastTapTime < 350L && dist < 120.dp.toPx()) {
                                 // Double Tap!
                                 pendingSingleTapJob?.cancel()
                                 pendingSingleTapJob = null
                                 lastTapTime = 0L
 
-                                val forward = !isLeftHalf
                                 ZenithHaptics.doubleClick(context, isPlayer = true)
                                 onInteracted()
-                                onSeekBy(if (forward) 10_000L else -10_000L)
-
-                                if (showSeekBadge && isSeekForward == forward) {
-                                    accumulatedSeekSeconds += 10
+                                if (isLiveTv) {
+                                    when {
+                                        lastPos.x < screenWidth * 0.32f -> onPreviousChannel?.invoke()
+                                        lastPos.x > screenWidth * 0.68f -> onNextChannel?.invoke()
+                                        else -> onTogglePlayPause?.invoke()
+                                    }
                                 } else {
-                                    accumulatedSeekSeconds = 10
-                                    isSeekForward = forward
-                                }
-                                showSeekBadge = true
-                                seekDismissJob?.cancel()
-                                seekDismissJob = launch {
-                                    delay(700L)
-                                    showSeekBadge = false
+                                    val forward = !isLeftHalf
+                                    onSeekBy(if (forward) 10_000L else -10_000L)
+
+                                    if (showSeekBadge && isSeekForward == forward) {
+                                        accumulatedSeekSeconds += 10
+                                    } else {
+                                        accumulatedSeekSeconds = 10
+                                        isSeekForward = forward
+                                    }
+                                    showSeekBadge = true
+                                    seekDismissJob?.cancel()
+                                    seekDismissJob = launch {
+                                        delay(700L)
+                                        showSeekBadge = false
+                                    }
                                 }
                             } else {
                                 // Potential single tap

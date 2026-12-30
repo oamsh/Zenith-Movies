@@ -39,10 +39,14 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.OpenInNew
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.automirrored.rounded.VolumeOff
+import androidx.compose.material.icons.automirrored.rounded.VolumeUp
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Fullscreen
 import androidx.compose.material.icons.rounded.FullscreenExit
+import androidx.compose.material.icons.rounded.Lock
+import androidx.compose.material.icons.rounded.LockOpen
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.Dns
 import androidx.compose.material.icons.filled.Refresh
@@ -51,12 +55,16 @@ import androidx.compose.material.icons.outlined.Subtitles
 import androidx.compose.material.icons.rounded.Cast
 import androidx.compose.material.icons.rounded.CastConnected
 import androidx.compose.material.icons.rounded.Forward10
+import androidx.compose.material.icons.rounded.Groups
+import androidx.compose.material.icons.rounded.Insights
 import androidx.compose.material.icons.rounded.Layers
 import androidx.compose.material.icons.rounded.PictureInPictureAlt
 import androidx.compose.material.icons.rounded.Replay10
 import androidx.compose.material.icons.rounded.SkipNext
+import androidx.compose.material.icons.rounded.SkipPrevious
 import androidx.compose.material.icons.rounded.Speed
 import androidx.compose.material.icons.rounded.Subtitles
+import androidx.compose.material.icons.rounded.Tv
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
@@ -104,6 +112,7 @@ import com.oam.zenithmovies.streaming.player.NativePlayerEngine
 import com.oam.zenithmovies.ui.common.LiquidGlassIconButton
 import com.oam.zenithmovies.ui.common.LiquidGlassPillButton
 import com.oam.zenithmovies.ui.common.liquidGlassSurface
+import com.oam.zenithmovies.ui.screens.livetv.ChannelLogoImage
 import com.oam.zenithmovies.ui.theme.ZenithTheme
 import compose.icons.TablerIcons
 import compose.icons.tablericons.AspectRatio
@@ -150,8 +159,30 @@ fun NativePlayerControls(
     applyStatusBarInsetForInline: Boolean = false,
     showFullscreenToggle: Boolean = false,
     showPipButton: Boolean = true,
+    isLiveTv: Boolean = false,
+    liveChannelCategory: String = "",
+    liveChannelLogoUrl: String? = null,
+    liveChannelCount: Int = 0,
+    isMuted: Boolean = false,
+    isLocked: Boolean = false,
+    isChannelDrawerVisible: Boolean = false,
+    onToggleLock: () -> Unit = {},
+    onToggleMute: () -> Unit = {},
+    onReloadLiveStream: () -> Unit = {},
+    onPreviousChannel: () -> Unit = {},
+    onNextChannel: () -> Unit = {},
+    onToggleChannelDrawer: () -> Unit = {},
+    channelDrawerContent: (@Composable () -> Unit)? = null,
     onToggleFullscreen: (() -> Unit)? = null,
     onOpenExternalPlayer: (() -> Unit)? = null,
+    showXRayPill: Boolean = false,
+    isXRayOpen: Boolean = false,
+    onToggleXRay: () -> Unit = {},
+    isWatchTogetherActive: Boolean = false,
+    watchTogetherBadgeText: String = "",
+    watchTogetherUnreadCount: Int = 0,
+    showWatchTogetherButton: Boolean = true,
+    onOpenWatchTogether: () -> Unit = {},
     onRetry: () -> Unit = {},
     onControlsVisibilityChanged: ((Boolean) -> Unit)? = null
 ) {
@@ -172,8 +203,8 @@ fun NativePlayerControls(
     }
 
     // Auto-hide controls after 4 seconds of inactivity
-    LaunchedEffect(controlsVisible, uiState.isPlaying, isDraggingSlider, lastInteractionTime) {
-        if (controlsVisible && uiState.isPlaying && !isDraggingSlider) {
+    LaunchedEffect(controlsVisible, uiState.isPlaying, isDraggingSlider, isChannelDrawerVisible, isLocked, lastInteractionTime) {
+        if (controlsVisible && !isDraggingSlider && !isChannelDrawerVisible && (uiState.isPlaying || isLocked)) {
             delay(4000)
             controlsVisible = false
         }
@@ -201,11 +232,16 @@ fun NativePlayerControls(
     PlayerGestureOverlay(
         backdrop = backdrop,
         modifier = Modifier.fillMaxSize(),
+        isLocked = isLocked,
+        isLiveTv = isLiveTv,
         onSingleTap = {
             controlsVisible = !controlsVisible
             lastInteractionTime = System.currentTimeMillis()
         },
         onSeekBy = onSeekBy,
+        onPreviousChannel = onPreviousChannel,
+        onNextChannel = onNextChannel,
+        onTogglePlayPause = onTogglePlayPause,
         onInteracted = {
             lastInteractionTime = System.currentTimeMillis()
         }
@@ -213,7 +249,7 @@ fun NativePlayerControls(
         val showMinimalPortrait = !isLandscape
         // Standalone cinema orbital prism buffering animation when controls are hidden
         AnimatedVisibility(
-            visible = uiState.isBuffering && !controlsVisible,
+            visible = uiState.isBuffering && (!controlsVisible || isLocked),
             enter = fadeIn(animationSpec = spring(stiffness = 450f)) + scaleIn(initialScale = 0.86f),
             exit = fadeOut(animationSpec = spring(stiffness = 500f)) + scaleOut(targetScale = 0.92f),
             modifier = Modifier.align(Alignment.Center)
@@ -225,8 +261,52 @@ fun NativePlayerControls(
             )
         }
 
+        // Screen Locked Pill (shown when locked & tapped)
         AnimatedVisibility(
-            visible = controlsVisible,
+            visible = isLocked && controlsVisible,
+            enter = fadeIn(),
+            exit = fadeOut(),
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .navigationBarsPadding()
+                .padding(bottom = 28.dp)
+        ) {
+            LiquidGlassPillButton(
+                backdrop = backdrop,
+                onClick = {
+                    ZenithHaptics.click(context, isPlayer = true)
+                    onToggleLock()
+                    controlsVisible = true
+                    lastInteractionTime = System.currentTimeMillis()
+                },
+                shape = RoundedCornerShape(24.dp),
+                isPrimaryGlass = true,
+                surfaceTint = Color(0xFF14131E).copy(alpha = 0.65f),
+                fallbackTint = Color(0xDD14131E),
+                contentPadding = PaddingValues(horizontal = 16.dp, vertical = 9.dp)
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Lock,
+                        contentDescription = "Unlock Controls",
+                        tint = playerAccent,
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Text(
+                        text = "Screen Locked • Tap to Unlock",
+                        color = Color.White,
+                        fontSize = 12.5.sp,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                }
+            }
+        }
+
+        AnimatedVisibility(
+            visible = controlsVisible && !isLocked && !isXRayOpen,
             enter = fadeIn(),
             exit = fadeOut(),
             modifier = Modifier.fillMaxSize()
@@ -284,6 +364,20 @@ fun NativePlayerControls(
 
                     Spacer(modifier = Modifier.width(if (isInlinePortrait) 4.dp else 10.dp))
 
+                    if (isLiveTv && !liveChannelLogoUrl.isNullOrBlank()) {
+                        ChannelLogoImage(
+                            logoUrl = liveChannelLogoUrl,
+                            contentDescription = title,
+                            modifier = Modifier
+                                .size(34.dp)
+                                .clip(RoundedCornerShape(8.dp))
+                                .background(Color.White.copy(alpha = 0.12f)),
+                            placeholderColor = Color.Transparent,
+                            contentScale = androidx.compose.ui.layout.ContentScale.Fit
+                        )
+                        Spacer(modifier = Modifier.width(10.dp))
+                    }
+
                     // Title (Minimal single line in Portrait; Title + Metadata Row in Landscape)
                     Column(modifier = Modifier.weight(1f)) {
                         Text(
@@ -302,13 +396,23 @@ fun NativePlayerControls(
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(7.dp)
                             ) {
-                                Text(
-                                    text = resolvedAudioText,
-                                    color = Color(0xFFC5BFD9),
-                                    fontSize = 12.sp,
-                                    fontWeight = FontWeight.Medium,
-                                    maxLines = 1
-                                )
+                                if (isLiveTv) {
+                                    Text(
+                                        text = if (liveChannelCategory.isNotBlank()) "LIVE • $liveChannelCategory" else "LIVE",
+                                        color = playerAccent,
+                                        fontSize = 12.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        maxLines = 1
+                                    )
+                                } else {
+                                    Text(
+                                        text = resolvedAudioText,
+                                        color = Color(0xFFC5BFD9),
+                                        fontSize = 12.sp,
+                                        fontWeight = FontWeight.Medium,
+                                        maxLines = 1
+                                    )
+                                }
 
                                 if (resolvedQualityText.isNotBlank()) {
                                     Text(
@@ -340,7 +444,20 @@ fun NativePlayerControls(
                                     }
                                 }
 
-                                if (uiState.durationMs > 0L) {
+                                if (isLiveTv && resolvedAudioText != "Original") {
+                                    Text(
+                                        text = "•",
+                                        color = Color(0xFF7D7790),
+                                        fontSize = 12.sp
+                                    )
+                                    Text(
+                                        text = resolvedAudioText,
+                                        color = Color(0xFFC5BFD9),
+                                        fontSize = 12.sp,
+                                        fontWeight = FontWeight.Medium,
+                                        maxLines = 1
+                                    )
+                                } else if (!isLiveTv && uiState.durationMs > 0L) {
                                     Text(
                                         text = "•",
                                         color = Color(0xFF7D7790),
@@ -374,6 +491,46 @@ fun NativePlayerControls(
                         }
                     }
 
+                    // Portrait active Watch Together mini-pill (only shown when a Watch Party is active)
+                    if (showMinimalPortrait && isWatchTogetherActive && showWatchTogetherButton) {
+                        Spacer(modifier = Modifier.width(6.dp))
+                        LiquidGlassPillButton(
+                            backdrop = backdrop,
+                            onClick = {
+                                ZenithHaptics.click(context, isPlayer = true)
+                                lastInteractionTime = System.currentTimeMillis()
+                                onOpenWatchTogether()
+                            },
+                            shape = RoundedCornerShape(14.dp),
+                            isPrimaryGlass = true,
+                            surfaceTint = playerAccentPillTint.copy(alpha = 0.62f),
+                            fallbackTint = playerAccentPillTint.copy(alpha = 0.90f),
+                            contentPadding = PaddingValues(horizontal = 9.dp, vertical = 4.dp)
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(5.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Groups,
+                                    contentDescription = "Watch Together",
+                                    tint = Color(0xFF34D399),
+                                    modifier = Modifier.size(14.dp)
+                                )
+                                Text(
+                                    text = if (watchTogetherUnreadCount > 0) {
+                                        "$watchTogetherBadgeText • $watchTogetherUnreadCount"
+                                    } else {
+                                        watchTogetherBadgeText.ifBlank { "Party" }
+                                    },
+                                    color = Color.White,
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.Bold
+                                )
+                            }
+                        }
+                    }
+
                     // Top Right Icons: Visible ONLY in Landscape mode (Portrait keeps only [X] + Movie Name)
                     if (!showMinimalPortrait) {
                         Row(
@@ -397,21 +554,42 @@ fun NativePlayerControls(
                                 )
                             }
 
-                            // Subtitles
-                            IconButton(
-                                onClick = {
-                                    ZenithHaptics.click(context, isPlayer = true)
-                                    lastInteractionTime = System.currentTimeMillis()
-                                    onOpenSubtitleTracks()
-                                },
-                                modifier = Modifier.size(topIconBtnSize)
-                            ) {
-                                Icon(
-                                    imageVector = if (isSubtitleActive) Icons.Rounded.Subtitles else Icons.Outlined.Subtitles,
-                                    contentDescription = "Subtitles",
-                                    tint = if (isSubtitleActive) playerAccent else Color.White,
-                                    modifier = Modifier.size(topIconSize)
-                                )
+                            // Reload Live Stream (Live TV mode)
+                            if (isLiveTv) {
+                                IconButton(
+                                    onClick = {
+                                        ZenithHaptics.click(context, isPlayer = true)
+                                        lastInteractionTime = System.currentTimeMillis()
+                                        onReloadLiveStream()
+                                    },
+                                    modifier = Modifier.size(topIconBtnSize)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Default.Refresh,
+                                        contentDescription = "Reload Stream",
+                                        tint = Color.White,
+                                        modifier = Modifier.size(topIconSize)
+                                    )
+                                }
+                            }
+
+                            // Subtitles (VOD, or Live TV when closed captions exist)
+                            if (!isLiveTv || uiState.subtitleTracks.isNotEmpty()) {
+                                IconButton(
+                                    onClick = {
+                                        ZenithHaptics.click(context, isPlayer = true)
+                                        lastInteractionTime = System.currentTimeMillis()
+                                        onOpenSubtitleTracks()
+                                    },
+                                    modifier = Modifier.size(topIconBtnSize)
+                                ) {
+                                    Icon(
+                                        imageVector = if (isSubtitleActive) Icons.Rounded.Subtitles else Icons.Outlined.Subtitles,
+                                        contentDescription = "Subtitles",
+                                        tint = if (isSubtitleActive) playerAccent else Color.White,
+                                        modifier = Modifier.size(topIconSize)
+                                    )
+                                }
                             }
 
                             // Audio Language
@@ -448,6 +626,25 @@ fun NativePlayerControls(
                                 )
                             }
 
+                            // Screen Lock (Live TV / Zenith ExoPlayer)
+                            if (isLiveTv) {
+                                IconButton(
+                                    onClick = {
+                                        ZenithHaptics.click(context, isPlayer = true)
+                                        lastInteractionTime = System.currentTimeMillis()
+                                        onToggleLock()
+                                    },
+                                    modifier = Modifier.size(topIconBtnSize)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.LockOpen,
+                                        contentDescription = "Lock Screen",
+                                        tint = Color.White,
+                                        modifier = Modifier.size(topIconSize)
+                                    )
+                                }
+                            }
+
                             // Picture-in-Picture (Activity mode only)
                             if (showPipButton) {
                                 IconButton(
@@ -470,21 +667,21 @@ fun NativePlayerControls(
                     }
                 }
 
-                // 2. CENTER PLAYBACK CONTROLS (-10s | Glowing Glass Play/Pause | +10s)
+                // 2. CENTER PLAYBACK CONTROLS (-10s / Prev Channel | Glowing Glass Play/Pause | +10s / Next Channel)
                 Row(
                     modifier = Modifier.align(Alignment.Center),
                     horizontalArrangement = Arrangement.spacedBy(if (isInlinePortrait) 20.dp else 32.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    // Rewind 10s
+                    // Rewind 10s / Previous Channel
                     LiquidGlassIconButton(
-                        icon = Icons.Rounded.Replay10,
-                        contentDescription = "Rewind 10s",
+                        icon = if (isLiveTv) Icons.Rounded.SkipPrevious else Icons.Rounded.Replay10,
+                        contentDescription = if (isLiveTv) "Previous Channel" else "Rewind 10s",
                         backdrop = backdrop,
                         onClick = {
                             ZenithHaptics.click(context, isPlayer = true)
                             lastInteractionTime = System.currentTimeMillis()
-                            onSeekBy(-10_000L)
+                            if (isLiveTv) onPreviousChannel() else onSeekBy(-10_000L)
                         },
                         size = if (isInlinePortrait) 40.dp else 54.dp,
                         iconSize = if (isInlinePortrait) 21.dp else 28.dp,
@@ -506,15 +703,15 @@ fun NativePlayerControls(
                         }
                     )
 
-                    // Forward 10s
+                    // Forward 10s / Next Channel
                     LiquidGlassIconButton(
-                        icon = Icons.Rounded.Forward10,
-                        contentDescription = "Forward 10s",
+                        icon = if (isLiveTv) Icons.Rounded.SkipNext else Icons.Rounded.Forward10,
+                        contentDescription = if (isLiveTv) "Next Channel" else "Forward 10s",
                         backdrop = backdrop,
                         onClick = {
                             ZenithHaptics.click(context, isPlayer = true)
                             lastInteractionTime = System.currentTimeMillis()
-                            onSeekBy(10_000L)
+                            if (isLiveTv) onNextChannel() else onSeekBy(10_000L)
                         },
                         size = if (isInlinePortrait) 40.dp else 54.dp,
                         iconSize = if (isInlinePortrait) 21.dp else 28.dp,
@@ -523,109 +720,248 @@ fun NativePlayerControls(
                     )
                 }
 
-                // 3. BOTTOM TIMELINE + LANDSCAPE ACTION PILLS
+                // 3. BOTTOM TIMELINE / LIVE BROADCAST BAR + LANDSCAPE ACTION PILLS
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
                         .align(Alignment.BottomCenter)
                         .padding(
                             horizontal = if (isInlinePortrait) 10.dp else 20.dp,
-                            vertical = if (isInlinePortrait) 6.dp else 14.dp
+                            vertical = if (isInlinePortrait) 6.dp else 10.dp
                         )
                 ) {
-                    val duration = uiState.durationMs.coerceAtLeast(1L).toFloat()
-                    val currentPos = if (isDraggingSlider) {
-                        sliderPosition
-                    } else {
-                        uiState.currentPositionMs.toFloat()
-                    }.coerceIn(0f, duration)
+                    if (isLiveTv) {
+                        if (channelDrawerContent != null && isChannelDrawerVisible) {
+                            channelDrawerContent()
+                            Spacer(modifier = Modifier.height(10.dp))
+                        }
 
-                    val currentText = formatDuration(currentPos.toLong())
-                    val totalText = formatDuration(uiState.durationMs)
-                    val progressFraction = (currentPos / duration).coerceIn(0f, 1f)
-                    val bufferedFraction = (uiState.bufferedPercentage / 100f).coerceIn(0f, 1f)
-
-                    // Single-line Timeline Row: [05:20] ----(thumb)---- [43:14] [Fullscreen/Landscape Toggle]
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Text(
-                            text = currentText,
-                            color = Color.White,
-                            fontSize = if (isInlinePortrait) 11.5.sp else 12.5.sp,
-                            fontWeight = FontWeight.Medium,
-                            style = TextStyle(fontFeatureSettings = "tnum")
-                        )
-
-                        Spacer(modifier = Modifier.width(if (isInlinePortrait) 8.dp else 12.dp))
-
-                        SleekPlayerSeekbar(
-                            style = appearanceConfig.seekbarStyle,
-                            progressFraction = progressFraction,
-                            bufferedFraction = bufferedFraction,
-                            isDragging = isDraggingSlider,
-                            onDragStart = { fraction ->
-                                isDraggingSlider = true
-                                sliderPosition = fraction * duration
-                                lastInteractionTime = System.currentTimeMillis()
-                            },
-                            onDragUpdate = { fraction ->
-                                isDraggingSlider = true
-                                sliderPosition = fraction * duration
-                                lastInteractionTime = System.currentTimeMillis()
-                            },
-                            onDragEnd = { fraction ->
-                                val targetMs = (fraction * duration).toLong()
-                                sliderPosition = targetMs.toFloat()
-                                isDraggingSlider = false
-                                lastInteractionTime = System.currentTimeMillis()
-                                ZenithHaptics.tick(context, isNav = false)
-                                onSeekTo(targetMs)
-                            },
-                            modifier = Modifier.weight(1f)
-                        )
-
-                        Spacer(modifier = Modifier.width(if (isInlinePortrait) 8.dp else 12.dp))
-
-                        Text(
-                            text = totalText,
-                            color = Color(0xFFC8C8D6),
-                            fontSize = if (isInlinePortrait) 11.5.sp else 12.5.sp,
-                            fontWeight = FontWeight.Medium,
-                            style = TextStyle(fontFeatureSettings = "tnum")
-                        )
-
-                        if (showFullscreenToggle && onToggleFullscreen != null) {
-                            Spacer(modifier = Modifier.width(4.dp))
-                            IconButton(
-                                onClick = {
-                                    ZenithHaptics.click(context, isPlayer = true)
-                                    lastInteractionTime = System.currentTimeMillis()
-                                    onToggleFullscreen()
-                                },
-                                modifier = Modifier.size(if (isInlinePortrait) 32.dp else 36.dp)
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .horizontalScroll(rememberScrollState()),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
                             ) {
-                                Icon(
-                                    imageVector = if (isLandscape) Icons.Rounded.FullscreenExit else Icons.Rounded.Fullscreen,
-                                    contentDescription = if (isLandscape) "Exit Landscape" else "Enter Landscape",
-                                    tint = Color.White,
-                                    modifier = Modifier.size(if (isInlinePortrait) 21.dp else 23.dp)
-                                )
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(7.dp),
+                                    modifier = Modifier.padding(end = 2.dp)
+                                ) {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(8.dp)
+                                            .clip(CircleShape)
+                                            .background(playerAccent)
+                                    )
+                                    Text(
+                                        text = if (showMinimalPortrait) "LIVE" else "LIVE BROADCAST",
+                                        color = Color.White,
+                                        fontSize = 11.5.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        letterSpacing = 0.8.sp
+                                    )
+                                }
+
+                                if (liveChannelCount > 0) {
+                                    GlassControlPill(
+                                        icon = Icons.Rounded.Tv,
+                                        text = "Channels ($liveChannelCount)",
+                                        isAccent = isChannelDrawerVisible,
+                                        compact = showMinimalPortrait,
+                                        backdrop = backdrop,
+                                        onClick = {
+                                            ZenithHaptics.click(context, isPlayer = true)
+                                            lastInteractionTime = System.currentTimeMillis()
+                                            onToggleChannelDrawer()
+                                        }
+                                    )
+                                }
+
+                                if (!showMinimalPortrait) {
+                                    val speedChanged = kotlin.math.abs(uiState.playbackSpeed - 1.0f) > 0.01f
+                                    GlassControlPill(
+                                        icon = Icons.Rounded.Speed,
+                                        text = "Speed (${formatSpeedLabel(uiState.playbackSpeed)})",
+                                        isAccent = speedChanged,
+                                        compact = false,
+                                        backdrop = backdrop,
+                                        onClick = {
+                                            ZenithHaptics.click(context, isPlayer = true)
+                                            lastInteractionTime = System.currentTimeMillis()
+                                            onOpenSpeedDialog()
+                                        }
+                                    )
+
+                                    GlassControlPill(
+                                        icon = Icons.Rounded.AutoAwesome,
+                                        text = "AI Enhance",
+                                        isAccent = isVideoAiActive,
+                                        compact = false,
+                                        backdrop = backdrop,
+                                        onClick = {
+                                            ZenithHaptics.click(context, isPlayer = true)
+                                            lastInteractionTime = System.currentTimeMillis()
+                                            onOpenVideoEnhanceDialog()
+                                        }
+                                    )
+
+                                    if (onOpenExternalPlayer != null) {
+                                        GlassControlPill(
+                                            icon = Icons.AutoMirrored.Filled.OpenInNew,
+                                            text = "External Player",
+                                            isAccent = false,
+                                            compact = false,
+                                            backdrop = backdrop,
+                                            onClick = {
+                                                ZenithHaptics.click(context, isPlayer = true)
+                                                lastInteractionTime = System.currentTimeMillis()
+                                                onOpenExternalPlayer()
+                                            }
+                                        )
+                                    }
+                                }
+                            }
+
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                IconButton(
+                                    onClick = {
+                                        ZenithHaptics.click(context, isPlayer = true)
+                                        lastInteractionTime = System.currentTimeMillis()
+                                        onToggleMute()
+                                    },
+                                    modifier = Modifier.size(36.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = if (isMuted) Icons.AutoMirrored.Rounded.VolumeOff else Icons.AutoMirrored.Rounded.VolumeUp,
+                                        contentDescription = if (isMuted) "Unmute" else "Mute",
+                                        tint = if (isMuted) playerAccent else Color.White,
+                                        modifier = Modifier.size(21.dp)
+                                    )
+                                }
+
+                                if (showFullscreenToggle && onToggleFullscreen != null) {
+                                    IconButton(
+                                        onClick = {
+                                            ZenithHaptics.click(context, isPlayer = true)
+                                            lastInteractionTime = System.currentTimeMillis()
+                                            onToggleFullscreen()
+                                        },
+                                        modifier = Modifier.size(36.dp)
+                                    ) {
+                                        Icon(
+                                            imageVector = if (isLandscape) Icons.Rounded.FullscreenExit else Icons.Rounded.Fullscreen,
+                                            contentDescription = if (isLandscape) "Exit Landscape" else "Enter Landscape",
+                                            tint = Color.White,
+                                            modifier = Modifier.size(22.dp)
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    } else {
+                        val duration = uiState.durationMs.coerceAtLeast(1L).toFloat()
+                        val currentPos = if (isDraggingSlider) {
+                            sliderPosition
+                        } else {
+                            uiState.currentPositionMs.toFloat()
+                        }.coerceIn(0f, duration)
+
+                        val currentText = formatDuration(currentPos.toLong())
+                        val totalText = formatDuration(uiState.durationMs)
+                        val progressFraction = (currentPos / duration).coerceIn(0f, 1f)
+                        val bufferedFraction = (uiState.bufferedPercentage / 100f).coerceIn(0f, 1f)
+
+                        // Single-line Timeline Row: [05:20] ----(thumb)---- [43:14] [Fullscreen/Landscape Toggle]
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = currentText,
+                                color = Color.White,
+                                fontSize = if (isInlinePortrait) 11.5.sp else 12.5.sp,
+                                fontWeight = FontWeight.Medium,
+                                style = TextStyle(fontFeatureSettings = "tnum")
+                            )
+
+                            Spacer(modifier = Modifier.width(if (isInlinePortrait) 8.dp else 12.dp))
+
+                            SleekPlayerSeekbar(
+                                style = appearanceConfig.seekbarStyle,
+                                progressFraction = progressFraction,
+                                bufferedFraction = bufferedFraction,
+                                isDragging = isDraggingSlider,
+                                onDragStart = { fraction ->
+                                    isDraggingSlider = true
+                                    sliderPosition = fraction * duration
+                                    lastInteractionTime = System.currentTimeMillis()
+                                },
+                                onDragUpdate = { fraction ->
+                                    isDraggingSlider = true
+                                    sliderPosition = fraction * duration
+                                    lastInteractionTime = System.currentTimeMillis()
+                                },
+                                onDragEnd = { fraction ->
+                                    val targetMs = (fraction * duration).toLong()
+                                    sliderPosition = targetMs.toFloat()
+                                    isDraggingSlider = false
+                                    lastInteractionTime = System.currentTimeMillis()
+                                    ZenithHaptics.tick(context, isNav = false)
+                                    onSeekTo(targetMs)
+                                },
+                                modifier = Modifier.weight(1f)
+                            )
+
+                            Spacer(modifier = Modifier.width(if (isInlinePortrait) 8.dp else 12.dp))
+
+                            Text(
+                                text = totalText,
+                                color = Color(0xFFC8C8D6),
+                                fontSize = if (isInlinePortrait) 11.5.sp else 12.5.sp,
+                                fontWeight = FontWeight.Medium,
+                                style = TextStyle(fontFeatureSettings = "tnum")
+                            )
+
+                            if (showFullscreenToggle && onToggleFullscreen != null) {
+                                Spacer(modifier = Modifier.width(4.dp))
+                                IconButton(
+                                    onClick = {
+                                        ZenithHaptics.click(context, isPlayer = true)
+                                        lastInteractionTime = System.currentTimeMillis()
+                                        onToggleFullscreen()
+                                    },
+                                    modifier = Modifier.size(if (isInlinePortrait) 32.dp else 36.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = if (isLandscape) Icons.Rounded.FullscreenExit else Icons.Rounded.Fullscreen,
+                                        contentDescription = if (isLandscape) "Exit Landscape" else "Enter Landscape",
+                                        tint = Color.White,
+                                        modifier = Modifier.size(if (isInlinePortrait) 21.dp else 23.dp)
+                                    )
+                                }
                             }
                         }
                     }
 
-                    // Bottom Action Pills Row — Shown ONLY in Landscape mode (default full controls)
-                    if (!showMinimalPortrait) {
-                        Spacer(modifier = Modifier.height(10.dp))
+                    // Bottom Action Pills Row for VOD — Shown ONLY in Landscape mode (Live TV has unified bottom row)
+                    if (!showMinimalPortrait && !isLiveTv) {
+                        Spacer(modifier = Modifier.height(6.dp))
 
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .horizontalScroll(rememberScrollState()),
                             verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
                             if (isTv) {
                                 GlassControlPill(
@@ -668,6 +1004,43 @@ fun NativePlayerControls(
                                     onOpenVideoEnhanceDialog()
                                 }
                             )
+
+                            if (showXRayPill) {
+                                GlassControlPill(
+                                    icon = Icons.Rounded.Insights,
+                                    text = "X-Ray",
+                                    isAccent = isXRayOpen,
+                                    compact = false,
+                                    backdrop = backdrop,
+                                    onClick = {
+                                        ZenithHaptics.click(context, isPlayer = true)
+                                        lastInteractionTime = System.currentTimeMillis()
+                                        onToggleXRay()
+                                    }
+                                )
+                            }
+
+                            if (showWatchTogetherButton) {
+                                val partyLabel = when {
+                                    isWatchTogetherActive && watchTogetherUnreadCount > 0 ->
+                                        "Party • $watchTogetherBadgeText ($watchTogetherUnreadCount)"
+                                    isWatchTogetherActive ->
+                                        "Party • $watchTogetherBadgeText"
+                                    else -> "Watch Together"
+                                }
+                                GlassControlPill(
+                                    icon = Icons.Rounded.Groups,
+                                    text = partyLabel,
+                                    isAccent = isWatchTogetherActive,
+                                    compact = false,
+                                    backdrop = backdrop,
+                                    onClick = {
+                                        ZenithHaptics.click(context, isPlayer = true)
+                                        lastInteractionTime = System.currentTimeMillis()
+                                        onOpenWatchTogether()
+                                    }
+                                )
+                            }
 
                             if (isTv && hasNextEpisode) {
                                 GlassControlPill(
@@ -835,6 +1208,27 @@ fun NativePlayerControls(
                                 )
                                 Spacer(modifier = Modifier.width(6.dp))
                                 Text("Retry", fontSize = 13.sp)
+                            }
+
+                            if (isLiveTv && liveChannelCount > 1) {
+                                OutlinedButton(
+                                    onClick = {
+                                        ZenithHaptics.click(context, isPlayer = true)
+                                        onNextChannel()
+                                    },
+                                    colors = ButtonDefaults.outlinedButtonColors(contentColor = Color.White),
+                                    border = BorderStroke(1.dp, Color(0xFF4A4A5A)),
+                                    modifier = Modifier.weight(1f),
+                                    shape = RoundedCornerShape(12.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.SkipNext,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                    Text("Next", fontSize = 13.sp)
+                                }
                             }
 
                             val reportText = errorInfo?.copyReportText?.takeIf { it.isNotBlank() } ?: uiState.errorMessage
@@ -1064,21 +1458,22 @@ private fun GlassControlPill(
         },
         fallbackTint = if (isAccent) tintedSurface.copy(alpha = 0.88f) else GlassPillFill,
         contentPadding = PaddingValues(
-            horizontal = if (compact) 11.dp else 15.dp,
-            vertical = if (compact) 6.dp else 8.dp
+            horizontal = if (compact) 9.dp else 11.dp,
+            vertical = if (compact) 4.dp else 5.dp
         )
     ) {
         Icon(
             imageVector = icon,
             contentDescription = null,
             tint = Color.White,
-            modifier = Modifier.size(if (compact) 14.dp else 16.dp)
+            modifier = Modifier.size(if (compact) 12.5.dp else 13.5.dp)
         )
-        Spacer(modifier = Modifier.width(if (compact) 5.dp else 7.dp))
+        Spacer(modifier = Modifier.width(if (compact) 4.dp else 5.dp))
         Text(
             text = text,
             color = Color.White,
-            fontSize = if (compact) 11.5.sp else 12.5.sp,
+            fontSize = if (compact) 10.5.sp else 11.sp,
+            lineHeight = 14.sp,
             fontWeight = if (isAccent) FontWeight.SemiBold else FontWeight.Medium,
             maxLines = 1
         )

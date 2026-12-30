@@ -29,6 +29,8 @@ import java.io.File
 import java.lang.ref.WeakReference
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -43,6 +45,9 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -50,6 +55,8 @@ import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.CloudOff
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Shield
+import androidx.compose.material.icons.rounded.SkipNext
+import androidx.compose.material.icons.rounded.Tv
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -60,6 +67,7 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -69,10 +77,13 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
@@ -85,10 +96,14 @@ import com.kyant.backdrop.backdrops.layerBackdrop
 import com.kyant.backdrop.backdrops.rememberLayerBackdrop
 import com.oam.zenithmovies.MainActivity
 import com.oam.zenithmovies.R
+import com.oam.zenithmovies.core.haptics.ZenithHaptics
 import com.oam.zenithmovies.core.network.CookieSyncManager
 import com.oam.zenithmovies.core.network.RemoteSourceFailures
 import com.oam.zenithmovies.data.api.TvEpisodeDto
 import com.oam.zenithmovies.data.api.TvSeasonSummaryDto
+import com.oam.zenithmovies.data.livetv.LiveChannel
+import com.oam.zenithmovies.data.livetv.LiveTvPlaybackSession
+import com.oam.zenithmovies.data.livetv.LiveTvRepository
 import com.oam.zenithmovies.data.provider.MultiProviderResolver
 import com.oam.zenithmovies.data.provider.VegaMoviesProvider
 import com.oam.zenithmovies.data.provider.vega.VegaProviderRepository
@@ -98,6 +113,7 @@ import com.oam.zenithmovies.data.repository.PlaybackServerPreferenceManager
 import com.oam.zenithmovies.data.repository.SubtitleRepository
 import com.oam.zenithmovies.data.repository.WatchProgressItem
 import com.oam.zenithmovies.data.repository.WatchProgressRepository
+import com.oam.zenithmovies.ui.screens.livetv.ChannelLogoImage
 import com.oam.zenithmovies.streaming.cast.ZenithCastManager
 import com.oam.zenithmovies.streaming.engine.HybridStreamingEngine
 import com.oam.zenithmovies.streaming.model.PlaybackState
@@ -132,6 +148,7 @@ class PlayerActivity : ComponentActivity() {
     private val isLandscapeModeState = mutableStateOf(false)
     private var enteredPipSession: Boolean = false
     private var isExplicitBackExit: Boolean = false
+    private var suppressNextUserLeavePip: Boolean = false
 
     // Dynamic tracking of current active episode for watch progress
     private var activeSeason: Int = 1
@@ -140,6 +157,8 @@ class PlayerActivity : ComponentActivity() {
     private var activeEpisodeTitle: String? = null
     @Volatile
     private var activeLockedEpisodeLink: String? = null
+    private var onPipPrevChannelAction: (() -> Unit)? = null
+    private var onPipNextChannelAction: (() -> Unit)? = null
 
     private val pipReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
@@ -149,10 +168,12 @@ class PlayerActivity : ComponentActivity() {
                     updatePipParams()
                 }
                 ACTION_PIP_REPLAY -> {
-                    nativePlayerEngine?.seekBy(-10_000L)
+                    val livePrev = onPipPrevChannelAction
+                    if (livePrev != null) livePrev() else nativePlayerEngine?.seekBy(-10_000L)
                 }
                 ACTION_PIP_FORWARD -> {
-                    nativePlayerEngine?.seekBy(10_000L)
+                    val liveNext = onPipNextChannelAction
+                    if (liveNext != null) liveNext() else nativePlayerEngine?.seekBy(10_000L)
                 }
             }
         }
@@ -195,11 +216,17 @@ class PlayerActivity : ComponentActivity() {
 
         val tmdbId = intent.getIntExtra(EXTRA_TMDB_ID, -1)
         val isTrailer = intent.getBooleanExtra(EXTRA_IS_TRAILER, false)
+        val isLiveTvMode = intent.getBooleanExtra(EXTRA_IS_LIVE_TV, false)
+        val initialLiveSession = if (isLiveTvMode) LiveTvPlaybackSession.getSession() else null
         val lockedProviderId = intent.getStringExtra(EXTRA_LOCKED_PROVIDER_ID)?.takeIf { it.isNotBlank() }
         val providerPostLink = intent.getStringExtra(EXTRA_PROVIDER_POST_LINK)?.takeIf { it.isNotBlank() }
         val vegaStreamLink = intent.getStringExtra(EXTRA_VEGA_STREAM_LINK)?.takeIf { it.isNotBlank() }
         val vegaStreamType = intent.getStringExtra(EXTRA_VEGA_STREAM_TYPE)?.takeIf { it.isNotBlank() } ?: "movie"
-        if (tmdbId == -1 && !isTrailer && (lockedProviderId == null || vegaStreamLink == null)) {
+        if (isLiveTvMode && initialLiveSession == null) {
+            finish()
+            return
+        }
+        if (!isLiveTvMode && tmdbId == -1 && !isTrailer && (lockedProviderId == null || vegaStreamLink == null)) {
             finish()
             return
         }
@@ -340,6 +367,8 @@ class PlayerActivity : ComponentActivity() {
                 var isEpisodesLoading by remember { mutableStateOf(false) }
                 var seriesBackdropUrl by remember { mutableStateOf(intent.getStringExtra(EXTRA_BACKDROP_URL)) }
                 var artworkPosterUrl by remember { mutableStateOf(intent.getStringExtra(EXTRA_POSTER_URL)) }
+                var xrayMovieDetails by remember { mutableStateOf<com.oam.zenithmovies.data.api.MovieDetailsDto?>(null) }
+                var xrayTvDetails by remember { mutableStateOf<com.oam.zenithmovies.data.api.TvDetailsDto?>(null) }
 
                 suspend fun loadProviderAndTmdbSeasonEpisodes(
                     seasonNum: Int,
@@ -423,22 +452,41 @@ class PlayerActivity : ComponentActivity() {
                     }
                 }
 
-                LaunchedEffect(tmdbId, isTv, lockedProviderId, providerPostLink, isTrailer) {
-                    if (isTrailer) return@LaunchedEffect
-                    if (!isTv && lockedProviderId == null) {
-                        if (tmdbId > 0 && (artworkPosterUrl.isNullOrBlank() || seriesBackdropUrl.isNullOrBlank())) {
-                            movieRepo.getMovieDetails(tmdbId).onSuccess { movie ->
-                                if (seriesBackdropUrl.isNullOrBlank()) {
-                                    seriesBackdropUrl = movie.fullBackdropUrl ?: movie.fullPosterUrl
+                LaunchedEffect(tmdbId, isTv, lockedProviderId, providerPostLink, isTrailer, isLiveTvMode) {
+                    if (isLiveTvMode || isTrailer) return@LaunchedEffect
+                    if (!isTv) {
+                        withContext(Dispatchers.IO) {
+                            var effectiveMovieId = resolvedTmdbId
+                            if (effectiveMovieId <= 0 && lockedProviderId != null) {
+                                effectiveMovieId = runCatching {
+                                    val searchRes = com.oam.zenithmovies.data.api.TmdbApiService.instance
+                                        .searchMovies(query = seriesCleanName).results
+                                    searchRes.firstOrNull {
+                                        com.oam.zenithmovies.data.provider.TitleMatcher.isTitleMatch(seriesCleanName, it.title, isTv = false)
+                                    }?.id ?: searchRes.firstOrNull()?.id
+                                }.getOrNull() ?: -1
+                                if (effectiveMovieId > 0) {
+                                    withContext(Dispatchers.Main) {
+                                        resolvedTmdbId = effectiveMovieId
+                                    }
                                 }
-                                if (artworkPosterUrl.isNullOrBlank()) {
-                                    artworkPosterUrl = movie.fullPosterUrl ?: movie.fullBackdropUrl
+                            }
+                            if (effectiveMovieId > 0) {
+                                movieRepo.getMovieDetails(effectiveMovieId).onSuccess { movie ->
+                                    withContext(Dispatchers.Main) {
+                                        xrayMovieDetails = movie
+                                        if (seriesBackdropUrl.isNullOrBlank()) {
+                                            seriesBackdropUrl = movie.fullBackdropUrl ?: movie.fullPosterUrl
+                                        }
+                                        if (artworkPosterUrl.isNullOrBlank()) {
+                                            artworkPosterUrl = movie.fullPosterUrl ?: movie.fullBackdropUrl
+                                        }
+                                    }
                                 }
                             }
                         }
                         return@LaunchedEffect
                     }
-                    if (!isTv) return@LaunchedEffect
 
                     withContext(Dispatchers.IO) {
                         var groups = providerSeasonGroups
@@ -508,6 +556,7 @@ class PlayerActivity : ComponentActivity() {
                                     .sortedBy { it.seasonNumber }
                                 loadedTmdbSeasons = filteredSeasons
                                 withContext(Dispatchers.Main) {
+                                    xrayTvDetails = tv
                                     tmdbSeasonsRaw = filteredSeasons
                                     if (seriesBackdropUrl.isNullOrBlank()) {
                                         seriesBackdropUrl = tv.fullBackdropUrl ?: tv.fullPosterUrl
@@ -567,6 +616,7 @@ class PlayerActivity : ComponentActivity() {
                 var showEpisodesDialog by remember { mutableStateOf(false) }
                 var showSpeedDialog by remember { mutableStateOf(false) }
                 var showVideoEnhanceDialog by remember { mutableStateOf(false) }
+                var showWatchTogetherDialog by remember { mutableStateOf(false) }
                 var currentAspectRatioMode by remember { mutableIntStateOf(AspectRatioFrameLayout.RESIZE_MODE_FIT) }
                 var cachedSubtitles by remember { mutableStateOf<List<com.oam.zenithmovies.streaming.model.SubtitleItem>>(emptyList()) }
                 var onlineSubtitlesRevealed by remember(resolvedTmdbId, isTv, currentSeason, currentEpisode) { mutableStateOf(false) }
@@ -898,6 +948,94 @@ class PlayerActivity : ComponentActivity() {
                     }
                 }
 
+                // Live TV Session State inside Zenith ExoPlayer
+                val liveChannels = remember { initialLiveSession?.channels ?: emptyList() }
+                var activeLiveChannel by remember { mutableStateOf(initialLiveSession?.initialChannel) }
+                var liveAttemptCount by remember { mutableIntStateOf(1) }
+                var liveResolveTrigger by remember { mutableIntStateOf(0) }
+                var isLiveLocked by remember { mutableStateOf(false) }
+                var showLiveChannelDrawer by remember { mutableStateOf(false) }
+                var liveRetryJob by remember { mutableStateOf<kotlinx.coroutines.Job?>(null) }
+
+                val currentActiveEpisodeDto = remember(seasonEpisodesMap, currentSeason, currentEpisode) {
+                    seasonEpisodesMap[currentSeason]?.firstOrNull { it.episodeNumber == currentEpisode }
+                }
+                val hasAnyModalDialogForXRay = showServerDialog || showAudioDialog || showSubtitleDialog ||
+                    showAutoTranslateDialog || showSearchSubtitlesDialog || showSpeedDialog ||
+                    showVideoEnhanceDialog || showEpisodesDialog || showCastDialog || showWatchTogetherDialog
+                val xrayController = rememberPlayerXRayController(
+                    tmdbId = resolvedTmdbId,
+                    isTv = isTv,
+                    cleanTitle = seriesCleanName,
+                    season = currentSeason,
+                    episode = currentEpisode,
+                    episodeDto = currentActiveEpisodeDto,
+                    episodeTitleFallback = currentEpisodeTitle,
+                    lockedProviderId = lockedProviderId,
+                    isLandscape = isLandscapeMode,
+                    isInPip = isInPip,
+                    isLiveTv = isLiveTvMode,
+                    isTrailer = isTrailer,
+                    isLocked = isLiveLocked,
+                    isPlaybackActive = playbackState is PlaybackState.PlayingNative,
+                    hasOtherModalOpen = hasAnyModalDialogForXRay,
+                    uiState = playerUiState,
+                    movieRepository = movieRepo,
+                    preloadedMovieDetails = xrayMovieDetails,
+                    preloadedTvDetails = xrayTvDetails
+                )
+                val liveDrawerListState = rememberLazyListState()
+
+                val liveCurrentIndex = remember(activeLiveChannel, liveChannels) {
+                    val ch = activeLiveChannel ?: return@remember -1
+                    val exact = liveChannels.indexOfFirst { it == ch }
+                    if (exact != -1) exact else liveChannels.indexOfFirst { it.id == ch.id && it.name == ch.name }
+                }
+                val livePrevChannel = remember(liveCurrentIndex, liveChannels) {
+                    if (liveChannels.isNotEmpty() && liveCurrentIndex != -1) {
+                        liveChannels[if (liveCurrentIndex > 0) liveCurrentIndex - 1 else liveChannels.size - 1]
+                    } else null
+                }
+                val liveNextChannel = remember(liveCurrentIndex, liveChannels) {
+                    if (liveChannels.isNotEmpty() && liveCurrentIndex != -1) {
+                        liveChannels[if (liveCurrentIndex < liveChannels.size - 1) liveCurrentIndex + 1 else 0]
+                    } else null
+                }
+
+                val switchToLiveChannel: (LiveChannel, String?) -> Unit = { target, toastPrefix ->
+                    ZenithHaptics.tick(this@PlayerActivity)
+                    liveRetryJob?.cancel()
+                    liveRetryJob = null
+                    liveAttemptCount = 1
+                    activeLiveChannel = target
+                    currentTitle = target.name
+                    activeTitle = target.name
+                    liveResolveTrigger++
+                    if (!toastPrefix.isNullOrBlank()) {
+                        ZenithToastManager.show(this@PlayerActivity, "$toastPrefix ${target.name}")
+                    }
+                }
+
+                if (isLiveTvMode) {
+                    DisposableEffect(livePrevChannel, liveNextChannel) {
+                        onPipPrevChannelAction = {
+                            livePrevChannel?.let { switchToLiveChannel(it, "⏮") }
+                        }
+                        onPipNextChannelAction = {
+                            liveNextChannel?.let { switchToLiveChannel(it, "⏭") }
+                        }
+                        onDispose {
+                            onPipPrevChannelAction = null
+                            onPipNextChannelAction = null
+                        }
+                    }
+                    LaunchedEffect(showLiveChannelDrawer, liveCurrentIndex) {
+                        if (showLiveChannelDrawer && liveChannels.isNotEmpty()) {
+                            liveDrawerListState.scrollToItem((liveCurrentIndex - 1).coerceAtLeast(0))
+                        }
+                    }
+                }
+
                 val serverPrefMgr = remember { PlaybackServerPreferenceManager.getInstance(this@PlayerActivity) }
                 val appearanceManager = remember {
                     com.oam.zenithmovies.data.repository.AppearancePreferencesManager.getInstance(this@PlayerActivity)
@@ -918,10 +1056,12 @@ class PlayerActivity : ComponentActivity() {
                 }
 
                 // When stream playback starts, register as preferred server and record success
-                LaunchedEffect(currentSeason, currentEpisode, isTrailer, resolvedTmdbId) {
+                LaunchedEffect(currentSeason, currentEpisode, isTrailer, isLiveTvMode, resolvedTmdbId) {
                     playerEngine.onPlaybackStarted = { stream ->
                         isTransitioningToNextEpisode = false
-                        if (!isTrailer) {
+                        if (isLiveTvMode) {
+                            liveAttemptCount = 1
+                        } else if (!isTrailer) {
                             if (tmdbId > 0) {
                                 serverPrefMgr.savePreferredServer(
                                     tmdbId = tmdbId,
@@ -944,9 +1084,9 @@ class PlayerActivity : ComponentActivity() {
                 }
 
                 // Automatic next episode trigger on playback end
-                LaunchedEffect(isTrailer, currentSeason, currentEpisode, currentSeasonEpisodeCount, hasNextSeason) {
+                LaunchedEffect(isTrailer, isLiveTvMode, currentSeason, currentEpisode, currentSeasonEpisodeCount, hasNextSeason) {
                     playerEngine.onPlaybackEnded = {
-                        if (!isTrailer && isTv) {
+                        if (!isTrailer && !isLiveTvMode && isTv) {
                             if (currentEpisode < currentSeasonEpisodeCount || hasNextSeason) {
                                 // Start 5s countdown overlay for next episode
                                 nextEpisodeCountdown = 5
@@ -1058,8 +1198,30 @@ class PlayerActivity : ComponentActivity() {
                 }
 
                 // Wire automatic link refresh + multi-provider failover into NativePlayerEngine
-                LaunchedEffect(availableStreams, currentSeason, currentEpisode, initialStreamAudio) {
+                LaunchedEffect(availableStreams, currentSeason, currentEpisode, initialStreamAudio, isLiveTvMode) {
+                    val liveFailover: (StreamItem) -> Boolean = liveFail@{ _ ->
+                        val activeCh = activeLiveChannel ?: return@liveFail false
+                        if (liveAttemptCount < 3) {
+                            liveAttemptCount++
+                            val nextAttempt = liveAttemptCount
+                            runOnUiThread {
+                                engine.setResolving("Connecting to ${activeCh.name} (Attempt $nextAttempt/3)...")
+                            }
+                            liveRetryJob?.cancel()
+                            liveRetryJob = lifecycleScope.launch {
+                                delay(2800)
+                                liveResolveTrigger++
+                            }
+                            true
+                        } else {
+                            false
+                        }
+                    }
+
                     val failoverToNextMirror: (StreamItem) -> Boolean = failover@{ failedStream ->
+                        if (isLiveTvMode) {
+                            return@failover liveFailover(failedStream)
+                        }
                         val activeStream = (engine.playbackState.value as? PlaybackState.PlayingNative)?.stream
                         if (activeStream != null && activeStream.url != failedStream.url) {
                             // Stale failure callback from a stream that was already switched away from
@@ -1222,8 +1384,70 @@ class PlayerActivity : ComponentActivity() {
                     playerEngine.onStreamPlaybackFailed = failoverToNextMirror
                 }
 
+                val currentWatchTogetherMedia = remember(
+                    resolvedTmdbId,
+                    currentTitle,
+                    seriesCleanName,
+                    isTv,
+                    currentSeason,
+                    currentEpisode,
+                    currentEpisodeTitle,
+                    lockedProviderId,
+                    currentVegaStreamLink
+                ) {
+                    com.oam.zenithmovies.watchtogether.WatchTogetherMediaPayload(
+                        tmdbId = resolvedTmdbId,
+                        title = currentTitle,
+                        cleanTitle = seriesCleanName,
+                        isTv = isTv,
+                        season = currentSeason,
+                        episode = currentEpisode,
+                        episodeTitle = currentEpisodeTitle,
+                        totalEpisodes = totalEpisodes,
+                        posterUrl = artworkPosterUrl ?: seriesBackdropUrl,
+                        backdropUrl = seriesBackdropUrl ?: artworkPosterUrl,
+                        imdbId = extraImdbId,
+                        releaseYear = extraReleaseYear,
+                        lockedProviderId = lockedProviderId,
+                        providerPostLink = providerPostLink,
+                        vegaStreamLink = currentVegaStreamLink,
+                        vegaStreamType = vegaStreamType
+                    )
+                }
+                val wtManager = com.oam.zenithmovies.watchtogether.RememberWatchTogetherPlayerSync(
+                    playerEngine = playerEngine,
+                    currentMedia = currentWatchTogetherMedia,
+                    hasPlaybackStarted = playerEngine.hasStartedPlayback || (playbackState is PlaybackState.PlayingNative && playerUiState.durationMs > 0L),
+                    isPlaying = playerUiState.isPlaying,
+                    currentPositionMs = playerUiState.currentPositionMs,
+                    playbackSpeed = playerUiState.playbackSpeed,
+                    initialSpecPositionMs = startPositionMs,
+                    onRemoteEpisodeSwitch = { sNum, eNum, epName ->
+                        if (isTv && (sNum != currentSeason || eNum != currentEpisode)) {
+                            switchToEpisode(sNum, eNum, epName)
+                        }
+                    },
+                    onRemoteTitleSwitch = { nextMedia, targetPosMs ->
+                        playerEngine.player?.pause()
+                        launchWatchTogetherPlayerActivity(
+                            context = this@PlayerActivity,
+                            media = nextMedia,
+                            startPositionMs = targetPosMs,
+                            startInLandscape = isLandscapeMode
+                        )
+                    },
+                    onRoomEnded = {
+                        playerEngine.player?.pause()
+                    }
+                )
+                val wtRoomState by wtManager.uiState.collectAsState()
+
                 BackHandler {
-                    handleBackPress()
+                    when {
+                        showLiveChannelDrawer -> showLiveChannelDrawer = false
+                        isLiveLocked -> isLiveLocked = false
+                        else -> handleBackPress()
+                    }
                 }
 
                 val playerRootBackdrop = rememberLayerBackdrop()
@@ -1443,8 +1667,8 @@ class PlayerActivity : ComponentActivity() {
 
                     // 1. Pre-fetch external online subtitles silently in background (Smart Hybrid:
                     // keep hidden from main list unless user taps "Load online subtitles")
-                    LaunchedEffect(resolvedTmdbId, isTv, currentSeason, currentEpisode) {
-                        if (resolvedTmdbId <= 0) return@LaunchedEffect
+                    LaunchedEffect(resolvedTmdbId, isTv, currentSeason, currentEpisode, isLiveTvMode) {
+                        if (isLiveTvMode || resolvedTmdbId <= 0) return@LaunchedEffect
                         try {
                             val subs = SubtitleRepository.fetchSubtitles(
                                 tmdbId = resolvedTmdbId,
@@ -1514,9 +1738,9 @@ class PlayerActivity : ComponentActivity() {
                         }
                     }
 
-                    // 2. Launch Stream Resolution (Trailer if isTrailer, locked single-provider if set, else MultiProvider)
-                    LaunchedEffect(resolvedTmdbId, isTv, currentSeason, currentEpisode, lockedProviderId, currentVegaStreamLink, isTrailer, isLocalOfflinePlayback) {
-                        if (isLocalOfflinePlayback) return@LaunchedEffect
+                    // 2. Launch Stream Resolution (Live TV if isLiveTvMode, Trailer if isTrailer, locked single-provider if set, else MultiProvider)
+                    LaunchedEffect(resolvedTmdbId, isTv, currentSeason, currentEpisode, lockedProviderId, currentVegaStreamLink, isTrailer, isLiveTvMode, isLocalOfflinePlayback) {
+                        if (isLiveTvMode || isLocalOfflinePlayback) return@LaunchedEffect
                         val activeProviderLink = currentVegaStreamLink
                         lifecycleScope.launch(Dispatchers.IO) {
                             try {
@@ -1797,9 +2021,111 @@ class PlayerActivity : ComponentActivity() {
                         }
                     }
 
+                    // 2b. Live TV Playback Resolver (primary worker / Manish Worker / zio.m3u / cookie & ClearKey fallback)
+                    LaunchedEffect(isLiveTvMode, activeLiveChannel, liveResolveTrigger) {
+                        if (!isLiveTvMode) return@LaunchedEffect
+                        val liveCh = activeLiveChannel ?: return@LaunchedEffect
+                        val attemptSnap = liveAttemptCount
+                        playerEngine.player?.stop()
+                        engine.setResolving(
+                            if (attemptSnap > 1) {
+                                "Connecting to ${liveCh.name} (Attempt $attemptSnap/3)..."
+                            } else {
+                                "Connecting to ${liveCh.name}..."
+                            }
+                        )
+                        var resolvedPair: Pair<String, Map<String, String>>? = null
+                        var lastErr: Exception? = null
+                        try {
+                            resolvedPair = withContext(Dispatchers.IO) {
+                                LiveTvRepository.resolveChannelPlayback(liveCh, attemptSnap)
+                            }
+                        } catch (e: kotlinx.coroutines.CancellationException) {
+                            throw e
+                        } catch (e: Exception) {
+                            lastErr = e
+                        }
+
+                        if (resolvedPair == null) {
+                            if (liveAttemptCount < 3) {
+                                liveAttemptCount++
+                                delay(2800)
+                                liveResolveTrigger++
+                            } else {
+                                engine.setError(
+                                    lastErr?.localizedMessage
+                                        ?: "Unable to connect to ${liveCh.name}. Try reloading or switching channels."
+                                )
+                            }
+                            return@LaunchedEffect
+                        }
+
+                        val (resolvedUrl, resolvedKeysMap) = resolvedPair
+                        val lowerUrl = resolvedUrl.lowercase()
+                        val mediaType = when {
+                            lowerUrl.contains(".mpd") || lowerUrl.contains("format=mpd") || lowerUrl.contains("/dash/") ->
+                                StreamMediaType.DASH
+                            lowerUrl.contains(".m3u8") || lowerUrl.contains("m3u") || lowerUrl.contains("/hls/") ->
+                                StreamMediaType.HLS
+                            else -> StreamMediaType.HLS
+                        }
+                        val isJioCdn = resolvedUrl.contains("jio.com") || resolvedUrl.contains("bpk-tv")
+                        val defaultUa = if (isJioCdn) {
+                            "PlayTV/7.1.5 (Linux;Android 8.1.0) ExoPlayerLib/2.11.7"
+                        } else {
+                            LiveTvRepository.DEFAULT_USER_AGENT
+                        }
+                        val liveHeaders = LinkedHashMap<String, String>()
+                        liveHeaders["User-Agent"] = defaultUa
+                        if (resolvedUrl.contains("slivcdn.com", ignoreCase = true) ||
+                            liveCh.category.contains("Sony", ignoreCase = true)
+                        ) {
+                            liveHeaders["Referer"] = "https://www.sonyliv.com/"
+                            liveHeaders["Origin"] = "https://www.sonyliv.com"
+                            liveHeaders["User-Agent"] =
+                                "Mozilla/5.0 (Linux; Android 10; K) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Mobile Safari/537.36"
+                            if (resolvedUrl.contains("hdnea=")) {
+                                val sToken = resolvedUrl.substringAfter("hdnea=").substringBefore("&")
+                                if (sToken.isNotBlank()) liveHeaders["Cookie"] = "hdnea=$sToken"
+                            }
+                        }
+                        liveCh.headers?.let { custom ->
+                            custom.forEach { (k, v) ->
+                                if (k.equals("user-agent", ignoreCase = true)) {
+                                    liveHeaders["User-Agent"] = v
+                                } else {
+                                    liveHeaders[k] = v
+                                }
+                            }
+                        }
+                        val hdneaToken = if (resolvedUrl.contains("__hdnea__")) {
+                            resolvedUrl.substringAfter("__hdnea__=").substringBefore("&").takeIf { it.isNotBlank() }
+                        } else {
+                            null
+                        }
+                        val liveStream = StreamItem(
+                            url = resolvedUrl,
+                            headers = liveHeaders,
+                            cookie = hdneaToken?.let { "__hdnea__=$it" },
+                            mediaType = mediaType,
+                            mimeType = if (mediaType == StreamMediaType.DASH) "application/dash+xml" else "application/vnd.apple.mpegurl",
+                            title = liveCh.name,
+                            providerId = "livetv",
+                            providerName = "Live TV",
+                            serverName = liveCh.category,
+                            qualityBadge = "Live",
+                            audioInfo = "Original",
+                            stripDefaultReferer = true,
+                            clearKeyMap = resolvedKeysMap,
+                            isLiveStream = true
+                        )
+                        multiProviderStreams = listOf(liveStream)
+                        engine.handleCapturedStream(liveStream)
+                    }
+
                     // 3. Initialize resolving on initial start only if no initial release was pre-selected
                     LaunchedEffect(Unit) {
-                        if (!hasInitialRelease) {
+                        if (!hasInitialRelease && !isLiveTvMode) {
                             engine.setResolving(
                                 when {
                                     isTrailer && isTv && initialSeason > 0 ->
@@ -1858,7 +2184,7 @@ class PlayerActivity : ComponentActivity() {
                                 .layerBackdrop(playerModalBackdrop)
                         ) {
                             NativePlayerScreen(
-                                title = currentTitle,
+                                title = if (isLiveTvMode) (activeLiveChannel?.name ?: currentTitle) else currentTitle,
                                 playerEngine = playerEngine,
                                 uiState = playerUiState,
                                 dualSubtitleManager = dualSubtitleManager,
@@ -1866,7 +2192,7 @@ class PlayerActivity : ComponentActivity() {
                                 activeQualityBadge = nativeState.stream.qualityBadge,
                                 activeAudioLabel = nativeState.stream.audioInfo,
                                 serverCount = displayStreams.size,
-                                isTv = isTv && !isTrailer,
+                                isTv = isTv && !isTrailer && !isLiveTvMode,
                                 hasNextEpisode = hasNextEpisode,
                                 isSubtitleActive = isSubtitleActive,
                                 isCasting = castSessionState.connectedDevice != null,
@@ -1875,8 +2201,181 @@ class PlayerActivity : ComponentActivity() {
                                 resizeMode = currentAspectRatioMode,
                                 isInPipMode = isInPip,
                                 isLandscape = isLandscapeMode,
+                                isLiveTv = isLiveTvMode,
+                                liveChannelCategory = activeLiveChannel?.category.orEmpty(),
+                                liveChannelLogoUrl = activeLiveChannel?.logo,
+                                liveChannelCount = liveChannels.size,
+                                isMuted = playerUiState.isMuted,
+                                isLocked = isLiveLocked,
+                                isChannelDrawerVisible = showLiveChannelDrawer,
+                                onToggleLock = {
+                                    isLiveLocked = !isLiveLocked
+                                    if (isLiveLocked) {
+                                        showLiveChannelDrawer = false
+                                        showAudioDialog = false
+                                        showSpeedDialog = false
+                                        showVideoEnhanceDialog = false
+                                        showCastDialog = false
+                                    }
+                                },
+                                onToggleMute = { playerEngine.toggleMute() },
+                                onReloadLiveStream = {
+                                    liveRetryJob?.cancel()
+                                    liveAttemptCount = 1
+                                    liveResolveTrigger++
+                                },
+                                onPreviousChannel = {
+                                    livePrevChannel?.let { switchToLiveChannel(it, "⏮") }
+                                },
+                                onNextChannel = {
+                                    liveNextChannel?.let { switchToLiveChannel(it, "⏭") }
+                                },
+                                onToggleChannelDrawer = {
+                                    showLiveChannelDrawer = !showLiveChannelDrawer
+                                },
+                                channelDrawerContent = if (isLiveTvMode && liveChannels.isNotEmpty()) {
+                                    {
+                                        Column(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .clip(RoundedCornerShape(14.dp))
+                                                .background(Color.Black.copy(alpha = 0.78f))
+                                                .border(1.dp, Color.White.copy(alpha = 0.14f), RoundedCornerShape(14.dp))
+                                                .padding(horizontal = 12.dp, vertical = 10.dp)
+                                        ) {
+                                            Text(
+                                                text = "Quick Channels (${liveChannels.size})",
+                                                color = Color.White,
+                                                fontSize = 12.sp,
+                                                fontWeight = FontWeight.Bold,
+                                                modifier = Modifier.padding(bottom = 8.dp)
+                                            )
+                                            LazyRow(
+                                                state = liveDrawerListState,
+                                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                            ) {
+                                                itemsIndexed(
+                                                    liveChannels,
+                                                    key = { idx, ch -> "${ch.id}_${ch.streamUrl}_$idx" }
+                                                ) { idx, ch ->
+                                                    val isCurrent = idx == liveCurrentIndex
+                                                    Column(
+                                                        modifier = Modifier
+                                                            .width(114.dp)
+                                                            .clip(RoundedCornerShape(10.dp))
+                                                            .background(
+                                                                if (isCurrent) {
+                                                                    com.oam.zenithmovies.ui.theme.ZenithTheme.colors.accent.copy(alpha = 0.24f)
+                                                                } else {
+                                                                    Color.White.copy(alpha = 0.08f)
+                                                                }
+                                                            )
+                                                            .border(
+                                                                width = if (isCurrent) 1.5.dp else 1.dp,
+                                                                color = if (isCurrent) {
+                                                                    com.oam.zenithmovies.ui.theme.ZenithTheme.colors.accent
+                                                                } else {
+                                                                    Color.White.copy(alpha = 0.12f)
+                                                                },
+                                                                shape = RoundedCornerShape(10.dp)
+                                                            )
+                                                            .clickable {
+                                                                showLiveChannelDrawer = false
+                                                                switchToLiveChannel(ch, null)
+                                                            }
+                                                            .padding(8.dp),
+                                                        horizontalAlignment = Alignment.CenterHorizontally
+                                                    ) {
+                                                        Box(
+                                                            modifier = Modifier
+                                                                .size(38.dp)
+                                                                .clip(RoundedCornerShape(6.dp))
+                                                                .background(Color.Black.copy(alpha = 0.45f)),
+                                                            contentAlignment = Alignment.Center
+                                                        ) {
+                                                            if (!ch.logo.isNullOrBlank()) {
+                                                                ChannelLogoImage(
+                                                                    logoUrl = ch.logo,
+                                                                    contentDescription = ch.name,
+                                                                    modifier = Modifier
+                                                                        .fillMaxSize()
+                                                                        .padding(3.dp),
+                                                                    placeholderColor = Color.Transparent,
+                                                                    contentScale = ContentScale.Fit
+                                                                )
+                                                            } else {
+                                                                Icon(
+                                                                    imageVector = Icons.Rounded.Tv,
+                                                                    contentDescription = null,
+                                                                    tint = Color.LightGray,
+                                                                    modifier = Modifier.size(18.dp)
+                                                                )
+                                                            }
+                                                        }
+                                                        Spacer(modifier = Modifier.height(5.dp))
+                                                        Text(
+                                                            text = ch.name,
+                                                            color = if (isCurrent) com.oam.zenithmovies.ui.theme.ZenithTheme.colors.accent else Color.White,
+                                                            fontSize = 10.5.sp,
+                                                            fontWeight = if (isCurrent) FontWeight.Bold else FontWeight.Medium,
+                                                            maxLines = 1,
+                                                            overflow = TextOverflow.Ellipsis,
+                                                            textAlign = TextAlign.Center
+                                                        )
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                } else null,
                                 onToggleFullscreen = {
                                     applyOrientationMode(!isLandscapeMode)
+                                },
+                                showXRayPill = xrayController.showPill,
+                                isXRayOpen = xrayController.isDrawerVisible,
+                                onToggleXRay = { xrayController.toggleFromPill() },
+                                isWatchTogetherActive = wtRoomState.isActive,
+                                watchTogetherBadgeText = if (wtRoomState.isActive) "${wtRoomState.displayCode} • ${wtRoomState.participantCount}" else "",
+                                watchTogetherUnreadCount = wtRoomState.unreadChatCount,
+                                showWatchTogetherButton = !isLiveTvMode && !isTrailer,
+                                onOpenWatchTogether = {
+                                    wtManager.markChatRead()
+                                    showWatchTogetherDialog = true
+                                },
+                                wtRoomState = wtRoomState,
+                                onTogglePlayPauseSynced = {
+                                    if (wtRoomState.isActive && !wtRoomState.canLocalControl) {
+                                        ZenithToastManager.show(this@PlayerActivity, "Only the host can control playback right now")
+                                        wtManager.requestResync()
+                                    } else {
+                                        val willPlay = !playerUiState.isPlaying
+                                        val curPos = playerEngine.currentPlaybackPositionMs()
+                                        playerEngine.togglePlayPause()
+                                        if (willPlay) {
+                                            wtManager.notifyLocalPlay(curPos, playerUiState.playbackSpeed)
+                                        } else {
+                                            wtManager.notifyLocalPause(curPos, playerUiState.playbackSpeed)
+                                        }
+                                    }
+                                },
+                                onSeekToSynced = { targetMs ->
+                                    if (wtRoomState.isActive && !wtRoomState.canLocalControl) {
+                                        ZenithToastManager.show(this@PlayerActivity, "Only the host can seek right now")
+                                        wtManager.requestResync()
+                                    } else {
+                                        playerEngine.seekTo(targetMs)
+                                        wtManager.notifyLocalSeek(targetMs, playerUiState.isPlaying, playerUiState.playbackSpeed)
+                                    }
+                                },
+                                onSeekBySynced = { offsetMs ->
+                                    if (wtRoomState.isActive && !wtRoomState.canLocalControl) {
+                                        ZenithToastManager.show(this@PlayerActivity, "Only the host can skip right now")
+                                        wtManager.requestResync()
+                                    } else {
+                                        val targetMs = (playerEngine.currentPlaybackPositionMs() + offsetMs).coerceAtLeast(0L)
+                                        playerEngine.seekBy(offsetMs)
+                                        wtManager.notifyLocalSeek(targetMs, playerUiState.isPlaying, playerUiState.playbackSpeed)
+                                    }
                                 },
                                 onPlayerViewReady = { pv -> playerViewRef = pv },
                                 onBackClick = { handleBackPress() },
@@ -1912,32 +2411,38 @@ class PlayerActivity : ComponentActivity() {
                                     )
                                 },
                                 onRetry = {
-                                    val currentActiveStream = nativeState.stream
-                                    val errMsg = playerUiState.errorMessage.orEmpty()
-                                    failedStreamUrls.clear()
-                                    refreshedStreamUrls.clear()
-                                    RemoteSourceFailures.clearUrl(currentActiveStream.url)
-                                    val isStaticCfWorker = com.oam.zenithmovies.streaming.player.StreamErrorRecoveryPolicy
-                                        .isStaticWorkerQuotaStream(currentActiveStream.serverName, currentActiveStream.url)
-                                    val isAuthOrDenied = errMsg.contains("403", ignoreCase = true) ||
-                                        errMsg.contains("401", ignoreCase = true) ||
-                                        errMsg.contains("429", ignoreCase = true) ||
-                                        errMsg.contains("denied access", ignoreCase = true)
-                                    if (isStaticCfWorker && isAuthOrDenied) {
-                                        if (playerEngine.onStreamPlaybackFailed?.invoke(currentActiveStream) != true) {
+                                    if (isLiveTvMode) {
+                                        liveRetryJob?.cancel()
+                                        liveAttemptCount = 1
+                                        liveResolveTrigger++
+                                    } else {
+                                        val currentActiveStream = nativeState.stream
+                                        val errMsg = playerUiState.errorMessage.orEmpty()
+                                        failedStreamUrls.clear()
+                                        refreshedStreamUrls.clear()
+                                        RemoteSourceFailures.clearUrl(currentActiveStream.url)
+                                        val isStaticCfWorker = com.oam.zenithmovies.streaming.player.StreamErrorRecoveryPolicy
+                                            .isStaticWorkerQuotaStream(currentActiveStream.serverName, currentActiveStream.url)
+                                        val isAuthOrDenied = errMsg.contains("403", ignoreCase = true) ||
+                                            errMsg.contains("401", ignoreCase = true) ||
+                                            errMsg.contains("429", ignoreCase = true) ||
+                                            errMsg.contains("denied access", ignoreCase = true)
+                                        if (isStaticCfWorker && isAuthOrDenied) {
+                                            if (playerEngine.onStreamPlaybackFailed?.invoke(currentActiveStream) != true) {
+                                                playerEngine.retry()
+                                            }
+                                        } else if (isAuthOrDenied &&
+                                            currentActiveStream.url.startsWith("http", ignoreCase = true) &&
+                                            !currentActiveStream.providerId.equals("local", ignoreCase = true)
+                                        ) {
+                                            launchStreamRefreshForActivePlayer(
+                                                targetStream = currentActiveStream,
+                                                preservePositionMs = playerEngine.currentPlaybackPositionMs(),
+                                                fallbackToNextOnMiss = false
+                                            )
+                                        } else {
                                             playerEngine.retry()
                                         }
-                                    } else if (isAuthOrDenied &&
-                                        currentActiveStream.url.startsWith("http", ignoreCase = true) &&
-                                        !currentActiveStream.providerId.equals("local", ignoreCase = true)
-                                    ) {
-                                        launchStreamRefreshForActivePlayer(
-                                            targetStream = currentActiveStream,
-                                            preservePositionMs = playerEngine.currentPlaybackPositionMs(),
-                                            fallbackToNextOnMiss = false
-                                        )
-                                    } else {
-                                        playerEngine.retry()
                                     }
                                 }
                             )
@@ -2296,8 +2801,30 @@ class PlayerActivity : ComponentActivity() {
                             PlaybackSpeedDialog(
                                 currentSpeed = playerUiState.playbackSpeed,
                                 backdrop = playerModalBackdrop,
-                                onSelectSpeed = { speed -> playerEngine.setPlaybackSpeed(speed) },
+                                onSelectSpeed = { speed ->
+                                    if (wtRoomState.isActive && !wtRoomState.canLocalControl) {
+                                        ZenithToastManager.show(this@PlayerActivity, "Only the host can change speed right now")
+                                    } else {
+                                        playerEngine.setPlaybackSpeed(speed)
+                                        wtManager.notifyLocalSpeed(
+                                            speed = speed,
+                                            positionMs = playerEngine.currentPlaybackPositionMs(),
+                                            isPlaying = playerUiState.isPlaying
+                                        )
+                                    }
+                                },
                                 onDismiss = { showSpeedDialog = false }
+                            )
+                        }
+
+                        if (showWatchTogetherDialog && !isInPip) {
+                            WatchTogetherSheetDialog(
+                                media = currentWatchTogetherMedia,
+                                currentPositionMs = playerEngine.currentPlaybackPositionMs(),
+                                isPlaying = playerUiState.isPlaying,
+                                playbackSpeed = playerUiState.playbackSpeed,
+                                backdrop = playerModalBackdrop,
+                                onDismiss = { showWatchTogetherDialog = false }
                             )
                         }
 
@@ -2367,18 +2894,50 @@ class PlayerActivity : ComponentActivity() {
                                 onDismiss = { showCastDialog = false }
                             )
                         }
+
+                        // Landscape-only Frosted Liquid Glass X-Ray Cast & Scene Drawer
+                        if (isLandscapeMode && !isInPip && !isLiveTvMode && !isTrailer) {
+                            PlayerXRayDrawer(
+                                visible = xrayController.isDrawerVisible,
+                                data = xrayController.data,
+                                currentPositionMs = playerUiState.currentPositionMs,
+                                durationMs = playerUiState.durationMs,
+                                playbackSpeed = playerUiState.playbackSpeed,
+                                backdrop = playerModalBackdrop,
+                                movieRepository = movieRepo,
+                                onDismiss = { xrayController.dismissByUser() },
+                                onOpenFullPersonFilmography = { person ->
+                                    openMainActivityFromXRay {
+                                        putExtra(com.oam.zenithmovies.MainActivity.EXTRA_OPEN_PERSON_ID, person.id)
+                                        putExtra(com.oam.zenithmovies.MainActivity.EXTRA_OPEN_PERSON_NAME, person.name)
+                                        putExtra(com.oam.zenithmovies.MainActivity.EXTRA_OPEN_PERSON_PROFILE, person.profileUrl)
+                                        putExtra(com.oam.zenithmovies.MainActivity.EXTRA_OPEN_PERSON_ROLE, person.role)
+                                    }
+                                },
+                                onOpenTitleDetails = { targetTmdbId, targetIsTv ->
+                                    openMainActivityFromXRay {
+                                        putExtra(com.oam.zenithmovies.MainActivity.EXTRA_OPEN_MEDIA_TMDB_ID, targetTmdbId)
+                                        putExtra(com.oam.zenithmovies.MainActivity.EXTRA_OPEN_MEDIA_IS_TV, targetIsTv)
+                                    }
+                                }
+                            )
+                        }
                     }
 
                     // Loading Overlay: User-facing indicator while resolving streams
                     if (playbackState is PlaybackState.Resolving && !isInPip) {
                         val resolvingState = playbackState as PlaybackState.Resolving
                         SniffingLoadingView(
-                            title = currentTitle,
+                            title = if (isLiveTvMode) (activeLiveChannel?.name ?: currentTitle) else currentTitle,
                             message = resolvingState.message,
-                            posterUrl = artworkPosterUrl ?: seriesBackdropUrl,
-                            backdropUrl = seriesBackdropUrl ?: artworkPosterUrl,
+                            posterUrl = if (isLiveTvMode) activeLiveChannel?.logo else (artworkPosterUrl ?: seriesBackdropUrl),
+                            backdropUrl = if (isLiveTvMode) activeLiveChannel?.logo else (seriesBackdropUrl ?: artworkPosterUrl),
                             onCancel = { handleBackPress() },
-                            providerName = if (isTrailer) "YouTube Trailer" else "Zenith Cloud Engine",
+                            providerName = when {
+                                isLiveTvMode -> "Live TV • ${activeLiveChannel?.category ?: "Broadcast"}"
+                                isTrailer -> "YouTube Trailer"
+                                else -> "Zenith Cloud Engine"
+                            },
                             applyStatusBarInset = !isLandscapeMode
                         )
                     }
@@ -2432,27 +2991,34 @@ class PlayerActivity : ComponentActivity() {
                                     modifier = Modifier.padding(horizontal = 32.dp)
                                 )
                                 Spacer(modifier = Modifier.height(24.dp))
-                                Button(
-                                    onClick = {
-                                        if (isTrailer) {
-                                            val retryMsg = if (isTv && initialSeason > 0) {
-                                                "Fetching Season $initialSeason official trailer from YouTube..."
-                                            } else {
-                                                "Fetching official trailer from YouTube..."
+                                Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                                    Button(
+                                        onClick = {
+                                            if (isLiveTvMode) {
+                                                liveRetryJob?.cancel()
+                                                liveAttemptCount = 1
+                                                liveResolveTrigger++
+                                                return@Button
                                             }
-                                            engine.setResolving(retryMsg)
+                                            if (isTrailer) {
+                                                val retryMsg = if (isTv && initialSeason > 0) {
+                                                    "Fetching Season $initialSeason official trailer from YouTube..."
+                                                } else {
+                                                    "Fetching official trailer from YouTube..."
+                                                }
+                                                engine.setResolving(retryMsg)
+                                                failedStreamUrls.clear()
+                                                lifecycleScope.launch(Dispatchers.IO) {
+                                                    resolveTrailerForPlayer()
+                                                }
+                                                return@Button
+                                            }
+                                            engine.setResolving("Connecting to fastest streaming server...")
+                                            embedTriedEpisodes.remove(currentSeason to currentEpisode)
+                                            refreshedStartupSlots.clear()
+                                            refreshedStreamUrls.clear()
                                             failedStreamUrls.clear()
                                             lifecycleScope.launch(Dispatchers.IO) {
-                                                resolveTrailerForPlayer()
-                                            }
-                                            return@Button
-                                        }
-                                        engine.setResolving("Connecting to fastest streaming server...")
-                                        embedTriedEpisodes.remove(currentSeason to currentEpisode)
-                                        refreshedStartupSlots.clear()
-                                        refreshedStreamUrls.clear()
-                                        failedStreamUrls.clear()
-                                        lifecycleScope.launch(Dispatchers.IO) {
                                             com.oam.zenithmovies.data.provider.StreamCacheManager.invalidate(
                                                 tmdbId = tmdbId,
                                                 isTv = isTv,
@@ -2514,6 +3080,17 @@ class PlayerActivity : ComponentActivity() {
                                     Spacer(modifier = Modifier.width(8.dp))
                                     Text("Retry")
                                 }
+                                if (isLiveTvMode && liveNextChannel != null) {
+                                    OutlinedButton(
+                                        onClick = { switchToLiveChannel(liveNextChannel, "⏭") },
+                                        shape = RoundedCornerShape(24.dp)
+                                    ) {
+                                        Icon(Icons.Rounded.SkipNext, contentDescription = null, modifier = Modifier.size(18.dp))
+                                        Spacer(modifier = Modifier.width(6.dp))
+                                        Text("Next Channel", color = Color.White)
+                                    }
+                                }
+                                }
                             }
                         }
                     }
@@ -2531,6 +3108,7 @@ class PlayerActivity : ComponentActivity() {
     }
 
     private fun saveWatchProgress() {
+        if (intent.getBooleanExtra(EXTRA_IS_LIVE_TV, false)) return
         if (intent.getBooleanExtra(EXTRA_IS_TRAILER, false)) return
         val engine = nativePlayerEngine ?: return
         val currentPosition = engine.uiState.value.currentPositionMs
@@ -2736,6 +3314,10 @@ class PlayerActivity : ComponentActivity() {
 
     override fun onUserLeaveHint() {
         super.onUserLeaveHint()
+        if (suppressNextUserLeavePip) {
+            suppressNextUserLeavePip = false
+            return
+        }
         val player = nativePlayerEngine?.player
         if (!isFinishing && !isInPictureInPictureMode && player != null &&
             (player.isPlaying || player.playbackState == androidx.media3.common.Player.STATE_READY)
@@ -2814,6 +3396,7 @@ class PlayerActivity : ComponentActivity() {
     }
 
     private fun publishInlineReturnState() {
+        if (intent.getBooleanExtra(EXTRA_IS_LIVE_TV, false)) return
         if (intent.getBooleanExtra(EXTRA_IS_TRAILER, false)) return
         val engine = nativePlayerEngine ?: return
         val currentPos = engine.currentPlaybackPositionMs().coerceAtLeast(0L)
@@ -2861,8 +3444,19 @@ class PlayerActivity : ComponentActivity() {
         nativePlayerEngine?.refreshCurrentFrameIfPaused()
     }
 
+    private fun openMainActivityFromXRay(configureIntent: Intent.() -> Unit) {
+        suppressNextUserLeavePip = true
+        saveWatchProgress()
+        nativePlayerEngine?.player?.pause()
+        val deepLinkIntent = Intent(this, com.oam.zenithmovies.MainActivity::class.java).apply {
+            configureIntent()
+        }
+        startActivity(deepLinkIntent)
+    }
+
     override fun onResume() {
         super.onResume()
+        suppressNextUserLeavePip = false
         activePlayerRef = WeakReference(this)
         enteredPipSession = false
         wasPipClosedInBackground = false
@@ -2928,6 +3522,9 @@ class PlayerActivity : ComponentActivity() {
         nativePlayerEngine?.player?.pause()
         streamingEngine?.stop()
         nativePlayerEngine?.release()
+        if (isFinishing && intent.getBooleanExtra(EXTRA_IS_LIVE_TV, false)) {
+            LiveTvPlaybackSession.clear()
+        }
         super.onDestroy()
     }
 
@@ -2974,6 +3571,24 @@ class PlayerActivity : ComponentActivity() {
         const val EXTRA_OFFLINE_SUBTITLE_PATH = "extra_offline_subtitle_path"
         const val EXTRA_OFFLINE_SUBTITLE_LABEL = "extra_offline_subtitle_label"
         const val EXTRA_START_IN_LANDSCAPE = "extra_start_in_landscape"
+        const val EXTRA_IS_LIVE_TV = "extra_is_live_tv"
+
+        fun launchLiveTv(
+            context: Context,
+            initialChannel: LiveChannel,
+            channels: List<LiveChannel>,
+            startInLandscape: Boolean = true
+        ) {
+            LiveTvPlaybackSession.setSession(initialChannel, channels)
+            val intent = Intent(context, PlayerActivity::class.java).apply {
+                putExtra(EXTRA_TMDB_ID, -1)
+                putExtra(EXTRA_IS_LIVE_TV, true)
+                putExtra(EXTRA_START_IN_LANDSCAPE, startInLandscape)
+                putExtra(EXTRA_TITLE, initialChannel.name)
+                putExtra(EXTRA_CLEAN_TITLE, initialChannel.name)
+            }
+            context.startActivity(intent)
+        }
 
         data class InlineReturnState(
             val tmdbId: Int,
@@ -3174,7 +3789,33 @@ private fun NativePlayerScreen(
     resizeMode: Int,
     isInPipMode: Boolean = false,
     isLandscape: Boolean = true,
+    isLiveTv: Boolean = false,
+    liveChannelCategory: String = "",
+    liveChannelLogoUrl: String? = null,
+    liveChannelCount: Int = 0,
+    isMuted: Boolean = false,
+    isLocked: Boolean = false,
+    isChannelDrawerVisible: Boolean = false,
+    onToggleLock: () -> Unit = {},
+    onToggleMute: () -> Unit = {},
+    onReloadLiveStream: () -> Unit = {},
+    onPreviousChannel: () -> Unit = {},
+    onNextChannel: () -> Unit = {},
+    onToggleChannelDrawer: () -> Unit = {},
+    channelDrawerContent: (@Composable () -> Unit)? = null,
     onToggleFullscreen: (() -> Unit)? = null,
+    showXRayPill: Boolean = false,
+    isXRayOpen: Boolean = false,
+    onToggleXRay: () -> Unit = {},
+    isWatchTogetherActive: Boolean = false,
+    watchTogetherBadgeText: String = "",
+    watchTogetherUnreadCount: Int = 0,
+    showWatchTogetherButton: Boolean = true,
+    onOpenWatchTogether: () -> Unit = {},
+    wtRoomState: com.oam.zenithmovies.watchtogether.WatchTogetherRoomUiState = com.oam.zenithmovies.watchtogether.WatchTogetherRoomUiState(),
+    onTogglePlayPauseSynced: () -> Unit = {},
+    onSeekToSynced: (Long) -> Unit = {},
+    onSeekBySynced: (Long) -> Unit = {},
     onPlayerViewReady: (PlayerView) -> Unit = {},
     onBackClick: () -> Unit,
     onEnterPip: () -> Unit = {},
@@ -3395,6 +4036,14 @@ private fun NativePlayerScreen(
                 state = dualState,
                 controlsVisible = controlsVisible
             )
+
+            if (!isInPipMode) {
+                WatchTogetherPlayerHudOverlay(
+                    roomState = wtRoomState,
+                    isInlinePortrait = !isLandscape,
+                    onOpenSheet = onOpenWatchTogether
+                )
+            }
         }
 
         // Custom Overlay Controls (Hidden in PiP mode)
@@ -3416,9 +4065,9 @@ private fun NativePlayerScreen(
                 isVideoAiActive = sharpenEnabled || ambilightEnabled,
                 onControlsVisibilityChanged = { controlsVisible = it },
                 onBackClick = onBackClick,
-                onTogglePlayPause = { playerEngine.togglePlayPause() },
-                onSeekTo = { playerEngine.seekTo(it) },
-                onSeekBy = { playerEngine.seekBy(it) },
+                onTogglePlayPause = onTogglePlayPauseSynced,
+                onSeekTo = onSeekToSynced,
+                onSeekBy = onSeekBySynced,
                 onOpenCastDialog = onOpenCastDialog,
                 onOpenServerDialog = onOpenServerDialog,
                 onOpenAudioTracks = onOpenAudioTracks,
@@ -3433,7 +4082,29 @@ private fun NativePlayerScreen(
                 isInlinePortrait = false,
                 showFullscreenToggle = onToggleFullscreen != null,
                 showPipButton = true,
+                isLiveTv = isLiveTv,
+                liveChannelCategory = liveChannelCategory,
+                liveChannelLogoUrl = liveChannelLogoUrl,
+                liveChannelCount = liveChannelCount,
+                isMuted = isMuted,
+                isLocked = isLocked,
+                isChannelDrawerVisible = isChannelDrawerVisible,
+                onToggleLock = onToggleLock,
+                onToggleMute = onToggleMute,
+                onReloadLiveStream = onReloadLiveStream,
+                onPreviousChannel = onPreviousChannel,
+                onNextChannel = onNextChannel,
+                onToggleChannelDrawer = onToggleChannelDrawer,
+                channelDrawerContent = channelDrawerContent,
                 onToggleFullscreen = onToggleFullscreen,
+                showXRayPill = showXRayPill,
+                isXRayOpen = isXRayOpen,
+                onToggleXRay = onToggleXRay,
+                isWatchTogetherActive = isWatchTogetherActive,
+                watchTogetherBadgeText = watchTogetherBadgeText,
+                watchTogetherUnreadCount = watchTogetherUnreadCount,
+                showWatchTogetherButton = showWatchTogetherButton,
+                onOpenWatchTogether = onOpenWatchTogether,
                 onOpenExternalPlayer = onOpenExternalPlayer,
                 onRetry = onRetry
             )

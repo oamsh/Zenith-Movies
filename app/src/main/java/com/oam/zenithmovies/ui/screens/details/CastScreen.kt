@@ -2,6 +2,7 @@ package com.oam.zenithmovies.ui.screens.details
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -54,7 +55,8 @@ import com.oam.zenithmovies.ui.theme.ZenithTheme
 fun CastScreen(
     contentTitle: String,
     cast: List<CastMemberDto>,
-    onBackClick: () -> Unit
+    onBackClick: () -> Unit,
+    onActorClick: ((CastMemberDto) -> Unit)? = null
 ) {
     val context = LocalContext.current
     val castBackdrop = rememberLayerBackdrop()
@@ -96,7 +98,13 @@ fun CastScreen(
                 itemsIndexed(cast, key = { idx, item -> "${item.id}_$idx" }) { index, member ->
                     CastMemberRowItem(
                         member = member,
-                        rank = index + 1
+                        rank = index + 1,
+                        onClick = onActorClick?.let { cb ->
+                            {
+                                ZenithHaptics.click(context)
+                                cb(member)
+                            }
+                        }
                     )
                 }
             }
@@ -161,14 +169,18 @@ fun CastScreen(
 @Composable
 private fun CastMemberRowItem(
     member: CastMemberDto,
-    rank: Int
+    rank: Int,
+    onClick: (() -> Unit)? = null
 ) {
     val zenithColors = ZenithTheme.colors
     Surface(
         color = zenithColors.surface,
         shape = RoundedCornerShape(14.dp),
         border = androidx.compose.foundation.BorderStroke(1.dp, zenithColors.cardBorder),
-        modifier = Modifier.fillMaxWidth()
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(14.dp))
+            .then(if (onClick != null) Modifier.clickable(onClick = onClick) else Modifier)
     ) {
         Row(
             modifier = Modifier

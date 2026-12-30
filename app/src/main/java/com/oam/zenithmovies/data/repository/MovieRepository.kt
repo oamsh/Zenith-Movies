@@ -276,6 +276,7 @@ class MovieRepository(
                     val moviesJob = async {
                         mCandidates.map { movie ->
                             async {
+                                FeedCacheManager.getMovieDetailsIfFresh(movie.id)?.let { return@async it.toHeroBannerItem() }
                                 runCatching {
                                     val details = api.getMovieDetails(
                                         movieId = movie.id,
@@ -304,6 +305,7 @@ class MovieRepository(
                     val tvJob = async {
                         tCandidates.map { tv ->
                             async {
+                                FeedCacheManager.getTvDetailsIfFresh(tv.id)?.let { return@async it.toHeroBannerItem() }
                                 runCatching {
                                     val details = api.getTvDetails(
                                         tvId = tv.id,
@@ -774,8 +776,141 @@ class MovieRepository(
         }
     }
 
+    fun getCachedMoviesPaged(genreId: Int, page: Int): List<MovieDto>? {
+        FeedCacheManager.getPagedMovies(genreId, page, activeRegionKey())
+            ?.takeIf { it.isNotEmpty() }
+            ?.let { return it }
+        if (page == 1) {
+            val home = FeedCacheManager.getHomeFeed(activeRegionKey()) ?: return null
+            val source = when (genreId) {
+                -1 -> home.trendingNow
+                0, -2 -> (home.popularItems + home.trendingNow)
+                else -> home.genreItems[genreId].orEmpty()
+            }
+            val seeded = source.asSequence()
+                .filter { !it.isTv && !it.posterPath.isNullOrBlank() }
+                .distinctBy { it.id }
+                .take(30)
+                .map {
+                    MovieDto(
+                        id = it.id,
+                        title = it.title,
+                        overview = it.overview,
+                        posterPath = it.posterPath,
+                        backdropPath = it.backdropPath,
+                        releaseDate = it.releaseDate,
+                        voteAverage = it.voteAverage,
+                        voteCount = it.voteCount,
+                        genreIds = it.genreIds,
+                        originalLanguage = it.originalLanguage,
+                        originCountry = it.originCountry,
+                        popularity = it.popularity
+                    )
+                }
+                .toList()
+            if (seeded.isNotEmpty()) return seeded
+        }
+        return null
+    }
+
+    fun getCachedTvPaged(genreId: Int, page: Int): List<TvDto>? {
+        FeedCacheManager.getPagedTv(genreId, page, activeRegionKey())
+            ?.takeIf { it.isNotEmpty() }
+            ?.let { return it }
+        if (page == 1) {
+            val home = FeedCacheManager.getHomeFeed(activeRegionKey()) ?: return null
+            val source = when (genreId) {
+                -1 -> home.trendingNow
+                0, -2 -> (home.popularItems + home.trendingNow)
+                else -> home.genreItems[genreId].orEmpty()
+            }
+            val seeded = source.asSequence()
+                .filter { it.isTv && !it.posterPath.isNullOrBlank() }
+                .distinctBy { it.id }
+                .take(30)
+                .map {
+                    TvDto(
+                        id = it.id,
+                        name = it.title,
+                        overview = it.overview,
+                        posterPath = it.posterPath,
+                        backdropPath = it.backdropPath,
+                        firstAirDate = it.releaseDate,
+                        voteAverage = it.voteAverage,
+                        voteCount = it.voteCount,
+                        genreIds = it.genreIds,
+                        originalLanguage = it.originalLanguage,
+                        originCountry = it.originCountry,
+                        popularity = it.popularity
+                    )
+                }
+                .toList()
+            if (seeded.isNotEmpty()) return seeded
+        }
+        return null
+    }
+
+    fun getInstantMovieDetailsSeed(movieId: Int): MovieDetailsDto? {
+        FeedCacheManager.getMovieDetails(movieId)?.let { return it }
+        val fromFeed = FeedCacheManager.findMovieInCachedFeed(movieId) ?: return null
+        val resolvedGenres = fromFeed.genreIds.orEmpty().mapNotNull { gId ->
+            com.oam.zenithmovies.assistant.data.GenreDictionary.GENRE_NAME_BY_ID[gId]?.let { gName ->
+                com.oam.zenithmovies.data.api.GenreDto(id = gId, name = gName)
+            }
+        }.takeIf { it.isNotEmpty() }
+        return MovieDetailsDto(
+            id = fromFeed.id,
+            title = fromFeed.title,
+            overview = fromFeed.overview,
+            posterPath = fromFeed.posterPath,
+            backdropPath = fromFeed.backdropPath,
+            releaseDate = fromFeed.releaseDate,
+            voteAverage = fromFeed.voteAverage,
+            runtime = null,
+            tagline = null,
+            originalLanguage = fromFeed.originalLanguage,
+            originCountry = fromFeed.originCountry,
+            voteCount = fromFeed.voteCount,
+            popularity = fromFeed.popularity,
+            genres = resolvedGenres
+        )
+    }
+
+    fun getInstantTvDetailsSeed(tvId: Int): TvDetailsDto? {
+        FeedCacheManager.getTvDetails(tvId)?.let { return it }
+        val fromFeed = FeedCacheManager.findTvInCachedFeed(tvId) ?: return null
+        val resolvedGenres = fromFeed.genreIds.orEmpty().mapNotNull { gId ->
+            com.oam.zenithmovies.assistant.data.GenreDictionary.GENRE_NAME_BY_ID[gId]?.let { gName ->
+                com.oam.zenithmovies.data.api.GenreDto(id = gId, name = gName)
+            }
+        }.takeIf { it.isNotEmpty() }
+        return TvDetailsDto(
+            id = fromFeed.id,
+            name = fromFeed.name,
+            overview = fromFeed.overview,
+            posterPath = fromFeed.posterPath,
+            backdropPath = fromFeed.backdropPath,
+            firstAirDate = fromFeed.firstAirDate,
+            voteAverage = fromFeed.voteAverage,
+            genres = resolvedGenres,
+            originalLanguage = fromFeed.originalLanguage,
+            originCountry = fromFeed.originCountry,
+            voteCount = fromFeed.voteCount,
+            popularity = fromFeed.popularity,
+            seasons = listOf(
+                com.oam.zenithmovies.data.api.TvSeasonSummaryDto(
+                    id = 1,
+                    seasonNumber = 1,
+                    name = "Season 1",
+                    episodeCount = 10
+                )
+            )
+        )
+    }
+
     suspend fun getMovieDetails(movieId: Int): Result<MovieDetailsDto> = withContext(Dispatchers.IO) {
         runCatching {
+            FeedCacheManager.getMovieDetailsIfFresh(movieId)?.let { return@runCatching it }
             try {
                 val details = api.getMovieDetails(
                     movieId = movieId,
@@ -789,31 +924,7 @@ class MovieRepository(
                     Log.d(TAG, "Serving movie details for $movieId from offline cache")
                     cached
                 } else {
-                    val fromFeed = FeedCacheManager.findMovieInCachedFeed(movieId)
-                    if (fromFeed != null) {
-                        Log.d(TAG, "Synthesizing movie details for $movieId from cached feed")
-                        val resolvedGenres = fromFeed.genreIds.orEmpty().mapNotNull { gId ->
-                            com.oam.zenithmovies.assistant.data.GenreDictionary.GENRE_NAME_BY_ID[gId]?.let { gName ->
-                                com.oam.zenithmovies.data.api.GenreDto(id = gId, name = gName)
-                            }
-                        }.takeIf { it.isNotEmpty() }
-                        MovieDetailsDto(
-                            id = fromFeed.id,
-                            title = fromFeed.title,
-                            overview = fromFeed.overview,
-                            posterPath = fromFeed.posterPath,
-                            backdropPath = fromFeed.backdropPath,
-                            releaseDate = fromFeed.releaseDate,
-                            voteAverage = fromFeed.voteAverage,
-                            runtime = 120,
-                            tagline = null,
-                            originalLanguage = fromFeed.originalLanguage,
-                            originCountry = fromFeed.originCountry,
-                            voteCount = fromFeed.voteCount,
-                            popularity = fromFeed.popularity,
-                            genres = resolvedGenres
-                        )
-                    } else throw e
+                    getInstantMovieDetailsSeed(movieId) ?: throw e
                 }
             }
         }
@@ -821,6 +932,7 @@ class MovieRepository(
 
     suspend fun getTvDetails(tvId: Int): Result<TvDetailsDto> = withContext(Dispatchers.IO) {
         runCatching {
+            FeedCacheManager.getTvDetailsIfFresh(tvId)?.let { return@runCatching it }
             try {
                 val details = api.getTvDetails(
                     tvId = tvId,
@@ -834,29 +946,7 @@ class MovieRepository(
                     Log.d(TAG, "Serving TV details for $tvId from offline cache")
                     cached
                 } else {
-                    val fromFeed = FeedCacheManager.findTvInCachedFeed(tvId)
-                    if (fromFeed != null) {
-                        Log.d(TAG, "Synthesizing TV details for $tvId from cached feed")
-                        TvDetailsDto(
-                            id = fromFeed.id,
-                            name = fromFeed.name,
-                            overview = fromFeed.overview,
-                            posterPath = fromFeed.posterPath,
-                            backdropPath = fromFeed.backdropPath,
-                            firstAirDate = fromFeed.firstAirDate,
-                            voteAverage = fromFeed.voteAverage,
-                            tagline = null,
-                            genres = null,
-                            seasons = listOf(
-                                com.oam.zenithmovies.data.api.TvSeasonSummaryDto(
-                                    id = 1,
-                                    seasonNumber = 1,
-                                    name = "Season 1",
-                                    episodeCount = 10
-                                )
-                            )
-                        )
-                    } else throw e
+                    getInstantTvDetailsSeed(tvId) ?: throw e
                 }
             }
         }
@@ -864,6 +954,9 @@ class MovieRepository(
 
     suspend fun getTvSeasonDetails(tvId: Int, seasonNumber: Int): Result<TvSeasonDetailsDto> = withContext(Dispatchers.IO) {
         runCatching {
+            FeedCacheManager.getTvSeasonDetails(tvId, seasonNumber)
+                ?.takeIf { !it.episodes.isNullOrEmpty() }
+                ?.let { return@runCatching it }
             try {
                 val details = api.getTvSeasonDetails(tvId = tvId, seasonNumber = seasonNumber)
                 FeedCacheManager.saveTvSeasonDetails(tvId, seasonNumber, details)

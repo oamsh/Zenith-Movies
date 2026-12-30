@@ -51,6 +51,7 @@ class MainActivity : ComponentActivity() {
         requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
         CookieSyncManager.initialize()
         enableEdgeToEdge()
+        val launchedFromDeepLink = dispatchDeepLinkIntent(intent)
 
         // Explicitly request notification permission on Android 13+ (Android 14, 15, 16 & HyperOS)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
@@ -99,6 +100,7 @@ class MainActivity : ComponentActivity() {
                 val otaManager = remember { OtaUpdateManager.getInstance(this@MainActivity) }
 
                 LaunchedEffect(Unit) {
+                    if (launchedFromDeepLink) return@LaunchedEffect
                     val activeState = otaManager.uiState.value
                     var startupToastShown = false
                     if (activeState !is OtaUiState.Downloading &&
@@ -171,6 +173,12 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        dispatchDeepLinkIntent(intent)
+    }
+
     override fun onResume() {
         super.onResume()
         isMainForeground = true
@@ -187,6 +195,17 @@ class MainActivity : ComponentActivity() {
     override fun onPause() {
         isMainForeground = false
         super.onPause()
+    }
+
+    override fun onDestroy() {
+        if (isFinishing && !isChangingConfigurations) {
+            runCatching {
+                com.oam.zenithmovies.watchtogether.WatchTogetherManager
+                    .getInstance(this)
+                    .onAppClosing()
+            }
+        }
+        super.onDestroy()
     }
 
     private fun restorePlayerIfMinimizedFromPip() {
@@ -246,7 +265,67 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    private fun dispatchDeepLinkIntent(targetIntent: Intent?): Boolean {
+        if (targetIntent == null) return false
+        val dataUri = targetIntent.data
+        if (dataUri != null &&
+            dataUri.scheme.equals("zenithmovies", ignoreCase = true) &&
+            dataUri.host.equals("watch", ignoreCase = true)
+        ) {
+            val rawRoom = dataUri.path?.trim('/')
+                ?.takeIf { it.isNotBlank() }
+                ?: dataUri.getQueryParameter("code")
+                ?: dataUri.toString()
+            val parsed = com.oam.zenithmovies.watchtogether.WatchTogetherRoomCodec.parseRoomInput(rawRoom)
+            if (parsed != null) {
+                pendingDeepLinkFlow.value = DeepLinkTarget.WatchTogetherRoom(parsed.displayCode)
+                targetIntent.data = null
+                return true
+            }
+        }
+        val personId = targetIntent.getIntExtra(EXTRA_OPEN_PERSON_ID, -1)
+        val personName = targetIntent.getStringExtra(EXTRA_OPEN_PERSON_NAME)?.takeIf { it.isNotBlank() }
+        if (personId > 0 && personName != null) {
+            pendingDeepLinkFlow.value = DeepLinkTarget.PersonFilmography(
+                personId = personId,
+                personName = personName,
+                profileUrl = targetIntent.getStringExtra(EXTRA_OPEN_PERSON_PROFILE),
+                roleHint = targetIntent.getStringExtra(EXTRA_OPEN_PERSON_ROLE)
+            )
+            targetIntent.removeExtra(EXTRA_OPEN_PERSON_ID)
+            return true
+        }
+        val tmdbId = targetIntent.getIntExtra(EXTRA_OPEN_MEDIA_TMDB_ID, -1)
+        if (tmdbId > 0) {
+            val isTv = targetIntent.getBooleanExtra(EXTRA_OPEN_MEDIA_IS_TV, false)
+            pendingDeepLinkFlow.value = DeepLinkTarget.TitleDetails(tmdbId = tmdbId, isTv = isTv)
+            targetIntent.removeExtra(EXTRA_OPEN_MEDIA_TMDB_ID)
+            return true
+        }
+        return false
+    }
+
+    sealed interface DeepLinkTarget {
+        data class TitleDetails(val tmdbId: Int, val isTv: Boolean) : DeepLinkTarget
+        data class PersonFilmography(
+            val personId: Int,
+            val personName: String,
+            val profileUrl: String?,
+            val roleHint: String?
+        ) : DeepLinkTarget
+        data class WatchTogetherRoom(val roomCode: String) : DeepLinkTarget
+    }
+
     companion object {
+        const val EXTRA_OPEN_MEDIA_TMDB_ID = "extra_open_media_tmdb_id"
+        const val EXTRA_OPEN_MEDIA_IS_TV = "extra_open_media_is_tv"
+        const val EXTRA_OPEN_PERSON_ID = "extra_open_person_id"
+        const val EXTRA_OPEN_PERSON_NAME = "extra_open_person_name"
+        const val EXTRA_OPEN_PERSON_PROFILE = "extra_open_person_profile"
+        const val EXTRA_OPEN_PERSON_ROLE = "extra_open_person_role"
+
+        val pendingDeepLinkFlow = kotlinx.coroutines.flow.MutableStateFlow<DeepLinkTarget?>(null)
+
         @Volatile
         var isMainForeground: Boolean = false
     }

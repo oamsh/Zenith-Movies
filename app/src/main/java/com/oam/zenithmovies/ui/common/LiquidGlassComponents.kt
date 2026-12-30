@@ -19,6 +19,7 @@ import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxScope
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.RowScope
@@ -29,13 +30,21 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.requiredWidth
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.runtime.Stable
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.draw.blur
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.Text
@@ -43,7 +52,9 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateMapOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.zIndex
@@ -53,10 +64,12 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.positionInParent
+import androidx.compose.ui.layout.positionInWindow
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.painterResource
@@ -68,6 +81,7 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.DpOffset
 import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.util.lerp
@@ -1152,5 +1166,319 @@ fun ScreenHeaderPill(
             maxLines = 1,
             overflow = TextOverflow.Ellipsis
         )
+    }
+}
+
+data class DetailsMoreActionItem(
+    val id: String,
+    val title: String,
+    val icon: ImageVector,
+    val iconTint: Color? = null,
+    val badgeText: String? = null,
+    val onClick: () -> Unit
+)
+
+data class DetailsMoreAnchorBounds(
+    val rightInWindow: Float,
+    val topInWindow: Float,
+    val bottomInWindow: Float
+)
+
+@Stable
+class DetailsMoreMenuState {
+    var expanded by mutableStateOf(false)
+    var isOverlayVisible by mutableStateOf(false)
+    var anchorBounds by mutableStateOf<DetailsMoreAnchorBounds?>(null)
+
+    fun toggle() {
+        expanded = !expanded
+    }
+
+    fun open() {
+        expanded = true
+    }
+
+    fun dismiss() {
+        expanded = false
+    }
+}
+
+@Composable
+fun rememberDetailsMoreMenuState(vararg keys: Any?): DetailsMoreMenuState {
+    return remember(*keys) { DetailsMoreMenuState() }
+}
+
+/**
+ * Floating 3-dot Liquid Glass action button placed on the top-right of Details hero cards.
+ * Dissolves seamlessly into the morphing [LiquidGlassBounceDropdownOverlay] when opened.
+ */
+@Composable
+fun DetailsMoreMenuButton(
+    state: DetailsMoreMenuState,
+    backdrop: Backdrop,
+    onToggle: () -> Unit = { state.toggle() },
+    modifier: Modifier = Modifier
+) {
+    LiquidGlassIconButton(
+        icon = Icons.Rounded.MoreVert,
+        contentDescription = if (state.expanded) "Close Menu" else "More Options",
+        backdrop = backdrop,
+        onClick = onToggle,
+        size = 42.dp,
+        iconSize = 22.dp,
+        modifier = modifier
+            .onGloballyPositioned { coords ->
+                val pos = coords.positionInWindow()
+                state.anchorBounds = DetailsMoreAnchorBounds(
+                    rightInWindow = pos.x + coords.size.width.toFloat(),
+                    topInWindow = pos.y,
+                    bottomInWindow = pos.y + coords.size.height.toFloat()
+                )
+            }
+            .alpha(if (state.isOverlayVisible) 0f else 1f)
+    )
+}
+
+/**
+ * Full-screen overlay that morphs the 42dp top-right 3-dot Liquid Glass circle directly into
+ * an expanded Liquid Glass dropdown card (with spring overshoot + text blur-in) and morphs
+ * straight back into the circle on close.
+ */
+@Composable
+fun LiquidGlassBounceDropdownOverlay(
+    state: DetailsMoreMenuState,
+    backdrop: LayerBackdrop?,
+    items: List<DetailsMoreActionItem>,
+    onDismiss: () -> Unit = { state.dismiss() }
+) {
+    val context = LocalContext.current
+    val density = LocalDensity.current
+    val zenithColors = ZenithTheme.colors
+    val isDark = zenithColors.isDark
+
+    val morphProgress = remember { Animatable(0f) }
+
+    LaunchedEffect(state.expanded) {
+        if (state.expanded) {
+            state.isOverlayVisible = true
+            morphProgress.animateTo(
+                targetValue = 1f,
+                animationSpec = spring(
+                    dampingRatio = 0.66f,
+                    stiffness = 380f
+                )
+            )
+        } else if (state.isOverlayVisible) {
+            morphProgress.animateTo(
+                targetValue = 0f,
+                animationSpec = spring(
+                    dampingRatio = 0.80f,
+                    stiffness = 440f
+                )
+            )
+            state.isOverlayVisible = false
+        }
+    }
+
+    if (!state.isOverlayVisible || items.isEmpty()) return
+
+    BackHandler(enabled = state.expanded, onBack = onDismiss)
+
+    val rootOriginXState = remember { androidx.compose.runtime.mutableFloatStateOf(0f) }
+    val rootOriginYState = remember { androidx.compose.runtime.mutableFloatStateOf(0f) }
+    val rootWidthPxState = remember { androidx.compose.runtime.mutableIntStateOf(0) }
+
+    val circleSizeDp = 42f
+    val targetWidthDp = 216f
+    val verticalPadDp = 8f
+    val rowHeightDp = 46f
+    val dividerHeightDp = 1f
+    val targetHeightDp = (verticalPadDp * 2f) +
+        (rowHeightDp * items.size) +
+        (dividerHeightDp * (items.size - 1).coerceAtLeast(0))
+
+    val p = morphProgress.value
+    val currentWidth = (circleSizeDp + (targetWidthDp - circleSizeDp) * p).coerceAtLeast(circleSizeDp).dp
+    val currentHeight = (circleSizeDp + (targetHeightDp - circleSizeDp) * p).coerceAtLeast(circleSizeDp).dp
+    val currentCorner = (21f + (22f - 21f) * p.coerceIn(0f, 1f)).dp
+    val morphShape = RoundedCornerShape(currentCorner)
+
+    val contentReveal = ((p - 0.22f) / 0.56f).coerceIn(0f, 1f)
+    val contentBlurRadius = ((1f - contentReveal) * 7f).dp
+    val dotsAlpha = (1f - (p / 0.30f)).coerceIn(0f, 1f)
+
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .zIndex(50f)
+            .onGloballyPositioned { coords ->
+                val pos = coords.positionInWindow()
+                rootOriginXState.floatValue = pos.x
+                rootOriginYState.floatValue = pos.y
+                rootWidthPxState.intValue = coords.size.width
+            }
+            .clickable(
+                interactionSource = remember { MutableInteractionSource() },
+                indication = null,
+                onClick = onDismiss
+            )
+    ) {
+        val anchor = state.anchorBounds
+        val rootW = rootWidthPxState.intValue
+        val positioningModifier = if (anchor != null && rootW > 0) {
+            val endMarginPx = (rootW.toFloat() - (anchor.rightInWindow - rootOriginXState.floatValue))
+                .roundToInt()
+                .coerceAtLeast(with(density) { 10.dp.roundToPx() })
+            val topMarginPx = (anchor.topInWindow - rootOriginYState.floatValue)
+                .roundToInt()
+                .coerceAtLeast(0)
+            Modifier
+                .align(Alignment.TopEnd)
+                .offset { IntOffset(x = -endMarginPx, y = topMarginPx) }
+        } else {
+            Modifier
+                .align(Alignment.TopEnd)
+                .statusBarsPadding()
+                .padding(top = 8.dp, end = 12.dp)
+        }
+
+        val cardSurfaceModifier = if (backdrop != null) {
+            Modifier.liquidGlassSurface(
+                backdrop = backdrop,
+                shape = morphShape,
+                blurRadius = 22.dp,
+                refractionHeight = 12.dp,
+                refractionAmount = 26.dp,
+                surfaceTint = zenithColors.glassModalTint,
+                fallbackTint = zenithColors.glassModalFallbackTint,
+                highlightAlpha = if (isDark) 0.72f else 0.56f,
+                shadowRadius = 22.dp,
+                shadowAlpha = if (isDark) 0.58f else 0.24f,
+                innerShadowColor = if (isDark) Color.White.copy(alpha = 0.16f) else Color.White.copy(alpha = 0.65f)
+            )
+        } else {
+            Modifier
+                .shadow(
+                    elevation = 16.dp,
+                    shape = morphShape,
+                    ambientColor = Color.Black.copy(alpha = 0.28f),
+                    spotColor = Color.Black.copy(alpha = 0.28f)
+                )
+                .clip(morphShape)
+                .background(zenithColors.glassModalFallbackTint)
+                .border(0.9.dp, zenithColors.cardBorder, morphShape)
+        }
+
+        Box(
+            modifier = positioningModifier
+                .size(width = currentWidth, height = currentHeight)
+                .then(cardSurfaceModifier)
+                .clip(morphShape)
+                .clickable(
+                    interactionSource = remember { MutableInteractionSource() },
+                    indication = null,
+                    onClick = {}
+                )
+        ) {
+            // Morph-source 3-dot icon fading out on expansion and fading back in on shrink
+            if (dotsAlpha > 0.01f) {
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.TopEnd)
+                        .size(42.dp)
+                        .alpha(dotsAlpha),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.MoreVert,
+                        contentDescription = null,
+                        tint = if (isDark) Color.White else zenithColors.textPrimary,
+                        modifier = Modifier.size(22.dp)
+                    )
+                }
+            }
+
+            // Revealed menu items (fixed width prevents text wrapping during morph expansion)
+            if (contentReveal > 0.01f) {
+                Column(
+                    modifier = Modifier
+                        .align(Alignment.TopEnd)
+                        .requiredWidth(targetWidthDp.dp)
+                        .graphicsLayer {
+                            alpha = contentReveal
+                            val itemScale = 0.90f + 0.10f * contentReveal
+                            scaleX = itemScale
+                            scaleY = itemScale
+                            transformOrigin = TransformOrigin(0.90f, 0.10f)
+                        }
+                        .then(
+                            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && contentBlurRadius > 0.2.dp) {
+                                Modifier.blur(contentBlurRadius)
+                            } else {
+                                Modifier
+                            }
+                        )
+                        .padding(vertical = verticalPadDp.dp)
+                ) {
+                    items.forEachIndexed { index, item ->
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(rowHeightDp.dp)
+                                .clickable(enabled = state.expanded) {
+                                    ZenithHaptics.click(context)
+                                    item.onClick()
+                                }
+                                .padding(horizontal = 16.dp)
+                        ) {
+                            Icon(
+                                imageVector = item.icon,
+                                contentDescription = item.title,
+                                tint = item.iconTint ?: zenithColors.textPrimary,
+                                modifier = Modifier.size(20.dp)
+                            )
+                            Text(
+                                text = item.title,
+                                color = zenithColors.textPrimary,
+                                fontSize = 14.5.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f)
+                            )
+                            if (!item.badgeText.isNullOrBlank()) {
+                                Box(
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(999.dp))
+                                        .background(zenithColors.accent.copy(alpha = 0.18f))
+                                        .padding(horizontal = 7.dp, vertical = 2.dp)
+                                ) {
+                                    Text(
+                                        text = item.badgeText,
+                                        color = zenithColors.accent,
+                                        fontSize = 10.5.sp,
+                                        fontWeight = FontWeight.Bold
+                                    )
+                                }
+                            }
+                        }
+                        if (index < items.lastIndex) {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 14.dp)
+                                    .height(dividerHeightDp.dp)
+                                    .background(
+                                        if (isDark) Color.White.copy(alpha = 0.12f)
+                                        else Color.Black.copy(alpha = 0.08f)
+                                    )
+                            )
+                        }
+                    }
+                }
+            }
+        }
     }
 }

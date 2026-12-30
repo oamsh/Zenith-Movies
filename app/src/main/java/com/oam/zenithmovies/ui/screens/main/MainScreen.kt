@@ -90,12 +90,14 @@ import com.oam.zenithmovies.data.api.HomeMediaItem
 import com.oam.zenithmovies.data.provider.vega.VegaPost
 import com.oam.zenithmovies.ui.screens.category.CategoryDetailScreen
 import com.oam.zenithmovies.ui.screens.category.VegaCategoryDetailScreen
+import com.oam.zenithmovies.ui.screens.details.ActorFilmographyScreen
 import com.oam.zenithmovies.ui.screens.details.CastScreen
 import com.oam.zenithmovies.ui.screens.details.MovieDetailsScreen
 import com.oam.zenithmovies.ui.screens.details.ProviderDetailsScreen
 import com.oam.zenithmovies.ui.screens.details.TvShowDetailsScreen
 import com.oam.zenithmovies.ui.screens.downloads.DownloadsScreen
 import com.oam.zenithmovies.ui.screens.home.HomeScreen
+import com.oam.zenithmovies.ui.screens.livetv.LiveTvScreen
 import com.oam.zenithmovies.ui.screens.movies.MoviesScreen
 import com.oam.zenithmovies.ui.screens.settings.SettingsScreen
 import com.oam.zenithmovies.ui.screens.tvshows.TvShowsScreen
@@ -105,6 +107,7 @@ import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.Home
 import androidx.compose.material.icons.rounded.LiveTv
 import androidx.compose.material.icons.rounded.Movie
+import androidx.compose.material.icons.rounded.Podcasts
 import androidx.compose.material.icons.rounded.Settings
 import compose.icons.TablerIcons
 import compose.icons.tablericons.DeviceTv
@@ -118,6 +121,7 @@ enum class BottomNavTab(
     HOME("Home", Icons.Rounded.Home),
     MOVIES("Movies", Icons.Rounded.Movie),
     TV_SHOWS("TV Shows", Icons.Rounded.LiveTv),
+    LIVE_TV("Live TV", Icons.Rounded.Podcasts),
     DOWNLOADS("Downloads", Icons.Rounded.Download),
     SETTINGS("Settings", Icons.Rounded.Settings)
 }
@@ -139,6 +143,12 @@ private sealed interface DetailRoute {
     data class MovieDetails(val movieId: Int) : DetailRoute
     data class TvShowDetails(val tvId: Int) : DetailRoute
     data class CastDetails(val contentTitle: String, val cast: List<CastMemberDto>) : DetailRoute
+    data class ActorFilmography(
+        val personId: Int,
+        val personName: String,
+        val profileUrl: String?,
+        val roleHint: String?
+    ) : DetailRoute
     data object ZenithAssistant : DetailRoute
 }
 
@@ -230,6 +240,60 @@ fun MainScreen() {
         }
     }
     val detailStack = remember { mutableStateListOf<DetailRoute>() }
+    var deepLinkJoinRoomCode by remember { mutableStateOf<String?>(null) }
+    val pendingDeepLink by com.oam.zenithmovies.MainActivity.pendingDeepLinkFlow.collectAsState()
+    androidx.compose.runtime.LaunchedEffect(pendingDeepLink) {
+        val link = pendingDeepLink ?: return@LaunchedEffect
+        when (link) {
+            is com.oam.zenithmovies.MainActivity.DeepLinkTarget.TitleDetails -> {
+                val targetRoute = if (link.isTv) DetailRoute.TvShowDetails(link.tmdbId) else DetailRoute.MovieDetails(link.tmdbId)
+                if (detailStack.lastOrNull() != targetRoute) {
+                    detailStack.add(targetRoute)
+                }
+            }
+            is com.oam.zenithmovies.MainActivity.DeepLinkTarget.PersonFilmography -> {
+                val targetRoute = DetailRoute.ActorFilmography(
+                    personId = link.personId,
+                    personName = link.personName,
+                    profileUrl = link.profileUrl,
+                    roleHint = link.roleHint
+                )
+                if (detailStack.lastOrNull() != targetRoute) {
+                    detailStack.add(targetRoute)
+                }
+            }
+            is com.oam.zenithmovies.MainActivity.DeepLinkTarget.WatchTogetherRoom -> {
+                deepLinkJoinRoomCode = link.roomCode
+            }
+        }
+        com.oam.zenithmovies.MainActivity.pendingDeepLinkFlow.value = null
+    }
+
+    val watchTogetherContext = LocalContext.current
+    val watchTogetherManager = remember(watchTogetherContext) {
+        com.oam.zenithmovies.watchtogether.WatchTogetherManager.getInstance(watchTogetherContext)
+    }
+    LaunchedEffect(watchTogetherManager) {
+        launch {
+            watchTogetherManager.guestLaunchRequests.collect { media ->
+                val wtState = watchTogetherManager.uiState.value
+                val startPosMs = wtState.lastSyncedPositionMs.coerceAtLeast(0L)
+                com.oam.zenithmovies.ui.screens.player.launchWatchTogetherPlayerActivity(
+                    context = watchTogetherContext,
+                    media = media,
+                    startPositionMs = startPosMs,
+                    startInLandscape = false
+                )
+            }
+        }
+        launch {
+            watchTogetherManager.roomEndedEvents.collect { notice ->
+                if (!watchTogetherManager.isBridgeCurrentlyMounted()) {
+                    ZenithToastManager.show(watchTogetherContext, notice, isLong = true)
+                }
+            }
+        }
+    }
 
     val currentDetailRoute = detailStack.lastOrNull()
     val currentScreenState: ScreenUiState = if (currentDetailRoute != null) {
@@ -511,6 +575,36 @@ fun MainScreen() {
                                             if (detailStack.isNotEmpty()) {
                                                 detailStack.removeAt(detailStack.lastIndex)
                                             }
+                                        },
+                                        onActorClick = { member ->
+                                            detailStack.add(
+                                                DetailRoute.ActorFilmography(
+                                                    personId = member.id,
+                                                    personName = member.name,
+                                                    profileUrl = member.fullProfileUrl,
+                                                    roleHint = member.character?.takeIf { it.isNotBlank() }?.let { "as $it" }
+                                                        ?: member.knownForDepartment
+                                                )
+                                            )
+                                        }
+                                    )
+                                }
+                                is DetailRoute.ActorFilmography -> {
+                                    ActorFilmographyScreen(
+                                        personId = route.personId,
+                                        personName = route.personName,
+                                        profileUrl = route.profileUrl,
+                                        roleHint = route.roleHint,
+                                        onBackClick = {
+                                            if (detailStack.isNotEmpty()) {
+                                                detailStack.removeAt(detailStack.lastIndex)
+                                            }
+                                        },
+                                        onMovieClick = { movieId ->
+                                            detailStack.add(DetailRoute.MovieDetails(movieId))
+                                        },
+                                        onTvClick = { tvId ->
+                                            detailStack.add(DetailRoute.TvShowDetails(tvId))
                                         }
                                     )
                                 }
@@ -592,6 +686,7 @@ fun MainScreen() {
                                         )
                                     }
                                 )
+                                BottomNavTab.LIVE_TV -> LiveTvScreen()
                                 BottomNavTab.DOWNLOADS -> DownloadsScreen(
                                     onExploreClick = { selectedTab = BottomNavTab.HOME }
                                 )
@@ -673,6 +768,19 @@ fun MainScreen() {
                     selectedTab = tab
                 },
                 tabs = visibleTabs
+            )
+        }
+
+        val pendingCode = deepLinkJoinRoomCode
+        if (!pendingCode.isNullOrBlank()) {
+            com.oam.zenithmovies.ui.screens.player.WatchTogetherEntryDialog(
+                initialCode = pendingCode,
+                backdrop = backdrop,
+                onRoomJoined = { media ->
+                    deepLinkJoinRoomCode = null
+                    watchTogetherManager.requestLaunchForGuest(media)
+                },
+                onDismiss = { deepLinkJoinRoomCode = null }
             )
         }
     }

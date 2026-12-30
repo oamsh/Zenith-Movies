@@ -136,7 +136,18 @@ fun TvShowsScreen(
     var isLoading by remember { mutableStateOf(false) }
 
     fun loadTvShows(genre: TvGenre, page: Int) {
-        isLoading = true
+        val cachedPage = if (genre.id != -3) {
+            repository.getCachedTvPaged(genreId = genre.id, page = page).orEmpty()
+        } else {
+            emptyList()
+        }
+        if (cachedPage.isNotEmpty()) {
+            TvShowsScreenStateHolder.tvList = cachedPage
+            TvShowsScreenStateHolder.isLoaded = true
+            isLoading = false
+        } else {
+            isLoading = true
+        }
         coroutineScope.launch {
             if (genre.id == -3) {
                 val recEngine = com.oam.zenithmovies.ai.OnDeviceRecommendationEngine.getInstance(context)
@@ -187,6 +198,9 @@ fun TvShowsScreen(
                 .onSuccess { fetched ->
                     if (fetched.isNotEmpty()) {
                         TvShowsScreenStateHolder.tvList = fetched
+                        TvShowsScreenStateHolder.isLoaded = true
+                    } else if (cachedPage.isNotEmpty()) {
+                        TvShowsScreenStateHolder.tvList = cachedPage
                         TvShowsScreenStateHolder.isLoaded = true
                     } else if (page > 1 && TvShowsScreenStateHolder.tvList.isNotEmpty()) {
                         val lastValid = (page - 1).coerceAtLeast(1)
@@ -240,6 +254,16 @@ fun TvShowsScreen(
         TvShowsScreenStateHolder.searchResults
     } else {
         TvShowsScreenStateHolder.tvList
+    }
+
+    LaunchedEffect(displayList) {
+        if (displayList.isNotEmpty()) {
+            com.oam.zenithmovies.ui.common.ZenithImagePrefetcher.prefetchUrls(
+                context = context,
+                urls = displayList.map { it.fullPosterUrl },
+                maxCount = 24
+            )
+        }
     }
 
     val zenithColors = ZenithTheme.colors

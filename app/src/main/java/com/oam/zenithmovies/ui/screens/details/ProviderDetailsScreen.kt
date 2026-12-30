@@ -27,6 +27,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Star
+import androidx.compose.material.icons.rounded.Groups
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -135,6 +136,8 @@ fun ProviderDetailsScreen(
     var isLoadingEpisodes by remember(providerId, postLink) { mutableStateOf(false) }
 
     var showDownloadDialog by remember(providerId, postLink) { mutableStateOf(false) }
+    var showWatchTogetherCreateDialog by remember(providerId, postLink) { mutableStateOf(false) }
+    val moreMenuState = com.oam.zenithmovies.ui.common.rememberDetailsMoreMenuState(providerId, postLink)
     var downloadTargetTitle by remember(providerId, postLink) { mutableStateOf("") }
     var downloadTargetDurationMs by remember(providerId, postLink) { mutableStateOf(120L * 60_000L) }
     var downloadStreams by remember(providerId, postLink) { mutableStateOf<List<StreamItem>>(emptyList()) }
@@ -420,6 +423,7 @@ fun ProviderDetailsScreen(
         mutableStateOf(providerGalleryUrls.firstOrNull() ?: resolvedBackdrop.takeIf { it.isNotBlank() } ?: resolvedPoster.takeIf { it.isNotBlank() })
     }
 
+    val providerModalBackdrop = rememberLayerBackdrop()
     InlinePlayerDetailsScaffold(
         inlineSpec = inlinePlayerSpec,
         isFullscreenLandscape = isInlineFullscreen,
@@ -436,7 +440,9 @@ fun ProviderDetailsScreen(
             heroHeight = 430.dp,
             scrollOffsetPx = { scrollState.value },
             ambientVisible = inlinePlayerSpec == null,
-            modifier = Modifier.fillMaxSize()
+            modifier = Modifier
+                .fillMaxSize()
+                .layerBackdrop(providerModalBackdrop)
         ) { screenBackdrop ->
         if (info == null && !errorMessage.isNullOrBlank()) {
             Column(
@@ -935,7 +941,17 @@ fun ProviderDetailsScreen(
             }
         }
 
-        // Floating Top-Left Liquid Glass Back Button & Top-Right Download Button
+        // Floating Top-Left Liquid Glass Back Button & Top-Right 3-Dot More Button
+        val defaultTarget = episodes.firstOrNull()?.let { ep ->
+            Triple(
+                ep.link,
+                "series",
+                "$resolvedTitle (S${selectedGroupIndex + 1}:E1) - ${ep.title}"
+            )
+        } ?: activeGroup?.directLinks?.firstOrNull()?.let { dl ->
+            Triple(dl.link, dl.type, resolvedTitle)
+        }
+
         if (inlinePlayerSpec == null) {
             val detailsHorizontalPad = if (zenithColors.isDark) 14.dp else 26.dp
             val detailsVerticalPad = if (zenithColors.isDark) 10.dp else 16.dp
@@ -959,34 +975,109 @@ fun ProviderDetailsScreen(
                     iconSize = 22.dp
                 )
 
-                val defaultTarget = episodes.firstOrNull()?.let { ep ->
-                    Triple(
-                        ep.link,
-                        "series",
-                        "$resolvedTitle (S${selectedGroupIndex + 1}:E1) - ${ep.title}"
-                    )
-                } ?: activeGroup?.directLinks?.firstOrNull()?.let { dl ->
-                    Triple(dl.link, dl.type, resolvedTitle)
-                }
-                if (defaultTarget != null) {
-                    LiquidGlassIconButton(
-                        icon = TablerIcons.Download,
-                        contentDescription = "Download",
-                        backdrop = heroBackdrop,
-                        onClick = {
-                            ZenithHaptics.click(context)
-                            openDownloadModal(
-                                streamLink = defaultTarget.first,
-                                streamType = defaultTarget.second,
-                                displayTitle = defaultTarget.third,
-                                durationMinutes = if (info?.isTv == true) 45 else 120
-                            )
-                        },
-                        size = 42.dp,
-                        iconSize = 22.dp
-                    )
-                }
+                com.oam.zenithmovies.ui.common.DetailsMoreMenuButton(
+                    state = moreMenuState,
+                    backdrop = heroBackdrop,
+                    onToggle = {
+                        ZenithHaptics.click(context)
+                        moreMenuState.toggle()
+                    }
+                )
             }
+
+            val wtState by com.oam.zenithmovies.watchtogether.WatchTogetherManager
+                .getInstance(context)
+                .uiState
+                .collectAsState()
+            val menuItems = buildList {
+                if (defaultTarget != null) {
+                    add(
+                        com.oam.zenithmovies.ui.common.DetailsMoreActionItem(
+                            id = "download",
+                            title = "Download",
+                            icon = TablerIcons.Download,
+                            onClick = {
+                                moreMenuState.dismiss()
+                                openDownloadModal(
+                                    streamLink = defaultTarget.first,
+                                    streamType = defaultTarget.second,
+                                    displayTitle = defaultTarget.third,
+                                    durationMinutes = if (info?.isTv == true) 45 else 120
+                                )
+                            }
+                        )
+                    )
+                }
+                add(
+                    com.oam.zenithmovies.ui.common.DetailsMoreActionItem(
+                        id = "watch_together",
+                        title = "Watch Together",
+                        icon = Icons.Rounded.Groups,
+                        badgeText = if (wtState.isActive) wtState.displayCode else null,
+                        onClick = {
+                            moreMenuState.dismiss()
+                            showWatchTogetherCreateDialog = true
+                        }
+                    )
+                )
+            }
+            com.oam.zenithmovies.ui.common.LiquidGlassBounceDropdownOverlay(
+                state = moreMenuState,
+                backdrop = providerModalBackdrop,
+                items = menuItems
+            )
+        }
+
+        if (showWatchTogetherCreateDialog) {
+            val primaryDirect = activeGroup?.directLinks?.firstOrNull()
+            val firstEp = episodes.firstOrNull()
+            val targetLink = firstEp?.link ?: primaryDirect?.link.orEmpty()
+            val targetType = if (firstEp != null) "series" else (primaryDirect?.type ?: "movie")
+            val targetSeason = if (firstEp != null) {
+                com.oam.zenithmovies.streaming.player.ProviderEpisodeMapper
+                    .extractSeasonNumber(activeGroup?.title.orEmpty(), selectedGroupIndex)
+            } else 1
+            val targetEp = if (firstEp != null) {
+                com.oam.zenithmovies.streaming.player.ProviderEpisodeMapper
+                    .extractEpisodeNumber(firstEp, 1)
+            } else 1
+            val targetDisplayTitle = if (firstEp != null) "$resolvedTitle - ${firstEp.title}" else resolvedTitle
+            val wtMedia = com.oam.zenithmovies.watchtogether.WatchTogetherMediaPayload(
+                tmdbId = info?.tmdbId ?: -1,
+                title = targetDisplayTitle,
+                cleanTitle = resolvedTitle,
+                isTv = info?.isTv == true || targetType.equals("series", ignoreCase = true),
+                season = targetSeason,
+                episode = targetEp,
+                episodeTitle = firstEp?.title,
+                totalEpisodes = episodes.size.coerceAtLeast(1),
+                posterUrl = info?.posterUrl?.ifBlank { initialPosterUrl } ?: initialPosterUrl,
+                backdropUrl = info?.backdropUrl?.ifBlank { info.posterUrl } ?: initialPosterUrl,
+                lockedProviderId = providerId,
+                providerPostLink = info?.link?.ifBlank { postLink } ?: postLink,
+                vegaStreamLink = targetLink,
+                vegaStreamType = targetType
+            )
+            com.oam.zenithmovies.ui.screens.player.WatchTogetherCreateRoomDialog(
+                media = wtMedia,
+                initialPositionMs = 0L,
+                isPlaying = true,
+                backdrop = screenBackdrop,
+                onStartWatchingRoom = {
+                    if (targetLink.isNotBlank()) {
+                        launchPlayback(
+                            streamLink = targetLink,
+                            streamType = targetType,
+                            displayTitle = targetDisplayTitle,
+                            season = targetSeason,
+                            episode = targetEp,
+                            epTitle = firstEp?.title,
+                            totalEps = episodes.size.coerceAtLeast(1)
+                        )
+                    }
+                },
+                onDismiss = { showWatchTogetherCreateDialog = false }
+            )
         }
 
         if (showDownloadDialog) {

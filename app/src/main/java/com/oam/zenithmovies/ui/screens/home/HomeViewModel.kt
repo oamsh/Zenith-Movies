@@ -421,6 +421,10 @@ class HomeViewModel(
                 val currentPopular = _popularItems.value
                 val currentGenres = _genreItems.value
 
+                FeedCacheManager.cacheQuickMediaItems(currentTrending)
+                FeedCacheManager.cacheQuickMediaItems(currentPopular)
+                currentGenres.values.forEach { FeedCacheManager.cacheQuickMediaItems(it) }
+
                 if (currentTrending.isNotEmpty() || currentFeatured.isNotEmpty()) {
                     FeedCacheManager.saveHomeFeed(
                         CachedHomeFeed(
@@ -431,6 +435,15 @@ class HomeViewModel(
                             regionCode = fetchRegion
                         )
                     )
+                }
+                // Warm Movies & TV Shows page-1 caches silently in background for instant tab switching
+                launch(Dispatchers.IO) {
+                    if (FeedCacheManager.getPagedMovies(0, 1, fetchRegion).isNullOrEmpty()) {
+                        repository.getMoviesPaged(0, 1, 30)
+                    }
+                    if (FeedCacheManager.getPagedTv(0, 1, fetchRegion).isNullOrEmpty()) {
+                        repository.getTvPaged(0, 1, 30)
+                    }
                 }
             } catch (e: Exception) {
                 Log.w("HomeViewModel", "Notice while fetching feed (offline mode active): ${e.message}")
@@ -723,6 +736,9 @@ class HomeViewModel(
                 }
 
                 if (CatalogProviderManager.getEffectiveCatalogProviderId() == CatalogProviderManager.ALL_DEFAULT) {
+                    FeedCacheManager.cacheQuickMovies(movies)
+                    FeedCacheManager.cacheQuickTvShows(tv)
+                    FeedCacheManager.cacheQuickMediaItems(relatedPair.second)
                     _movieSearchResults.value = movies
                     _tvSearchResults.value = tv
                     _artistSearchResults.value = artists

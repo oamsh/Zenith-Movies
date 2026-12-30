@@ -178,6 +178,7 @@ class VegaParityEnhancementsTest {
                 "bingeapi",
                 "vidsrc_mov",
                 "vidprime",
+                "vidrock",
                 "castle",
                 "cinejoy",
                 "movy",

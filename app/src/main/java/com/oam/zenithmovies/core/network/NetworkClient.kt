@@ -29,7 +29,7 @@ object NetworkClient {
     internal const val MEDIA_CONNECT_TIMEOUT_SECONDS = 6L
     private const val MEDIA_READ_TIMEOUT_SECONDS = 20L
 
-    val connectionPool = ConnectionPool(15, 5, TimeUnit.MINUTES)
+    val connectionPool = ConnectionPool(24, 5, TimeUnit.MINUTES)
 
     val ipv4PreferringDns: Dns = object : Dns {
         override fun lookup(hostname: String): List<InetAddress> {
@@ -43,7 +43,33 @@ object NetworkClient {
      * Shared default OkHttpClient instance.
      */
     val defaultOkHttpClient: OkHttpClient by lazy {
-        buildBaseClient().build()
+        val dispatcher = okhttp3.Dispatcher().apply {
+            maxRequests = 96
+            maxRequestsPerHost = 20
+        }
+        buildBaseClient()
+            .dispatcher(dispatcher)
+            .build()
+    }
+
+    /**
+     * Dedicated high-concurrency OkHttpClient for Coil posters/backdrops so image grids never
+     * stall behind OkHttp's default 5-per-host limit or JSON metadata calls.
+     */
+    val imageOkHttpClient: OkHttpClient by lazy {
+        val dispatcher = okhttp3.Dispatcher().apply {
+            maxRequests = 96
+            maxRequestsPerHost = 24
+        }
+        buildBaseClient()
+            .dispatcher(dispatcher)
+            .connectTimeout(8, TimeUnit.SECONDS)
+            .readTimeout(12, TimeUnit.SECONDS)
+            .build()
+    }
+
+    fun prewarmMetadataHosts() {
+        AntiCensorshipDns.prewarmHosts("api.themoviedb.org", "image.tmdb.org")
     }
 
     /**

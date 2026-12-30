@@ -19,6 +19,7 @@ import androidx.media3.common.VideoSize
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.DefaultDataSource
 import androidx.media3.datasource.HttpDataSource
+import androidx.media3.datasource.ResolvingDataSource
 import androidx.media3.datasource.okhttp.OkHttpDataSource
 import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.DefaultRenderersFactory
@@ -26,6 +27,9 @@ import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.SeekParameters
 import androidx.media3.exoplayer.analytics.AnalyticsListener
 import androidx.media3.exoplayer.dash.DashMediaSource
+import androidx.media3.exoplayer.drm.DefaultDrmSessionManager
+import androidx.media3.exoplayer.drm.FrameworkMediaDrm
+import androidx.media3.exoplayer.drm.LocalMediaDrmCallback
 import androidx.media3.exoplayer.hls.HlsMediaSource
 import androidx.media3.exoplayer.mediacodec.MediaCodecRenderer
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
@@ -35,12 +39,14 @@ import androidx.media3.exoplayer.source.MediaSource
 import androidx.media3.exoplayer.source.MergingMediaSource
 import androidx.media3.exoplayer.source.ProgressiveMediaSource
 import androidx.media3.extractor.DefaultExtractorsFactory
+import com.oam.zenithmovies.data.livetv.LiveTvClearKeyHelper
 import com.oam.zenithmovies.core.network.CookieSyncManager
 import com.oam.zenithmovies.core.network.NetworkClient
 import com.oam.zenithmovies.core.network.RemoteSourceFailures
 import com.oam.zenithmovies.core.network.UserAgent
 import com.oam.zenithmovies.data.provider.BingeApiProvider
 import com.oam.zenithmovies.data.provider.VidPrimeProvider
+import com.oam.zenithmovies.data.provider.VidRockProvider
 import com.oam.zenithmovies.data.provider.VidSrcMovProvider
 import com.oam.zenithmovies.data.repository.AppearancePreferencesManager
 import com.oam.zenithmovies.data.repository.PerformanceModePolicy
@@ -109,6 +115,7 @@ class NativePlayerEngine(
         val audioDelayMs: Long = 0L,
         val subtitleDelayMs: Long = 0L,
         val playbackSpeed: Float = 1.0f,
+        val isMuted: Boolean = false,
         val videoFrameRate: Float = 0f,
         val activeVideoWidth: Int = 0,
         val activeVideoHeight: Int = 0
@@ -904,7 +911,9 @@ class NativePlayerEngine(
                 .clearOverridesOfType(C.TRACK_TYPE_AUDIO)
                 .setTrackTypeDisabled(C.TRACK_TYPE_VIDEO, false)
                 .setMaxVideoBitrate(Int.MAX_VALUE)
-            if (targetAudioLang != null) {
+            if (stream.isLiveStream) {
+                builder.setPreferredAudioLanguages("hi", "hin", "en", "eng")
+            } else if (targetAudioLang != null) {
                 builder.setPreferredAudioLanguage(targetAudioLang)
             }
             p.trackSelectionParameters = builder.build()
@@ -990,6 +999,7 @@ class NativePlayerEngine(
         playerInstance.prepare()
         playerInstance.playWhenReady = autoPlay
         playerInstance.setPlaybackSpeed(_uiState.value.playbackSpeed)
+        playerInstance.volume = if (_uiState.value.isMuted) 0f else 1f
 
         // Watchdog: only guard initial startup when autoPlay is enabled and stream hasn't become ready yet
         if (enableStartupWatchdog && autoPlay && !hasPlaybackStartedForCurrentStream) {
@@ -1161,15 +1171,36 @@ class NativePlayerEngine(
     }
 
     private fun buildMediaSource(stream: StreamItem): MediaSource {
-        val dataSourceFactory = buildDataSourceFactory(stream)
+        val rawDataSourceFactory = buildDataSourceFactory(stream)
+        val hdneaToken = if (stream.isLiveStream && stream.url.contains("__hdnea__=")) {
+            stream.url.substringAfter("__hdnea__=").substringBefore("&").takeIf { it.isNotBlank() }
+        } else {
+            null
+        }
+        val dataSourceFactory: androidx.media3.datasource.DataSource.Factory = if (hdneaToken != null) {
+            ResolvingDataSource.Factory(rawDataSourceFactory) { dataSpec ->
+                val uriStr = dataSpec.uri.toString()
+                if (!uriStr.contains("__hdnea__")) {
+                    val sep = if (uriStr.contains("?")) "&" else "?"
+                    dataSpec.buildUpon().setUri(Uri.parse("$uriStr${sep}__hdnea__=$hdneaToken")).build()
+                } else {
+                    dataSpec
+                }
+            }
+        } else {
+            rawDataSourceFactory
+        }
         val uri = Uri.parse(stream.url)
 
         val errorPolicy = object : androidx.media3.exoplayer.upstream.DefaultLoadErrorHandlingPolicy(
-            StreamErrorRecoveryPolicy.MAX_RETRY_COUNT
+            if (stream.isLiveStream) 8 else StreamErrorRecoveryPolicy.MAX_RETRY_COUNT
         ) {
             override fun getRetryDelayMsFor(
                 loadErrorInfo: androidx.media3.exoplayer.upstream.LoadErrorHandlingPolicy.LoadErrorInfo
             ): Long {
+                if (stream.isLiveStream) {
+                    return super.getRetryDelayMsFor(loadErrorInfo)
+                }
                 if (RemoteSourceFailures.isDeniedError(loadErrorInfo.exception) != null) {
                     return C.TIME_UNSET
                 }
@@ -1190,10 +1221,17 @@ class NativePlayerEngine(
             }
         }
 
-        val isActuallyHls = stream.mediaType == StreamMediaType.HLS ||
-            stream.url.contains(".m3u8", ignoreCase = true) ||
-            stream.url.contains("getm3u8", ignoreCase = true) ||
-            stream.url.contains("/hls/", ignoreCase = true)
+        val lowerUrl = stream.url.lowercase()
+        val isActuallyDash = stream.mediaType == StreamMediaType.DASH ||
+            lowerUrl.contains(".mpd") ||
+            lowerUrl.contains("format=mpd") ||
+            lowerUrl.contains("/dash/")
+        val isActuallyHls = !isActuallyDash && (
+            stream.mediaType == StreamMediaType.HLS ||
+                lowerUrl.contains(".m3u8") ||
+                lowerUrl.contains("getm3u8") ||
+                lowerUrl.contains("/hls/")
+            )
 
         val extractorsFactory = RecoveringMatroskaExtractor.Factory(
             DefaultExtractorsFactory()
@@ -1201,7 +1239,7 @@ class NativePlayerEngine(
                 .setMp4ExtractorFlags(0)
         )
 
-        val hlsDataSourceFactory = if (isActuallyHls) {
+        val hlsDataSourceFactory = if (isActuallyHls && !stream.isLiveStream) {
             HlsSegmentSanitizer.SanitizingDataSourceFactory(dataSourceFactory)
         } else {
             dataSourceFactory
@@ -1211,9 +1249,30 @@ class NativePlayerEngine(
             ParallelDataSource.Factory(dataSourceFactory)
         )
 
+        val clearKeyManager = if (stream.clearKeyMap.isNotEmpty()) {
+            val clearKeyBytes = LiveTvClearKeyHelper.createClearKeyJson(stream.clearKeyMap)
+            val drmCallback = LocalMediaDrmCallback(clearKeyBytes)
+            DefaultDrmSessionManager.Builder()
+                .setUuidAndExoMediaDrmProvider(C.CLEARKEY_UUID, FrameworkMediaDrm.DEFAULT_PROVIDER)
+                .setMultiSession(true)
+                .build(drmCallback)
+        } else {
+            null
+        }
+
+        val liveConfiguration = if (stream.isLiveStream) {
+            MediaItem.LiveConfiguration.Builder()
+                .setTargetOffsetMs(5000L)
+                .setMinOffsetMs(2000L)
+                .setMaxOffsetMs(12000L)
+                .build()
+        } else {
+            null
+        }
+
         // Attach active local subtitle if selected
         val activeSub = activeExternalSubtitle
-        if (activeSub != null) {
+        if (activeSub != null && !stream.isLiveStream) {
             val subUri = Uri.parse(activeSub.url)
             val subtitleConfig = MediaItem.SubtitleConfiguration.Builder(subUri)
                 .setMimeType(activeSub.mimeType)
@@ -1262,18 +1321,32 @@ class NativePlayerEngine(
 
         val mediaItem = MediaItem.Builder()
             .setUri(uri)
-            .apply { applyMimeType(stream) }
+            .apply {
+                applyMimeType(stream)
+                if (liveConfiguration != null) {
+                    setLiveConfiguration(liveConfiguration)
+                }
+            }
             .build()
 
-        return if (isActuallyHls) {
-            HlsMediaSource.Factory(hlsDataSourceFactory)
-                .setPlaylistParserFactory(SafeHlsPlaylistParserFactory())
-                .setAllowChunklessPreparation(true)
+        return when {
+            isActuallyDash -> DashMediaSource.Factory(dataSourceFactory)
+                .setLoadErrorHandlingPolicy(errorPolicy)
+                .apply { if (clearKeyManager != null) setDrmSessionManagerProvider { clearKeyManager } }
+                .createMediaSource(mediaItem)
+            isActuallyHls -> HlsMediaSource.Factory(hlsDataSourceFactory)
+                .apply {
+                    if (!stream.isLiveStream) {
+                        setPlaylistParserFactory(SafeHlsPlaylistParserFactory())
+                        setAllowChunklessPreparation(true)
+                    }
+                    if (clearKeyManager != null) setDrmSessionManagerProvider { clearKeyManager }
+                }
                 .setLoadErrorHandlingPolicy(errorPolicy)
                 .createMediaSource(mediaItem)
-        } else when (stream.mediaType) {
-            StreamMediaType.DASH -> DashMediaSource.Factory(dataSourceFactory)
+            stream.isLiveStream -> DefaultMediaSourceFactory(dataSourceFactory, extractorsFactory)
                 .setLoadErrorHandlingPolicy(errorPolicy)
+                .apply { if (clearKeyManager != null) setDrmSessionManagerProvider { clearKeyManager } }
                 .createMediaSource(mediaItem)
             else -> ProgressiveMediaSource.Factory(progressiveDataSourceFactory, extractorsFactory)
                 .setLoadErrorHandlingPolicy(errorPolicy)
@@ -1386,6 +1459,7 @@ class NativePlayerEngine(
             BingeApiProvider.PROVIDER_ID -> listOf(BingeApiProvider.createMediaInterceptor())
             VidSrcMovProvider.PROVIDER_ID -> listOf(VidSrcMovProvider.createMediaInterceptor())
             VidPrimeProvider.PROVIDER_ID -> listOf(VidPrimeProvider.createMediaInterceptor())
+            VidRockProvider.PROVIDER_ID -> listOf(VidRockProvider.createMediaInterceptor())
             else -> emptyList()
         }
         val okHttpClient = NetworkClient.createMediaOkHttpClient(
@@ -2393,6 +2467,15 @@ class NativePlayerEngine(
         exoPlayer?.setPlaybackSpeed(clamped)
         _uiState.value = _uiState.value.copy(playbackSpeed = clamped)
         Log.i(TAG, "Playback speed set to: ${clamped}x")
+    }
+
+    fun setMuted(muted: Boolean) {
+        exoPlayer?.volume = if (muted) 0f else 1f
+        _uiState.value = _uiState.value.copy(isMuted = muted)
+    }
+
+    fun toggleMute() {
+        setMuted(!_uiState.value.isMuted)
     }
 
     fun seekTo(positionMs: Long) {

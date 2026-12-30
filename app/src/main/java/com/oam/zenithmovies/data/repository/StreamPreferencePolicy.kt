@@ -30,6 +30,7 @@ object StreamPreferencePolicy {
         ProviderDescriptor("bingeapi", "BingeAPI", "14-server 4K/1080p HLS & MP4 (Sirius, Aldebaran, Vega, Yildun + Multi-Audio & VTT)"),
         ProviderDescriptor("vidsrc_mov", "VidSrc.mov", "Fast 1080p/720p adaptive HLS with multi-language subtitles & dual mirrors"),
         ProviderDescriptor("vidprime", "VidPrime", "Multi-server 1080p/720p/480p adaptive HLS & OpenSubtitles (Echo, Nimbus, Quasar)"),
+        ProviderDescriptor("vidrock", "VidRock", "Fast multi-quality 1080p/720p/360p HLS, Hindi/Multi-Audio & VTT subs (Astra, Lyra, Elara, Vega)"),
         ProviderDescriptor("castle", "Castle", "Sub-second 1080p/720p/480p with Hindi/Regional audio & subs"),
         ProviderDescriptor("cinejoy", "Cinejoy", "Sub-second sealed 4K & 1080p HLS with native captions"),
         ProviderDescriptor("movy", "Movy", "17 regional CDN servers with Hindi/Multi dubs & adaptive HLS"),

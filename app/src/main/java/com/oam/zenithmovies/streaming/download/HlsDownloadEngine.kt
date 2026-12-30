@@ -15,6 +15,7 @@ import android.util.Log
 import com.oam.zenithmovies.core.network.NetworkClient
 import com.oam.zenithmovies.data.provider.BingeApiProvider
 import com.oam.zenithmovies.data.provider.VidPrimeProvider
+import com.oam.zenithmovies.data.provider.VidRockProvider
 import com.oam.zenithmovies.data.provider.VidSrcMovProvider
 import com.oam.zenithmovies.data.repository.AppearancePreferencesManager
 import kotlinx.coroutines.CancellationException
@@ -133,6 +134,7 @@ class HlsDownloadEngine(
             .retryOnConnectionFailure(true)
             .addInterceptor(VidSrcMovProvider.createMediaInterceptor())
             .addInterceptor(VidPrimeProvider.createMediaInterceptor())
+            .addInterceptor(VidRockProvider.createMediaInterceptor())
             .addInterceptor(BingeApiProvider.createMediaInterceptor())
             .build()
     }
@@ -146,6 +148,7 @@ class HlsDownloadEngine(
             .retryOnConnectionFailure(true)
             .addInterceptor(VidSrcMovProvider.createMediaInterceptor())
             .addInterceptor(VidPrimeProvider.createMediaInterceptor())
+            .addInterceptor(VidRockProvider.createMediaInterceptor())
             .addInterceptor(BingeApiProvider.createMediaInterceptor())
             .build()
     }

@@ -242,6 +242,7 @@ fun InlinePortraitPlayer(
     var showEpisodesDialog by remember { mutableStateOf(false) }
     var showSpeedDialog by remember { mutableStateOf(false) }
     var showVideoEnhanceDialog by remember { mutableStateOf(false) }
+    var showWatchTogetherDialog by remember { mutableStateOf(false) }
     var currentAspectRatioMode by remember { mutableIntStateOf(AspectRatioFrameLayout.RESIZE_MODE_FIT) }
 
     var cachedSubtitles by remember { mutableStateOf<List<SubtitleItem>>(emptyList()) }
@@ -520,11 +521,95 @@ fun InlinePortraitPlayer(
     val activePlayer by playerEngine.activePlayerState.collectAsState()
     val isDarkTheme = ZenithTheme.colors.isDark
 
+    val inlineActiveEpisodeDto = remember(spec.seasonEpisodesMap, currentSeason, currentEpisode) {
+        spec.seasonEpisodesMap[currentSeason]?.firstOrNull { it.episodeNumber == currentEpisode }
+    }
+    val hasInlineModalOpen = showServerDialog || showAudioDialog || showSubtitleDialog ||
+        showAutoTranslateDialog || showSearchSubtitlesDialog || showSpeedDialog ||
+        showVideoEnhanceDialog || showEpisodesDialog || showCastDialog || showWatchTogetherDialog
+    val inlineXRayController = rememberPlayerXRayController(
+        tmdbId = spec.tmdbId,
+        isTv = spec.isTv,
+        cleanTitle = spec.cleanTitle,
+        season = currentSeason,
+        episode = currentEpisode,
+        episodeDto = inlineActiveEpisodeDto,
+        episodeTitleFallback = currentEpisodeTitle,
+        lockedProviderId = spec.lockedProviderId,
+        isLandscape = isFullscreenLandscape,
+        isInPip = false,
+        isLiveTv = false,
+        isTrailer = false,
+        isLocked = false,
+        isPlaybackActive = playbackState is PlaybackState.PlayingNative,
+        hasOtherModalOpen = hasInlineModalOpen,
+        uiState = playerUiState
+    )
+
     InlineFullscreenOrientationEffect(
         isFullscreenLandscape = isFullscreenLandscape,
         keepScreenOn = playerUiState.isPlaying || isFullscreenLandscape,
         isDarkTheme = isDarkTheme
     )
+
+    val currentWatchTogetherMedia = remember(
+        spec.tmdbId,
+        currentTitle,
+        spec.cleanTitle,
+        spec.isTv,
+        currentSeason,
+        currentEpisode,
+        currentEpisodeTitle,
+        spec.lockedProviderId,
+        currentVegaStreamLink
+    ) {
+        com.oam.zenithmovies.watchtogether.WatchTogetherMediaPayload(
+            tmdbId = spec.tmdbId,
+            title = currentTitle,
+            cleanTitle = spec.cleanTitle,
+            isTv = spec.isTv,
+            season = currentSeason,
+            episode = currentEpisode,
+            episodeTitle = currentEpisodeTitle,
+            totalEpisodes = spec.totalEpisodes,
+            posterUrl = spec.posterUrl,
+            backdropUrl = spec.backdropUrl,
+            imdbId = spec.imdbId,
+            releaseYear = spec.releaseYear,
+            lockedProviderId = spec.lockedProviderId,
+            providerPostLink = spec.providerPostLink,
+            vegaStreamLink = currentVegaStreamLink,
+            vegaStreamType = spec.vegaStreamType
+        )
+    }
+    val wtManager = com.oam.zenithmovies.watchtogether.RememberWatchTogetherPlayerSync(
+        playerEngine = playerEngine,
+        currentMedia = currentWatchTogetherMedia,
+        hasPlaybackStarted = playerEngine.hasStartedPlayback || (playbackState is PlaybackState.PlayingNative && playerUiState.durationMs > 0L),
+        isPlaying = playerUiState.isPlaying,
+        currentPositionMs = playerUiState.currentPositionMs,
+        playbackSpeed = playerUiState.playbackSpeed,
+        initialSpecPositionMs = spec.startPositionMs,
+        onRemoteEpisodeSwitch = { sNum, eNum, epName ->
+            if (sNum != currentSeason || eNum != currentEpisode) {
+                switchToEpisode(sNum, eNum, epName)
+            }
+        },
+        onRemoteTitleSwitch = { nextMedia, targetPosMs ->
+            val wasLandscape = isFullscreenLandscape
+            closeInlinePlayer()
+            launchWatchTogetherPlayerActivity(
+                context = context,
+                media = nextMedia,
+                startPositionMs = targetPosMs,
+                startInLandscape = wasLandscape
+            )
+        },
+        onRoomEnded = {
+            playerEngine.player?.pause()
+        }
+    )
+    val wtRoomState by wtManager.uiState.collectAsState()
 
     // Clear initial resume target once playback successfully seeks near it
     LaunchedEffect(playerUiState.currentPositionMs, pendingResumePositionMs) {
@@ -1175,6 +1260,12 @@ fun InlinePortraitPlayer(
                         state = dualState,
                         controlsVisible = controlsVisible
                     )
+
+                    WatchTogetherPlayerHudOverlay(
+                        roomState = wtRoomState,
+                        isInlinePortrait = !isFullscreenLandscape,
+                        onOpenSheet = { showWatchTogetherDialog = true }
+                    )
                 }
 
                 LaunchedEffect(
@@ -1220,9 +1311,40 @@ fun InlinePortraitPlayer(
                     showPipButton = false,
                     onControlsVisibilityChanged = { controlsVisible = it },
                     onBackClick = handleBackNavigation,
-                    onTogglePlayPause = { playerEngine.togglePlayPause() },
-                    onSeekTo = { playerEngine.seekTo(it) },
-                    onSeekBy = { playerEngine.seekBy(it) },
+                    onTogglePlayPause = {
+                        if (wtRoomState.isActive && !wtRoomState.canLocalControl) {
+                            ZenithToastManager.show(context, "Only the host can control playback right now")
+                            wtManager.requestResync()
+                        } else {
+                            val willPlay = !playerUiState.isPlaying
+                            val curPos = playerEngine.currentPlaybackPositionMs()
+                            playerEngine.togglePlayPause()
+                            if (willPlay) {
+                                wtManager.notifyLocalPlay(curPos, playerUiState.playbackSpeed)
+                            } else {
+                                wtManager.notifyLocalPause(curPos, playerUiState.playbackSpeed)
+                            }
+                        }
+                    },
+                    onSeekTo = { targetMs ->
+                        if (wtRoomState.isActive && !wtRoomState.canLocalControl) {
+                            ZenithToastManager.show(context, "Only the host can seek right now")
+                            wtManager.requestResync()
+                        } else {
+                            playerEngine.seekTo(targetMs)
+                            wtManager.notifyLocalSeek(targetMs, playerUiState.isPlaying, playerUiState.playbackSpeed)
+                        }
+                    },
+                    onSeekBy = { offsetMs ->
+                        if (wtRoomState.isActive && !wtRoomState.canLocalControl) {
+                            ZenithToastManager.show(context, "Only the host can skip right now")
+                            wtManager.requestResync()
+                        } else {
+                            val targetMs = (playerEngine.currentPlaybackPositionMs() + offsetMs).coerceAtLeast(0L)
+                            playerEngine.seekBy(offsetMs)
+                            wtManager.notifyLocalSeek(targetMs, playerUiState.isPlaying, playerUiState.playbackSpeed)
+                        }
+                    },
                     onOpenCastDialog = { showCastDialog = true },
                     onOpenServerDialog = { showServerDialog = true },
                     onOpenAudioTracks = { showAudioDialog = true },
@@ -1249,6 +1371,17 @@ fun InlinePortraitPlayer(
                         ZenithToastManager.show(context, "Screen: $label")
                     },
                     onToggleFullscreen = onToggleFullscreen,
+                    showXRayPill = inlineXRayController.showPill,
+                    isXRayOpen = inlineXRayController.isDrawerVisible,
+                    onToggleXRay = { inlineXRayController.toggleFromPill() },
+                    isWatchTogetherActive = wtRoomState.isActive,
+                    watchTogetherBadgeText = if (wtRoomState.isActive) "${wtRoomState.displayCode} • ${wtRoomState.participantCount}" else "",
+                    watchTogetherUnreadCount = wtRoomState.unreadChatCount,
+                    showWatchTogetherButton = true,
+                    onOpenWatchTogether = {
+                        wtManager.markChatRead()
+                        showWatchTogetherDialog = true
+                    },
                     onOpenExternalPlayer = {
                         playerEngine.player?.pause()
                         ExternalPlayerLauncher.openStreamInExternalPlayer(context, state.stream, currentTitle)
@@ -1478,8 +1611,32 @@ fun InlinePortraitPlayer(
                         PlaybackSpeedDialog(
                             currentSpeed = playerUiState.playbackSpeed,
                             backdrop = modalBackdrop,
-                            onSelectSpeed = { speed -> playerEngine.setPlaybackSpeed(speed) },
+                            onSelectSpeed = { speed ->
+                                if (wtRoomState.isActive && !wtRoomState.canLocalControl) {
+                                    ZenithToastManager.show(context, "Only the host can change speed right now")
+                                } else {
+                                    playerEngine.setPlaybackSpeed(speed)
+                                    wtManager.notifyLocalSpeed(
+                                        speed = speed,
+                                        positionMs = playerEngine.currentPlaybackPositionMs(),
+                                        isPlaying = playerUiState.isPlaying
+                                    )
+                                }
+                            },
                             onDismiss = { showSpeedDialog = false }
+                        )
+                    }
+                }
+
+                if (showWatchTogetherDialog) {
+                    InlinePlayerModalDialog(onDismiss = { showWatchTogetherDialog = false }) { modalBackdrop ->
+                        WatchTogetherSheetDialog(
+                            media = currentWatchTogetherMedia,
+                            currentPositionMs = playerEngine.currentPlaybackPositionMs(),
+                            isPlaying = playerUiState.isPlaying,
+                            playbackSpeed = playerUiState.playbackSpeed,
+                            backdrop = modalBackdrop,
+                            onDismiss = { showWatchTogetherDialog = false }
                         )
                     }
                 }
@@ -1547,6 +1704,42 @@ fun InlinePortraitPlayer(
                             onDismiss = { showCastDialog = false }
                         )
                     }
+                }
+
+                // Landscape-only Frosted Liquid Glass X-Ray Cast & Scene Drawer
+                if (isFullscreenLandscape) {
+                    PlayerXRayDrawer(
+                        visible = inlineXRayController.isDrawerVisible,
+                        data = inlineXRayController.data,
+                        currentPositionMs = playerUiState.currentPositionMs,
+                        durationMs = playerUiState.durationMs,
+                        playbackSpeed = playerUiState.playbackSpeed,
+                        backdrop = videoBackdrop,
+                        movieRepository = inlineXRayController.movieRepository,
+                        onDismiss = { inlineXRayController.dismissByUser() },
+                        onOpenFullPersonFilmography = { person ->
+                            saveWatchProgress()
+                            playerEngine.player?.pause()
+                            if (isFullscreenLandscape) onToggleFullscreen()
+                            com.oam.zenithmovies.MainActivity.pendingDeepLinkFlow.value =
+                                com.oam.zenithmovies.MainActivity.DeepLinkTarget.PersonFilmography(
+                                    personId = person.id,
+                                    personName = person.name,
+                                    profileUrl = person.profileUrl,
+                                    roleHint = person.role
+                                )
+                        },
+                        onOpenTitleDetails = { targetTmdbId, targetIsTv ->
+                            saveWatchProgress()
+                            playerEngine.player?.pause()
+                            if (isFullscreenLandscape) onToggleFullscreen()
+                            com.oam.zenithmovies.MainActivity.pendingDeepLinkFlow.value =
+                                com.oam.zenithmovies.MainActivity.DeepLinkTarget.TitleDetails(
+                                    tmdbId = targetTmdbId,
+                                    isTv = targetIsTv
+                                )
+                        }
+                    )
                 }
             }
 

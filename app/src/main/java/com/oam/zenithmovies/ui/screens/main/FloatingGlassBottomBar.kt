@@ -213,7 +213,7 @@ fun FloatingGlassBottomBar(
     ) {
         Box(
             modifier = Modifier
-                .widthIn(max = 520.dp)
+                .widthIn(max = 560.dp)
                 .fillMaxWidth()
                 .height(64.dp)
         ) {
@@ -500,6 +500,7 @@ fun FloatingGlassBottomBar(
                             FloatingGlassNavItem(
                                 tab = tab,
                                 isSelected = isTabHighlighted,
+                                compactLabels = tabCount >= 6,
                                 modifier = Modifier
                                     .weight(1f)
                                     .fillMaxHeight()
@@ -662,6 +663,7 @@ private fun LiquidGlassDropletOverlay(
 private fun FloatingGlassNavItem(
     tab: BottomNavTab,
     isSelected: Boolean,
+    compactLabels: Boolean = false,
     modifier: Modifier = Modifier
 ) {
     val iconBounce = remember { Animatable(1f) }
@@ -703,7 +705,7 @@ private fun FloatingGlassNavItem(
     Column(
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.Center,
-        modifier = modifier.padding(horizontal = 2.dp, vertical = 4.dp)
+        modifier = modifier.padding(horizontal = if (compactLabels) 1.dp else 2.dp, vertical = 4.dp)
     ) {
         FloatingNavDuotoneIcon(
             tab = tab,
@@ -725,7 +727,7 @@ private fun FloatingGlassNavItem(
         Text(
             text = tab.title,
             color = labelTint,
-            fontSize = 10.sp,
+            fontSize = if (compactLabels) 9.sp else 10.sp,
             lineHeight = 11.sp,
             fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Medium,
             maxLines = 1,
@@ -934,6 +936,69 @@ private fun FloatingNavDuotoneIcon(
                         cap = StrokeCap.Round,
                         join = StrokeJoin.Round
                     )
+                )
+            }
+
+            BottomNavTab.LIVE_TV -> {
+                // Rounded broadcast antenna dome + radiating dual live arcs + tower mast
+                val outerArcs = Path().apply {
+                    addArc(
+                        oval = Rect(2.8f * s, 2.2f * s, 21.2f * s, 18.6f * s),
+                        startAngleDegrees = 148f,
+                        sweepAngleDegrees = 64f
+                    )
+                    addArc(
+                        oval = Rect(2.8f * s, 2.2f * s, 21.2f * s, 18.6f * s),
+                        startAngleDegrees = 328f,
+                        sweepAngleDegrees = 64f
+                    )
+                }
+                drawPath(
+                    path = outerArcs,
+                    brush = bodyBrush,
+                    style = Stroke(
+                        width = 2.1f * s,
+                        cap = StrokeCap.Round,
+                        join = StrokeJoin.Round
+                    )
+                )
+
+                val innerArcs = Path().apply {
+                    addArc(
+                        oval = Rect(5.8f * s, 4.9f * s, 18.2f * s, 15.9f * s),
+                        startAngleDegrees = 145f,
+                        sweepAngleDegrees = 70f
+                    )
+                    addArc(
+                        oval = Rect(5.8f * s, 4.9f * s, 18.2f * s, 15.9f * s),
+                        startAngleDegrees = 325f,
+                        sweepAngleDegrees = 70f
+                    )
+                }
+                drawPath(
+                    path = innerArcs,
+                    brush = bodyBrush,
+                    style = Stroke(
+                        width = 2.0f * s,
+                        cap = StrokeCap.Round,
+                        join = StrokeJoin.Round
+                    )
+                )
+
+                // Triangular broadcast pedestal
+                val mast = Path().apply {
+                    moveTo(12.0f * s, 12.2f * s)
+                    lineTo(8.3f * s, 20.6f * s)
+                    lineTo(15.7f * s, 20.6f * s)
+                    close()
+                }
+                drawPath(mast, brush = bodyBrush, style = Fill)
+
+                // Crisp central broadcast transmitter node
+                drawCircle(
+                    color = innerColor,
+                    radius = 2.35f * s,
+                    center = Offset(12.0f * s, 10.4f * s)
                 )
             }
 

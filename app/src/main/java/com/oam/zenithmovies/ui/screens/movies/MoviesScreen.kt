@@ -150,12 +150,22 @@ fun MoviesScreen(
     var isLoading by remember { mutableStateOf(false) }
 
     fun loadMovies(genre: MovieGenre, page: Int) {
-        isLoading = true
+        val cachedPage = repository.getCachedMoviesPaged(genreId = genre.id, page = page).orEmpty()
+        if (cachedPage.isNotEmpty()) {
+            MoviesScreenStateHolder.moviesList = cachedPage
+            MoviesScreenStateHolder.isLoaded = true
+            isLoading = false
+        } else {
+            isLoading = true
+        }
         coroutineScope.launch {
             repository.getMoviesPaged(genreId = genre.id, page = page, pageSize = 30)
                 .onSuccess { fetched ->
                     if (fetched.isNotEmpty()) {
                         MoviesScreenStateHolder.moviesList = fetched
+                        MoviesScreenStateHolder.isLoaded = true
+                    } else if (cachedPage.isNotEmpty()) {
+                        MoviesScreenStateHolder.moviesList = cachedPage
                         MoviesScreenStateHolder.isLoaded = true
                     } else if (page > 1 && MoviesScreenStateHolder.moviesList.isNotEmpty()) {
                         val lastValid = (page - 1).coerceAtLeast(1)
@@ -209,6 +219,16 @@ fun MoviesScreen(
         MoviesScreenStateHolder.searchResults
     } else {
         MoviesScreenStateHolder.moviesList
+    }
+
+    LaunchedEffect(displayList) {
+        if (displayList.isNotEmpty()) {
+            com.oam.zenithmovies.ui.common.ZenithImagePrefetcher.prefetchUrls(
+                context = context,
+                urls = displayList.map { it.fullPosterUrl },
+                maxCount = 24
+            )
+        }
     }
 
     val zenithColors = ZenithTheme.colors

@@ -59,10 +59,71 @@ object FeedCacheManager {
     private val memoryPagedMoviesCache = ConcurrentHashMap<String, List<MovieDto>>()
     private val memoryPagedTvCache = ConcurrentHashMap<String, List<TvDto>>()
     private val memoryAssistantMovies = ConcurrentHashMap<Int, MovieDto>()
+    private val memoryQuickMovies = ConcurrentHashMap<Int, MovieDto>()
+    private val memoryQuickTvShows = ConcurrentHashMap<Int, TvDto>()
+    private val movieDetailsSavedAt = ConcurrentHashMap<Int, Long>()
+    private val tvDetailsSavedAt = ConcurrentHashMap<Int, Long>()
+    private const val DETAILS_CACHE_TTL_MS = 6L * 60L * 60L * 1000L
 
     fun cacheAssistantMovies(movies: List<MovieDto>) {
         movies.forEach { m ->
-            if (m.id > 0) memoryAssistantMovies[m.id] = m
+            if (m.id > 0) {
+                memoryAssistantMovies[m.id] = m
+                memoryQuickMovies[m.id] = m
+            }
+        }
+    }
+
+    fun cacheQuickMovies(movies: List<MovieDto>) {
+        movies.forEach { m ->
+            if (m.id > 0 && !m.posterPath.isNullOrBlank()) {
+                memoryQuickMovies[m.id] = m
+            }
+        }
+    }
+
+    fun cacheQuickTvShows(shows: List<TvDto>) {
+        shows.forEach { t ->
+            if (t.id > 0 && !t.posterPath.isNullOrBlank()) {
+                memoryQuickTvShows[t.id] = t
+            }
+        }
+    }
+
+    fun cacheQuickMediaItems(items: List<HomeMediaItem>) {
+        items.forEach { item ->
+            if (item.id <= 0 || item.posterPath.isNullOrBlank()) return@forEach
+            if (item.isTv) {
+                memoryQuickTvShows[item.id] = TvDto(
+                    id = item.id,
+                    name = item.title,
+                    overview = item.overview,
+                    posterPath = item.posterPath,
+                    backdropPath = item.backdropPath,
+                    firstAirDate = item.releaseDate,
+                    voteAverage = item.voteAverage,
+                    voteCount = item.voteCount,
+                    genreIds = item.genreIds,
+                    originalLanguage = item.originalLanguage,
+                    originCountry = item.originCountry,
+                    popularity = item.popularity
+                )
+            } else {
+                memoryQuickMovies[item.id] = MovieDto(
+                    id = item.id,
+                    title = item.title,
+                    overview = item.overview,
+                    posterPath = item.posterPath,
+                    backdropPath = item.backdropPath,
+                    releaseDate = item.releaseDate,
+                    voteAverage = item.voteAverage,
+                    voteCount = item.voteCount,
+                    genreIds = item.genreIds,
+                    originalLanguage = item.originalLanguage,
+                    originCountry = item.originCountry,
+                    popularity = item.popularity
+                )
+            }
         }
     }
 
@@ -195,12 +256,41 @@ object FeedCacheManager {
 
     fun saveMovieDetails(details: MovieDetailsDto) {
         memoryMovieDetailCache[details.id] = details
+        movieDetailsSavedAt[details.id] = System.currentTimeMillis()
+        details.recommendations?.results?.let { cacheQuickMovies(it) }
+        details.similar?.results?.let { cacheQuickMovies(it) }
         try {
             val dir = getCacheDir() ?: return
             val file = File(dir, "movie_${details.id}.json")
             writeAtomically(file, gson.toJson(details))
         } catch (e: Exception) {
             Log.w(TAG, "Failed saving movie details for ${details.id}: ${e.message}")
+        }
+    }
+
+    fun getMovieDetailsIfFresh(movieId: Int): MovieDetailsDto? {
+        val now = System.currentTimeMillis()
+        memoryMovieDetailCache[movieId]?.let { cached ->
+            val savedAt = movieDetailsSavedAt[movieId] ?: 0L
+            if (savedAt > 0L && (now - savedAt) <= DETAILS_CACHE_TTL_MS && cached.credits != null) {
+                return cached
+            }
+        }
+        return try {
+            val dir = getCacheDir() ?: return null
+            val file = File(dir, "movie_${movieId}.json")
+            if (!file.exists()) return null
+            val modTime = file.lastModified()
+            if (modTime <= 0L || (now - modTime) > DETAILS_CACHE_TTL_MS) return null
+            val json = file.readText()
+            if (json.isBlank()) return null
+            val details = gson.fromJson(json, MovieDetailsDto::class.java) ?: return null
+            if (details.credits == null) return null
+            memoryMovieDetailCache[movieId] = details
+            movieDetailsSavedAt[movieId] = modTime
+            details
+        } catch (_: Exception) {
+            null
         }
     }
 
@@ -214,6 +304,7 @@ object FeedCacheManager {
                 if (json.isNotBlank()) {
                     val details = gson.fromJson(json, MovieDetailsDto::class.java)
                     memoryMovieDetailCache[movieId] = details
+                    movieDetailsSavedAt[movieId] = file.lastModified().takeIf { it > 0L } ?: System.currentTimeMillis()
                     details
                 } else null
             } else null
@@ -223,6 +314,7 @@ object FeedCacheManager {
     }
 
     fun findMovieInCachedFeed(movieId: Int): MovieDto? {
+        memoryQuickMovies[movieId]?.let { return it }
         getHomeFeed()?.let { home ->
             home.featuredItems.firstOrNull { !it.isTv && it.id == movieId }?.let { f ->
                 return MovieDto(
@@ -291,6 +383,10 @@ object FeedCacheManager {
     }
 
     fun findTvInCachedFeed(tvId: Int): TvDto? {
+        memoryQuickTvShows[tvId]?.let { return it }
+        memoryPagedTvCache.values.forEach { list ->
+            list.firstOrNull { it.id == tvId }?.let { return it }
+        }
         val tvFeed = getTvFeed()
         if (tvFeed != null) {
             tvFeed.trendingTv.firstOrNull { it.id == tvId }?.let { return it }
@@ -298,6 +394,10 @@ object FeedCacheManager {
             tvFeed.genreTv.values.forEach { list ->
                 list.firstOrNull { it.id == tvId }?.let { return it }
             }
+        }
+        memoryTvDetailCache.values.forEach { det ->
+            det.recommendations?.results?.firstOrNull { it.id == tvId }?.let { return it }
+            det.similar?.results?.firstOrNull { it.id == tvId }?.let { return it }
         }
         val home = getHomeFeed() ?: return null
         home.featuredItems.firstOrNull { it.isTv && it.id == tvId }?.let { f ->
@@ -335,12 +435,41 @@ object FeedCacheManager {
 
     fun saveTvDetails(details: TvDetailsDto) {
         memoryTvDetailCache[details.id] = details
+        tvDetailsSavedAt[details.id] = System.currentTimeMillis()
+        details.recommendations?.results?.let { cacheQuickTvShows(it) }
+        details.similar?.results?.let { cacheQuickTvShows(it) }
         try {
             val dir = getCacheDir() ?: return
             val file = File(dir, "tv_${details.id}.json")
             writeAtomically(file, gson.toJson(details))
         } catch (e: Exception) {
             Log.w(TAG, "Failed saving tv details for ${details.id}: ${e.message}")
+        }
+    }
+
+    fun getTvDetailsIfFresh(tvId: Int): TvDetailsDto? {
+        val now = System.currentTimeMillis()
+        memoryTvDetailCache[tvId]?.let { cached ->
+            val savedAt = tvDetailsSavedAt[tvId] ?: 0L
+            if (savedAt > 0L && (now - savedAt) <= DETAILS_CACHE_TTL_MS && cached.credits != null) {
+                return cached
+            }
+        }
+        return try {
+            val dir = getCacheDir() ?: return null
+            val file = File(dir, "tv_${tvId}.json")
+            if (!file.exists()) return null
+            val modTime = file.lastModified()
+            if (modTime <= 0L || (now - modTime) > DETAILS_CACHE_TTL_MS) return null
+            val json = file.readText()
+            if (json.isBlank()) return null
+            val details = gson.fromJson(json, TvDetailsDto::class.java) ?: return null
+            if (details.credits == null) return null
+            memoryTvDetailCache[tvId] = details
+            tvDetailsSavedAt[tvId] = modTime
+            details
+        } catch (_: Exception) {
+            null
         }
     }
 
@@ -354,6 +483,7 @@ object FeedCacheManager {
                 if (json.isNotBlank()) {
                     val details = gson.fromJson(json, TvDetailsDto::class.java)
                     memoryTvDetailCache[tvId] = details
+                    tvDetailsSavedAt[tvId] = file.lastModified().takeIf { it > 0L } ?: System.currentTimeMillis()
                     details
                 } else null
             } else null
@@ -407,6 +537,7 @@ object FeedCacheManager {
         movies: List<MovieDto>,
         regionCode: String = ContentRegionManager.effectiveRegionFlow.value
     ) {
+        cacheQuickMovies(movies)
         val key = pagedCacheKey(regionCode, genreId, page)
         memoryPagedMoviesCache[key] = movies
         try {
@@ -452,6 +583,7 @@ object FeedCacheManager {
         tvShows: List<TvDto>,
         regionCode: String = ContentRegionManager.effectiveRegionFlow.value
     ) {
+        cacheQuickTvShows(tvShows)
         val key = pagedCacheKey(regionCode, genreId, page)
         memoryPagedTvCache[key] = tvShows
         try {

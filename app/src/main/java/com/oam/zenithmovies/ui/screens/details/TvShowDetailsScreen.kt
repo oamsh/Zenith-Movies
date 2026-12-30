@@ -33,6 +33,7 @@ import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.rounded.Groups
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -138,9 +139,18 @@ fun TvShowDetailsScreen(
             ?: watchProgressRepo.getLatestProgress(tvId, isTv = true)
     }
 
-    var tvDetails by remember(tvId) { mutableStateOf<TvDetailsDto?>(null) }
-    var moreLikeThisTv by remember(tvId) { mutableStateOf<List<TvDto>>(emptyList()) }
-    var isLoading by remember(tvId) { mutableStateOf(true) }
+    val initialSeed = remember(tvId) { repository.getInstantTvDetailsSeed(tvId) }
+    var tvDetails by remember(tvId) { mutableStateOf<TvDetailsDto?>(initialSeed) }
+    var moreLikeThisTv by remember(tvId) {
+        val seedList = initialSeed?.let { d ->
+            (d.recommendations?.results.orEmpty() + d.similar?.results.orEmpty())
+                .distinctBy { it.id }
+                .filter { it.id != tvId && !it.posterPath.isNullOrBlank() }
+                .take(20)
+        }.orEmpty()
+        mutableStateOf(seedList)
+    }
+    var isLoading by remember(tvId) { mutableStateOf(initialSeed == null) }
     var errorMessage by remember(tvId) { mutableStateOf<String?>(null) }
 
     var selectedSeasonNumber by remember(tvId) { mutableIntStateOf(1) }
@@ -152,16 +162,27 @@ fun TvShowDetailsScreen(
     var availableReleases by remember(tvId) { mutableStateOf<List<StreamItem>>(emptyList()) }
     var selectedReleaseIndex by remember(tvId) { mutableIntStateOf(0) }
     var showDownloadDialog by remember(tvId) { mutableStateOf(false) }
+    var showWatchTogetherCreateDialog by remember(tvId) { mutableStateOf(false) }
+    val moreMenuState = com.oam.zenithmovies.ui.common.rememberDetailsMoreMenuState(tvId)
     var isReleasesLoading by remember(tvId) { mutableStateOf(false) }
 
     LaunchedEffect(tvId) {
-        isLoading = true
+        if (tvDetails == null) {
+            isLoading = true
+        }
         errorMessage = null
         scrollState.scrollTo(0)
 
         repository.getTvDetails(tvId)
             .onSuccess { details ->
                 tvDetails = details
+                isLoading = false
+                com.oam.zenithmovies.ui.common.ZenithImagePrefetcher.prefetchUrls(
+                    context = context,
+                    urls = details.galleryPosterUrls +
+                        details.credits?.cast.orEmpty().take(10).map { it.fullProfileUrl },
+                    maxCount = 14
+                )
                 val recEngine = com.oam.zenithmovies.ai.OnDeviceRecommendationEngine.getInstance(context)
                 recEngine.recordTvDetailsInteraction(
                     details = details,
@@ -205,23 +226,41 @@ fun TvShowDetailsScreen(
                     .filter { it.id != tvId && !it.posterPath.isNullOrBlank() }
 
                 if (combinedSimilar.size >= 20) {
-                    moreLikeThisTv = combinedSimilar.take(20)
+                    val topSimilar = combinedSimilar.take(20)
+                    moreLikeThisTv = topSimilar
+                    com.oam.zenithmovies.ui.common.ZenithImagePrefetcher.prefetchUrls(
+                        context = context,
+                        urls = topSimilar.map { it.fullPosterUrl },
+                        maxCount = 10
+                    )
                 } else {
-                    val primaryGenreId = details.genres?.firstOrNull()?.id
-                    val fallbackList = if (primaryGenreId != null) {
-                        repository.getTvByGenre(primaryGenreId, limit = 30).getOrDefault(emptyList())
-                    } else {
-                        repository.getPopularTv(limit = 30).getOrDefault(emptyList())
+                    moreLikeThisTv = combinedSimilar
+                    launch(Dispatchers.IO) {
+                        val primaryGenreId = details.genres?.firstOrNull()?.id
+                        val fallbackList = if (primaryGenreId != null) {
+                            repository.getTvByGenre(primaryGenreId, limit = 30).getOrDefault(emptyList())
+                        } else {
+                            repository.getPopularTv(limit = 30).getOrDefault(emptyList())
+                        }
+                        val merged = (combinedSimilar + fallbackList)
+                            .distinctBy { it.id }
+                            .filter { it.id != tvId }
+                            .take(20)
+                        kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main) {
+                            moreLikeThisTv = merged
+                        }
+                        com.oam.zenithmovies.ui.common.ZenithImagePrefetcher.prefetchUrls(
+                            context = context,
+                            urls = merged.map { it.fullPosterUrl },
+                            maxCount = 10
+                        )
                     }
-                    moreLikeThisTv = (combinedSimilar + fallbackList)
-                        .distinctBy { it.id }
-                        .filter { it.id != tvId }
-                        .take(20)
                 }
-                isLoading = false
             }
             .onFailure { err ->
-                errorMessage = err.localizedMessage ?: "Failed to load TV show details"
+                if (tvDetails == null) {
+                    errorMessage = err.localizedMessage ?: "Failed to load TV show details"
+                }
                 isLoading = false
             }
     }
@@ -667,17 +706,14 @@ fun TvShowDetailsScreen(
                                 .padding(start = 12.dp, top = if (isDarkDetails) 8.dp else 12.dp)
                         )
 
-                        // Floating Liquid Glass Top-Right Download Icon Button
-                        LiquidGlassIconButton(
-                            icon = TablerIcons.Download,
-                            contentDescription = "Download Episodes",
+                        // Floating Liquid Glass 3-Dot More Actions Button (Top-Right)
+                        com.oam.zenithmovies.ui.common.DetailsMoreMenuButton(
+                            state = moreMenuState,
                             backdrop = posterBackdrop,
-                            onClick = {
+                            onToggle = {
                                 ZenithHaptics.click(context)
-                                showDownloadDialog = true
+                                moreMenuState.toggle()
                             },
-                            size = 42.dp,
-                            iconSize = 22.dp,
                             modifier = Modifier
                                 .align(Alignment.TopEnd)
                                 .then(if (isDarkDetails) Modifier.statusBarsPadding() else Modifier)
@@ -1403,6 +1439,88 @@ fun TvShowDetailsScreen(
             }
         }
         }
+        }
+
+        if (inlinePlayerSpec == null) {
+            val wtState by com.oam.zenithmovies.watchtogether.WatchTogetherManager
+                .getInstance(context)
+                .uiState
+                .collectAsState()
+            com.oam.zenithmovies.ui.common.LiquidGlassBounceDropdownOverlay(
+                state = moreMenuState,
+                backdrop = modalBackdrop,
+                items = listOf(
+                    com.oam.zenithmovies.ui.common.DetailsMoreActionItem(
+                        id = "download",
+                        title = "Download",
+                        icon = TablerIcons.Download,
+                        onClick = {
+                            moreMenuState.dismiss()
+                            showDownloadDialog = true
+                        }
+                    ),
+                    com.oam.zenithmovies.ui.common.DetailsMoreActionItem(
+                        id = "watch_together",
+                        title = "Watch Together",
+                        icon = Icons.Rounded.Groups,
+                        badgeText = if (wtState.isActive) wtState.displayCode else null,
+                        onClick = {
+                            moreMenuState.dismiss()
+                            showWatchTogetherCreateDialog = true
+                        }
+                    )
+                )
+            )
+        }
+
+        if (showWatchTogetherCreateDialog) {
+            val epLabel = "S${selectedSeasonNumber}:E${selectedEpisodeNumber}"
+            val epNameSuffix = selectedEpisodeObj?.name?.takeIf { it.isNotBlank() }?.let { " - $it" }.orEmpty()
+            val wtStartPos = latestProgress
+                ?.takeIf { it.season == selectedSeasonNumber && it.episode == selectedEpisodeNumber && it.lastPositionMs > 5_000L }
+                ?.lastPositionMs ?: 0L
+            val wtMedia = com.oam.zenithmovies.watchtogether.WatchTogetherMediaPayload(
+                tmdbId = details.id,
+                title = "${details.name} ($epLabel)$epNameSuffix",
+                cleanTitle = details.name,
+                isTv = true,
+                season = selectedSeasonNumber,
+                episode = selectedEpisodeNumber,
+                episodeTitle = selectedEpisodeObj?.name,
+                totalEpisodes = episodes.size.coerceAtLeast(1),
+                posterUrl = details.fullPosterUrl,
+                backdropUrl = details.fullBackdropUrl,
+                imdbId = details.imdbId,
+                releaseYear = details.firstAirDate?.take(4)
+            )
+            com.oam.zenithmovies.ui.screens.player.WatchTogetherCreateRoomDialog(
+                media = wtMedia,
+                initialPositionMs = wtStartPos,
+                isPlaying = true,
+                backdrop = modalBackdrop,
+                onStartWatchingRoom = {
+                    val playStream = (if (currentRelease?.url?.startsWith("http") == true) currentRelease else null)
+                        ?: availableReleases.firstOrNull { it.url.startsWith("http") }
+                        ?: com.oam.zenithmovies.data.provider.StreamCacheManager.get(
+                            details.id,
+                            true,
+                            selectedSeasonNumber,
+                            selectedEpisodeNumber
+                        )?.firstOrNull()
+                    launchInlineTvPlayer(
+                        selectedSeasonNumber,
+                        selectedEpisodeNumber,
+                        selectedEpisodeObj?.name,
+                        if (episodes.isNotEmpty()) episodes.size else 10,
+                        wtStartPos,
+                        playStream,
+                        null,
+                        isCurrentEpisodeUnreleased,
+                        currentReleaseDateLabel
+                    )
+                },
+                onDismiss = { showWatchTogetherCreateDialog = false }
+            )
         }
 
         if (showDownloadDialog) {

@@ -107,7 +107,7 @@ data class MovieDto(
     val popularity: Double = 0.0
 ) {
     val fullPosterUrl: String?
-        get() = posterPath?.let { "https://image.tmdb.org/t/p/w500$it" }
+        get() = posterPath?.let { "https://image.tmdb.org/t/p/w342$it" }
 
     val fullBackdropUrl: String?
         get() = backdropPath?.let { "https://image.tmdb.org/t/p/w1280$it" }
@@ -128,7 +128,7 @@ data class TvDto(
     val popularity: Double = 0.0
 ) {
     val fullPosterUrl: String?
-        get() = posterPath?.let { "https://image.tmdb.org/t/p/w500$it" }
+        get() = posterPath?.let { "https://image.tmdb.org/t/p/w342$it" }
 
     val fullBackdropUrl: String?
         get() = backdropPath?.let { "https://image.tmdb.org/t/p/w1280$it" }
@@ -535,7 +535,7 @@ data class HomeMediaItem(
     val safeOriginCountry: List<String>
         get() = originCountry.orEmpty()
     val fullPosterUrl: String?
-        get() = posterPath?.let { "https://image.tmdb.org/t/p/w500$it" }
+        get() = posterPath?.let { "https://image.tmdb.org/t/p/w342$it" }
 
     val fullBackdropUrl: String?
         get() = backdropPath?.let { "https://image.tmdb.org/t/p/w1280$it" }
