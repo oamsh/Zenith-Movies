@@ -1189,6 +1189,7 @@ class DetailsMoreMenuState {
     var expanded by mutableStateOf(false)
     var isOverlayVisible by mutableStateOf(false)
     var anchorBounds by mutableStateOf<DetailsMoreAnchorBounds?>(null)
+    var anchorCircleSizeDp by mutableStateOf(42f)
 
     fun toggle() {
         expanded = !expanded
@@ -1216,15 +1217,17 @@ fun rememberDetailsMoreMenuState(vararg keys: Any?): DetailsMoreMenuState {
 fun DetailsMoreMenuButton(
     state: DetailsMoreMenuState,
     backdrop: Backdrop,
+    buttonSize: Dp = 42.dp,
     onToggle: () -> Unit = { state.toggle() },
     modifier: Modifier = Modifier
 ) {
+    state.anchorCircleSizeDp = buttonSize.value
     LiquidGlassIconButton(
         icon = Icons.Rounded.MoreVert,
         contentDescription = if (state.expanded) "Close Menu" else "More Options",
         backdrop = backdrop,
         onClick = onToggle,
-        size = 42.dp,
+        size = buttonSize,
         iconSize = 22.dp,
         modifier = modifier
             .onGloballyPositioned { coords ->
@@ -1288,7 +1291,8 @@ fun LiquidGlassBounceDropdownOverlay(
     val rootOriginYState = remember { androidx.compose.runtime.mutableFloatStateOf(0f) }
     val rootWidthPxState = remember { androidx.compose.runtime.mutableIntStateOf(0) }
 
-    val circleSizeDp = 42f
+    val circleSizeDp = state.anchorCircleSizeDp.coerceAtLeast(36f)
+    val startCornerDp = circleSizeDp / 2f
     val targetWidthDp = 216f
     val verticalPadDp = 8f
     val rowHeightDp = 46f
@@ -1300,7 +1304,7 @@ fun LiquidGlassBounceDropdownOverlay(
     val p = morphProgress.value
     val currentWidth = (circleSizeDp + (targetWidthDp - circleSizeDp) * p).coerceAtLeast(circleSizeDp).dp
     val currentHeight = (circleSizeDp + (targetHeightDp - circleSizeDp) * p).coerceAtLeast(circleSizeDp).dp
-    val currentCorner = (21f + (22f - 21f) * p.coerceIn(0f, 1f)).dp
+    val currentCorner = (startCornerDp + (22f - startCornerDp) * p.coerceIn(0f, 1f)).dp
     val morphShape = RoundedCornerShape(currentCorner)
 
     val contentReveal = ((p - 0.22f) / 0.56f).coerceIn(0f, 1f)
@@ -1385,7 +1389,7 @@ fun LiquidGlassBounceDropdownOverlay(
                 Box(
                     modifier = Modifier
                         .align(Alignment.TopEnd)
-                        .size(42.dp)
+                        .size(circleSizeDp.dp)
                         .alpha(dotsAlpha),
                     contentAlignment = Alignment.Center
                 ) {

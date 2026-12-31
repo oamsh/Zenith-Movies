@@ -6,11 +6,13 @@ import com.oam.zenithmovies.data.repository.AppAccentMode
 import com.oam.zenithmovies.data.repository.AppThemeMode
 import com.oam.zenithmovies.data.repository.AppearancePreferencesConfig
 import com.oam.zenithmovies.data.repository.AppearancePreferencesManager
+import com.oam.zenithmovies.data.repository.BottomNavStyle
 import com.oam.zenithmovies.data.repository.GlassStylePreset
 import com.oam.zenithmovies.data.repository.PerformanceModePolicy
 import com.oam.zenithmovies.data.repository.PlayerSeekbarStyle
 import com.oam.zenithmovies.data.repository.ScrollAnimationStyle
 import com.oam.zenithmovies.ui.common.ScrollAnimationMath
+import com.oam.zenithmovies.ui.screens.main.NavBarStyleMath
 import com.oam.zenithmovies.ui.screens.main.SmartScrollBehaviorTracker
 import com.oam.zenithmovies.ui.screens.player.waveformAmplitudeAt
 import org.junit.Assert.assertEquals
@@ -366,5 +368,35 @@ class AppearancePreferencesAndThemeTest {
         )
         assertTrue(darkPrism.glassModalTint.alpha < darkMinimal.glassModalTint.alpha)
         assertTrue(darkPrism.glassSurfaceTint.alpha < darkMinimal.glassSurfaceTint.alpha)
+    }
+
+    @Test
+    fun bottomNavStyles_defaultIsLiquidGlassAndMathScalesSmoothly() {
+        val defaults = AppearancePreferencesConfig()
+        assertEquals(BottomNavStyle.LIQUID_GLASS_DOCK, defaults.navBarStyle)
+        assertEquals(BottomNavStyle.LIQUID_GLASS_DOCK, BottomNavStyle.fromId(null))
+        assertEquals(BottomNavStyle.LIQUID_GLASS_DOCK, BottomNavStyle.fromId("unknown_style"))
+        assertEquals(6, BottomNavStyle.entries.size)
+
+        BottomNavStyle.entries.forEach { style ->
+            assertEquals(style, BottomNavStyle.fromId(style.id))
+            val parsed = AppearancePreferencesManager.parseConfig(
+                immersiveStickyScroll = false,
+                navBarStyleId = style.id
+            )
+            assertEquals(style, parsed.navBarStyle)
+        }
+
+        // Orbital Halo focus & ripple magnification curve
+        assertEquals(1.0f, NavBarStyleMath.orbitFocusWeight(2.0f, 2), 0.0001f)
+        assertEquals(0.5f, NavBarStyleMath.orbitFocusWeight(1.5f, 2), 0.0001f)
+        assertEquals(0.0f, NavBarStyleMath.orbitFocusWeight(0.8f, 2), 0.0001f)
+        assertEquals(1.15f, NavBarStyleMath.orbitRippleScale(2.0f, 2), 0.0001f)
+        assertEquals(0.90f, NavBarStyleMath.orbitRippleScale(0.0f, 2), 0.0001f)
+
+        // Aurora Capsule weight expansion leaves comfortable room for labels in 5-tab & 6-tab docks
+        assertTrue(NavBarStyleMath.auroraCapsuleWeight(isSelected = true, tabCount = 6) > 2.0f)
+        assertTrue(NavBarStyleMath.auroraCapsuleWeight(isSelected = true, tabCount = 5) > 2.0f)
+        assertEquals(1.0f, NavBarStyleMath.auroraCapsuleWeight(isSelected = false, tabCount = 6), 0.0001f)
     }
 }

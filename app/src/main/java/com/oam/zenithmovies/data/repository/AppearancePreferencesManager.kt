@@ -107,6 +107,55 @@ enum class PlayerSeekbarStyle(
     }
 }
 
+enum class BottomNavStyle(
+    val id: String,
+    val displayName: String,
+    val shortLabel: String,
+    val tagline: String
+) {
+    LIQUID_GLASS_DOCK(
+        id = "liquid_glass_dock",
+        displayName = "Liquid Glass Dock",
+        shortLabel = "Liquid Glass",
+        tagline = "Refractive floating dock with draggable optical glass droplet"
+    ),
+    AURORA_CAPSULE(
+        id = "aurora_capsule",
+        displayName = "Aurora Capsule",
+        shortLabel = "Capsule",
+        tagline = "Selected tab expands into a glowing gradient pill revealing its label"
+    ),
+    SPATIAL_TILES(
+        id = "spatial_tiles",
+        displayName = "Spatial Glass Tiles",
+        shortLabel = "Spatial Tiles",
+        tagline = "Detached frosted tiles lift, tilt & glow independently per tab"
+    ),
+    CYBER_BEAM(
+        id = "cyber_beam",
+        displayName = "Spotlight Beam",
+        shortLabel = "Spotlight",
+        tagline = "Cinema dock with a gliding laser rail and downward spotlight glow"
+    ),
+    ORBIT_BAR(
+        id = "orbit_bar",
+        displayName = "Orbital Halo",
+        shortLabel = "Orbit",
+        tagline = "Floating glass strip with rotating orbital rings & magnetic scaling"
+    ),
+    MATERIAL_CLASSIC(
+        id = "material_classic",
+        displayName = "Classic Material",
+        shortLabel = "Material",
+        tagline = "Clean full-width Android Material 3 bar with active indicator pill"
+    );
+
+    companion object {
+        fun fromId(id: String?): BottomNavStyle =
+            entries.firstOrNull { it.id.equals(id, ignoreCase = true) } ?: LIQUID_GLASS_DOCK
+    }
+}
+
 enum class ScrollAnimationStyle(
     val id: String,
     val displayName: String,
@@ -225,6 +274,7 @@ data class AppearancePreferencesConfig(
     val themeMode: AppThemeMode = AppThemeMode.DARK,
     val immersiveStickyScroll: Boolean = false,
     val seekbarStyle: PlayerSeekbarStyle = PlayerSeekbarStyle.ZENITH_GLOW,
+    val navBarStyle: BottomNavStyle = BottomNavStyle.LIQUID_GLASS_DOCK,
     val accentMode: AppAccentMode = AppAccentMode.DEFAULT_RED,
     val customAccentArgb: Int = MaterialYouAccentResolver.DEFAULT_RED_ARGB,
     val liquidGlassEnabled: Boolean = true,
@@ -265,6 +315,7 @@ class AppearancePreferencesManager private constructor(context: Context) {
             themeModeId = prefs.getString(KEY_THEME_MODE, AppThemeMode.DARK.id),
             immersiveStickyScroll = prefs.getBoolean(KEY_IMMERSIVE_SCROLL, false),
             seekbarStyleId = prefs.getString(KEY_SEEKBAR_STYLE, PlayerSeekbarStyle.ZENITH_GLOW.id),
+            navBarStyleId = prefs.getString(KEY_NAV_BAR_STYLE, BottomNavStyle.LIQUID_GLASS_DOCK.id),
             accentModeId = prefs.getString(KEY_ACCENT_MODE, AppAccentMode.DEFAULT_RED.id),
             customAccentArgb = prefs.getInt(KEY_CUSTOM_ACCENT_ARGB, MaterialYouAccentResolver.DEFAULT_RED_ARGB),
             liquidGlassEnabled = prefs.getBoolean(KEY_LIQUID_GLASS_ENABLED, true),
@@ -298,6 +349,11 @@ class AppearancePreferencesManager private constructor(context: Context) {
     fun setSeekbarStyle(style: PlayerSeekbarStyle) {
         prefs.edit().putString(KEY_SEEKBAR_STYLE, style.id).apply()
         _configFlow.value = _configFlow.value.copy(seekbarStyle = style)
+    }
+
+    fun setNavBarStyle(style: BottomNavStyle) {
+        prefs.edit().putString(KEY_NAV_BAR_STYLE, style.id).apply()
+        _configFlow.value = _configFlow.value.copy(navBarStyle = style)
     }
 
     fun setAccentMode(mode: AppAccentMode) {
@@ -428,6 +484,7 @@ class AppearancePreferencesManager private constructor(context: Context) {
         private const val KEY_THEME_MODE = "app_theme_mode"
         private const val KEY_IMMERSIVE_SCROLL = "immersive_sticky_scroll"
         private const val KEY_SEEKBAR_STYLE = "player_seekbar_style"
+        private const val KEY_NAV_BAR_STYLE = "bottom_nav_bar_style"
         private const val KEY_ACCENT_MODE = "app_accent_mode"
         private const val KEY_CUSTOM_ACCENT_ARGB = "app_custom_accent_argb"
         private const val KEY_LIQUID_GLASS_ENABLED = "liquid_glass_enabled"
@@ -458,6 +515,7 @@ class AppearancePreferencesManager private constructor(context: Context) {
         fun parseConfig(
             immersiveStickyScroll: Boolean,
             seekbarStyleId: String? = null,
+            navBarStyleId: String? = null,
             accentModeId: String? = null,
             customAccentArgb: Int = MaterialYouAccentResolver.DEFAULT_RED_ARGB,
             liquidGlassEnabled: Boolean = true,
@@ -485,6 +543,7 @@ class AppearancePreferencesManager private constructor(context: Context) {
                 themeMode = AppThemeMode.fromId(themeModeId),
                 immersiveStickyScroll = immersiveStickyScroll,
                 seekbarStyle = PlayerSeekbarStyle.fromId(seekbarStyleId),
+                navBarStyle = BottomNavStyle.fromId(navBarStyleId),
                 accentMode = AppAccentMode.fromId(accentModeId),
                 customAccentArgb = customAccentArgb or (0xFF shl 24),
                 liquidGlassEnabled = liquidGlassEnabled,

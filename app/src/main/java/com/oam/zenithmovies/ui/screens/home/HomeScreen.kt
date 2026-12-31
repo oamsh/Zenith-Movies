@@ -208,6 +208,7 @@ fun HomeScreen(
     val lazyListState = rememberLazyListState()
     var isSearchBarVisible by remember { mutableStateOf(true) }
     var showWatchTogetherEntryDialog by remember { mutableStateOf(false) }
+    val homeMoreMenuState = com.oam.zenithmovies.ui.common.rememberDetailsMoreMenuState()
 
     val context = LocalContext.current
     val watchTogetherManager = remember(context) {
@@ -1270,88 +1271,20 @@ fun HomeScreen(
                 }
             }
 
-            Box(
-                modifier = Modifier
-                    .size(48.dp)
-                    .liquidGlassSurface(
-                        backdrop = homeContentBackdrop,
-                        shape = RoundedCornerShape(24.dp),
-                        blurRadius = 16.dp,
-                        refractionHeight = 10.dp,
-                        refractionAmount = 22.dp,
-                        surfaceTint = zenithColors.glassSurfaceTint,
-                        fallbackTint = zenithColors.glassFallbackTint,
-                        highlightAlpha = if (zenithColors.isDark) 0.65f else 0.52f,
-                        shadowRadius = if (zenithColors.isDark) 16.dp else 10.dp,
-                        shadowAlpha = if (zenithColors.isDark) 0.45f else 0.14f,
-                        innerShadowColor = if (zenithColors.isDark) Color.White.copy(alpha = 0.14f) else Color.White.copy(alpha = 0.55f)
-                    )
-                    .then(
-                        if (zenithColors.isDark) Modifier
-                        else Modifier.border(0.85.dp, zenithColors.cardBorder.copy(alpha = 0.75f), RoundedCornerShape(24.dp))
-                    )
-                    .clip(RoundedCornerShape(24.dp))
-                    .clickable {
-                        ZenithHaptics.click(context)
-                        viewModel.clearSearch()
-                        showWatchTogetherEntryDialog = true
-                    },
-                contentAlignment = Alignment.Center
-            ) {
-                Box {
-                    Icon(
-                        imageVector = Icons.Rounded.Groups,
-                        contentDescription = "Watch Together",
-                        tint = if (wtRoomState.isActive) Color(0xFF34D399) else zenithColors.textPrimary,
-                        modifier = Modifier.size(21.dp)
-                    )
-                    if (wtRoomState.isActive) {
-                        Box(
-                            modifier = Modifier
-                                .align(Alignment.TopEnd)
-                                .size(7.dp)
-                                .clip(CircleShape)
-                                .background(Color(0xFF34D399))
-                        )
-                    }
-                }
-            }
-
-            Box(
-                modifier = Modifier
-                    .size(48.dp)
-                    .liquidGlassSurface(
-                        backdrop = homeContentBackdrop,
-                        shape = RoundedCornerShape(24.dp),
-                        blurRadius = 16.dp,
-                        refractionHeight = 10.dp,
-                        refractionAmount = 22.dp,
-                        surfaceTint = zenithColors.glassSurfaceTint,
-                        fallbackTint = zenithColors.glassFallbackTint,
-                        highlightAlpha = if (zenithColors.isDark) 0.65f else 0.52f,
-                        shadowRadius = if (zenithColors.isDark) 16.dp else 10.dp,
-                        shadowAlpha = if (zenithColors.isDark) 0.45f else 0.14f,
-                        innerShadowColor = if (zenithColors.isDark) Color.White.copy(alpha = 0.14f) else Color.White.copy(alpha = 0.55f)
-                    )
-                    .then(
-                        if (zenithColors.isDark) Modifier
-                        else Modifier.border(0.85.dp, zenithColors.cardBorder.copy(alpha = 0.75f), RoundedCornerShape(24.dp))
-                    )
-                    .clip(RoundedCornerShape(24.dp))
-                    .clickable {
-                        ZenithHaptics.click(context)
-                        viewModel.clearSearch()
-                        onOpenAssistant()
-                    },
-                contentAlignment = Alignment.Center
-            ) {
-                Icon(
-                    imageVector = Icons.Default.AutoAwesome,
-                    contentDescription = "Zenith Assistant",
-                    tint = accentColor,
-                    modifier = Modifier.size(20.dp)
+            com.oam.zenithmovies.ui.common.DetailsMoreMenuButton(
+                state = homeMoreMenuState,
+                backdrop = homeContentBackdrop,
+                buttonSize = 48.dp,
+                onToggle = {
+                    ZenithHaptics.click(context)
+                    viewModel.clearSearch()
+                    homeMoreMenuState.toggle()
+                },
+                modifier = Modifier.then(
+                    if (zenithColors.isDark) Modifier
+                    else Modifier.border(0.85.dp, zenithColors.cardBorder.copy(alpha = 0.75f), CircleShape)
                 )
-            }
+            )
             }
 
             // Real-time Global Search Results Overlay (Frosted Liquid Glass Card)
@@ -1568,6 +1501,32 @@ fun HomeScreen(
                 }
             )
         }
+
+        com.oam.zenithmovies.ui.common.LiquidGlassBounceDropdownOverlay(
+            state = homeMoreMenuState,
+            backdrop = homeContentBackdrop,
+            items = listOf(
+                com.oam.zenithmovies.ui.common.DetailsMoreActionItem(
+                    id = "watch_together",
+                    title = "Watch Together",
+                    icon = Icons.Rounded.Groups,
+                    badgeText = if (wtRoomState.isActive) wtRoomState.displayCode else null,
+                    onClick = {
+                        homeMoreMenuState.dismiss()
+                        showWatchTogetherEntryDialog = true
+                    }
+                ),
+                com.oam.zenithmovies.ui.common.DetailsMoreActionItem(
+                    id = "zenith_assistant",
+                    title = "Zenith Assistant",
+                    icon = Icons.Default.AutoAwesome,
+                    onClick = {
+                        homeMoreMenuState.dismiss()
+                        onOpenAssistant()
+                    }
+                )
+            )
+        )
 
         if (showWatchTogetherEntryDialog) {
             com.oam.zenithmovies.ui.screens.player.WatchTogetherEntryDialog(

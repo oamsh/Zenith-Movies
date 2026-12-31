@@ -53,6 +53,7 @@ data class BackupAppearanceSettings(
     val themeModeId: String? = null,
     val immersiveStickyScroll: Boolean = false,
     val seekbarStyleId: String? = null,
+    val navBarStyleId: String? = null,
     val accentModeId: String? = null,
     val customAccentArgb: Int? = null,
     val liquidGlassEnabled: Boolean? = null,
@@ -272,6 +273,7 @@ class UserDataSyncManager private constructor(context: Context) {
                 themeModeId = appearanceConfig.themeMode.id,
                 immersiveStickyScroll = appearanceConfig.immersiveStickyScroll,
                 seekbarStyleId = appearanceConfig.seekbarStyle.id,
+                navBarStyleId = appearanceConfig.navBarStyle.id,
                 accentModeId = appearanceConfig.accentMode.id,
                 customAccentArgb = appearanceConfig.customAccentArgb,
                 liquidGlassEnabled = appearanceConfig.liquidGlassEnabled,
@@ -386,6 +388,9 @@ class UserDataSyncManager private constructor(context: Context) {
                     appearanceMgr.setImmersiveStickyScroll(ap.immersiveStickyScroll)
                     ap.seekbarStyleId?.let { styleId ->
                         appearanceMgr.setSeekbarStyle(PlayerSeekbarStyle.fromId(styleId))
+                    }
+                    ap.navBarStyleId?.let { styleId ->
+                        appearanceMgr.setNavBarStyle(BottomNavStyle.fromId(styleId))
                     }
                     ap.customAccentArgb?.let { argb ->
                         appearanceMgr.setCustomAccentArgb(argb)

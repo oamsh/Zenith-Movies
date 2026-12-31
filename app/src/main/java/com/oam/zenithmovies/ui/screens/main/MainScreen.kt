@@ -709,6 +709,14 @@ fun MainScreen() {
             !isHomeSwitchScrollHidden &&
             showBottomNavBar
 
+        val homePillBottomPadding by androidx.compose.animation.core.animateDpAsState(
+            targetValue = when (appearanceConfig.navBarStyle) {
+                com.oam.zenithmovies.data.repository.BottomNavStyle.MATERIAL_CLASSIC -> 80.dp
+                else -> 86.dp
+            },
+            label = "HomeModePillBottomPadding"
+        )
+
         AnimatedVisibility(
             visible = showHomeModePill,
             enter = slideInVertically(
@@ -722,7 +730,7 @@ fun MainScreen() {
             modifier = Modifier
                 .align(Alignment.BottomEnd)
                 .windowInsetsPadding(WindowInsets.navigationBars)
-                .padding(end = 18.dp, bottom = 86.dp)
+                .padding(end = 18.dp, bottom = homePillBottomPadding)
         ) {
             HomeModeSwitchFloatingPill(
                 isInOttMode = isInOttMode,
@@ -767,7 +775,8 @@ fun MainScreen() {
                     detailStack.clear()
                     selectedTab = tab
                 },
-                tabs = visibleTabs
+                tabs = visibleTabs,
+                style = appearanceConfig.navBarStyle
             )
         }
 

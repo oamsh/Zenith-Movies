@@ -1,6 +1,10 @@
 package com.oam.zenithmovies.data.livetv
 
 import android.content.Context
+import android.os.Build
+import com.google.gson.Gson
+import com.google.gson.reflect.TypeToken
+import com.oam.zenithmovies.BuildConfig
 import com.oam.zenithmovies.core.network.AntiCensorshipDns
 import com.oam.zenithmovies.core.network.NetworkClient
 import kotlinx.coroutines.CancellationException
@@ -57,67 +61,24 @@ object LiveTvRepository {
     private fun JSONObject.optStr(key: String): String? =
         if (isNull(key)) null else optString(key, "").takeIf { it.isNotEmpty() }
 
-    private fun serializeChannels(channels: List<LiveChannel>): String {
-        val arr = JSONArray()
-        for (ch in channels) {
-            val o = JSONObject()
-            o.put("id", ch.id)
-            o.put("name", ch.name)
-            if (ch.logo != null) o.put("logo", ch.logo)
-            o.put("category", ch.category)
-            o.put("streamUrl", ch.streamUrl)
-            if (ch.isJioTv) o.put("isJioTv", true)
-            if (ch.directKeyId != null) o.put("directKeyId", ch.directKeyId)
-            if (ch.directKey != null) o.put("directKey", ch.directKey)
-            if (ch.directCookie != null) o.put("directCookie", ch.directCookie)
-            if (ch.isDirectWorker) o.put("isDirectWorker", true)
-            if (!ch.headers.isNullOrEmpty()) {
-                val hObj = JSONObject()
-                for ((k, v) in ch.headers) hObj.put(k, v)
-                o.put("headers", hObj)
-            }
-            arr.put(o)
-        }
-        return arr.toString()
-    }
+    private val cacheGson = Gson()
+    private val channelsListType = object : TypeToken<List<LiveChannel>>() {}.type
+
+    private fun serializeChannels(channels: List<LiveChannel>): String =
+        cacheGson.toJson(channels)
 
     internal fun parseChannelsJson(json: String): List<LiveChannel> {
         if (json.isBlank()) return emptyList()
-        val arr = JSONArray(json)
-        val out = ArrayList<LiveChannel>(arr.length())
-        for (i in 0 until arr.length()) {
-            val o = arr.optJSONObject(i) ?: continue
-            val id = o.optStr("id") ?: ""
-            val name = o.optStr("name") ?: continue
-            val streamUrl = o.optStr("streamUrl") ?: continue
-            val headersObj = o.optJSONObject("headers")
-            val headers = if (headersObj != null && headersObj.length() > 0) {
-                val map = LinkedHashMap<String, String>(headersObj.length())
-                val keys = headersObj.keys()
-                while (keys.hasNext()) {
-                    val k = keys.next()
-                    val v = headersObj.optStr(k)
-                    if (v != null) map[k] = v
-                }
-                map.takeIf { it.isNotEmpty() }
-            } else null
-            out.add(
-                LiveChannel(
-                    id = id,
-                    name = name,
-                    logo = o.optStr("logo"),
-                    category = o.optStr("category") ?: "General",
-                    streamUrl = streamUrl,
-                    isJioTv = o.optBoolean("isJioTv", false),
-                    directKeyId = o.optStr("directKeyId"),
-                    directKey = o.optStr("directKey"),
-                    directCookie = o.optStr("directCookie"),
-                    isDirectWorker = o.optBoolean("isDirectWorker", false),
-                    headers = headers
-                )
+        val raw: List<LiveChannel> = runCatching {
+            cacheGson.fromJson<List<LiveChannel>>(json, channelsListType)
+        }.getOrNull() ?: return emptyList()
+        return raw.mapNotNull { ch ->
+            if (ch.name.isNullOrBlank() || ch.streamUrl.isNullOrBlank()) null
+            else ch.copy(
+                id = ch.id.orEmpty(),
+                category = ch.category.ifBlank { "General" }
             )
         }
-        return out
     }
 
     private fun parseManishWorkerChannels(json: String): List<ManishWorkerChannelItem> {
@@ -208,8 +169,35 @@ object LiveTvRepository {
     internal val cachedChannelsByCountry = ConcurrentHashMap<String, List<LiveChannel>>()
     internal val channelsMemoryFetchTime = ConcurrentHashMap<String, Long>()
 
+    @Volatile
+    internal var cacheVersionCodeOverrideForTest: Int? = null
+
+    @Volatile
+    internal var appUpdateTimeOverrideForTest: Long? = null
+
+    private fun activeCacheVersionCode(): Int = cacheVersionCodeOverrideForTest ?: BuildConfig.VERSION_CODE
+
+    internal fun resolveAppLastUpdateTimeMs(context: Context): Long {
+        appUpdateTimeOverrideForTest?.let { return it }
+        return runCatching {
+            val pm = context.packageManager
+            val info = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                pm.getPackageInfo(
+                    context.packageName,
+                    android.content.pm.PackageManager.PackageInfoFlags.of(0)
+                )
+            } else {
+                @Suppress("DEPRECATION")
+                pm.getPackageInfo(context.packageName, 0)
+            }
+            info.lastUpdateTime
+        }.getOrDefault(0L)
+    }
+
     internal fun resetForTest() {
         httpClientOverrideForTest = null
+        cacheVersionCodeOverrideForTest = null
+        appUpdateTimeOverrideForTest = null
         clearMemoryCaches()
         fallbackKeysCache = null
         cachedCountries = null
@@ -231,19 +219,60 @@ object LiveTvRepository {
         val isFresh: Boolean
     )
 
-    private fun getChannelsCacheFile(context: Context, countryCode: String): File =
-        File(context.cacheDir, "zenith_livetv_cache_v2_${countryCode.lowercase()}.json")
+    internal fun isIncompleteChannelCache(countryCode: String, channels: List<LiveChannel>): Boolean {
+        if (channels.isEmpty()) return true
+        if (countryCode.equals("IN_GEO", ignoreCase = true)) {
+            return channels.none { it.isJioTv } || channels.size < 120
+        }
+        return false
+    }
+
+    internal fun getChannelsCacheFile(context: Context, countryCode: String): File =
+        File(
+            context.cacheDir,
+            "zenith_livetv_cache_v3_b${activeCacheVersionCode()}_${countryCode.lowercase()}.json"
+        )
+
+    private fun pruneLegacyChannelCacheFiles(cacheDir: File?, activePrefix: String) {
+        if (cacheDir == null || !cacheDir.isDirectory) return
+        cacheDir.listFiles()?.forEach { f ->
+            if (f.isFile &&
+                f.name.startsWith("zenith_livetv_cache_") &&
+                !f.name.startsWith(activePrefix)
+            ) {
+                runCatching { f.delete() }
+            }
+        }
+    }
 
     internal fun getCachedChannels(context: Context, countryCode: String): CachedChannelsResult {
         val now = System.currentTimeMillis()
+        val appUpdateMs = resolveAppLastUpdateTimeMs(context)
+        val activePrefix = "zenith_livetv_cache_v3_b${activeCacheVersionCode()}_"
+        pruneLegacyChannelCacheFiles(context.cacheDir, activePrefix)
+
         val memList = cachedChannelsByCountry[countryCode]
         val memTime = channelsMemoryFetchTime[countryCode] ?: 0L
-        if (!memList.isNullOrEmpty() && (now - memTime) <= CHANNELS_CACHE_EXPIRY_MS) {
+        val memPreUpdate = appUpdateMs > 0L && memTime < appUpdateMs
+        if (memPreUpdate) {
+            cachedChannelsByCountry.remove(countryCode)
+            channelsMemoryFetchTime.remove(countryCode)
+        } else if (!memList.isNullOrEmpty() &&
+            memTime > 0L &&
+            (now - memTime) <= CHANNELS_CACHE_EXPIRY_MS &&
+            !isIncompleteChannelCache(countryCode, memList)
+        ) {
             return CachedChannelsResult(memList, isFresh = true)
         }
 
         val file = getChannelsCacheFile(context, countryCode)
         if (!file.exists() || file.length() == 0L) {
+            return CachedChannelsResult(emptyList(), isFresh = false)
+        }
+        val fileTime = file.lastModified()
+        // Any cache written before the latest APK install/update is invalidated automatically
+        if (appUpdateMs > 0L && fileTime < appUpdateMs) {
+            runCatching { file.delete() }
             return CachedChannelsResult(emptyList(), isFresh = false)
         }
         return try {
@@ -252,8 +281,8 @@ object LiveTvRepository {
             if (parsed.isEmpty()) {
                 CachedChannelsResult(emptyList(), isFresh = false)
             } else {
-                val fileTime = file.lastModified()
-                val fresh = fileTime > 0L && (now - fileTime) <= CHANNELS_CACHE_EXPIRY_MS
+                val complete = !isIncompleteChannelCache(countryCode, parsed)
+                val fresh = complete && fileTime > 0L && (now - fileTime) <= CHANNELS_CACHE_EXPIRY_MS
                 cachedChannelsByCountry[countryCode] = parsed
                 channelsMemoryFetchTime[countryCode] = if (fresh) fileTime else 0L
                 CachedChannelsResult(parsed, isFresh = fresh)
@@ -265,10 +294,20 @@ object LiveTvRepository {
 
     internal fun saveChannelsToCache(context: Context, countryCode: String, channels: List<LiveChannel>) {
         if (channels.isEmpty()) return
-        val now = System.currentTimeMillis()
+        val complete = !isIncompleteChannelCache(countryCode, channels)
+        if (!complete) {
+            // Keep visible in memory for current render only, without marking fresh on disk
+            cachedChannelsByCountry[countryCode] = channels
+            channelsMemoryFetchTime[countryCode] = 0L
+            return
+        }
+        val appUpdateMs = resolveAppLastUpdateTimeMs(context)
+        val now = maxOf(System.currentTimeMillis(), if (appUpdateMs > 0L) appUpdateMs + 1L else 0L)
         cachedChannelsByCountry[countryCode] = channels
         channelsMemoryFetchTime[countryCode] = now
         try {
+            val activePrefix = "zenith_livetv_cache_v3_b${activeCacheVersionCode()}_"
+            pruneLegacyChannelCacheFiles(context.cacheDir, activePrefix)
             val file = getChannelsCacheFile(context, countryCode)
             val tmp = File(file.parentFile, "${file.name}.tmp")
             tmp.writeText(serializeChannels(channels))

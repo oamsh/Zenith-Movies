@@ -261,7 +261,7 @@ class WatchTogetherManager private constructor(context: Context) {
                 ),
                 unreadChatCount = 0,
                 latestReaction = null,
-                syncBannerText = "Room ${generated.displayCode} Ready"
+                syncBannerText = null
             )
 
             val transport = createTransport(generated.normalizedCode, relay)
@@ -275,6 +275,7 @@ class WatchTogetherManager private constructor(context: Context) {
                     statusDetail = "Live • ${relay.endpointLabel}",
                     errorMessage = null
                 )
+                showSyncBanner("Room ${generated.displayCode} Ready")
                 publishStateSnapshot(
                     posMs = initialPositionMs.coerceAtLeast(0L),
                     isPlaying = isPlaying,
@@ -340,7 +341,7 @@ class WatchTogetherManager private constructor(context: Context) {
             ),
             unreadChatCount = 0,
             latestReaction = null,
-            syncBannerText = "Joining ${parsed.displayCode}..."
+            syncBannerText = null
         )
 
         val transport = createTransport(parsed.normalizedCode, parsed.relay)
@@ -394,6 +395,7 @@ class WatchTogetherManager private constructor(context: Context) {
         _uiState.value = _uiState.value.copy(
             statusDetail = "Synced • ${parsed.relay.endpointLabel}"
         )
+        showSyncBanner("Connected • ${discoveredMedia.cleanTitle}")
         startGuestKeepAliveJob(parsed.relay)
         return Result.success(discoveredMedia)
     }
@@ -605,7 +607,15 @@ class WatchTogetherManager private constructor(context: Context) {
             text = text,
             isSystem = false
         )
-        _uiState.value = cur.copy(chatMessages = (cur.chatMessages + chatItem).takeLast(60))
+        val pureEmoji = isPureShortEmoji(text)
+        _uiState.value = cur.copy(
+            chatMessages = (cur.chatMessages + chatItem).takeLast(60),
+            latestReaction = if (pureEmoji) {
+                WatchTogetherReaction(id = actionId, emoji = text, senderName = cur.localDisplayName)
+            } else {
+                cur.latestReaction
+            }
+        )
         activeTransport?.publish(
             WatchTogetherWireMessage(
                 kind = "chat",
@@ -901,9 +911,19 @@ class WatchTogetherManager private constructor(context: Context) {
                         isSystem = false,
                         timestampMs = msg.sentWallMs.takeIf { it > 0L } ?: System.currentTimeMillis()
                     )
+                    val pureEmoji = !isReplay && isPureShortEmoji(body)
                     _uiState.value = _uiState.value.copy(
                         chatMessages = (_uiState.value.chatMessages + item).takeLast(60),
-                        unreadChatCount = _uiState.value.unreadChatCount + if (isReplay) 0 else 1
+                        unreadChatCount = _uiState.value.unreadChatCount + if (isReplay) 0 else 1,
+                        latestReaction = if (pureEmoji) {
+                            WatchTogetherReaction(
+                                id = item.id,
+                                emoji = body,
+                                senderName = item.senderName
+                            )
+                        } else {
+                            _uiState.value.latestReaction
+                        }
                     )
                 }
             }
@@ -1128,6 +1148,12 @@ class WatchTogetherManager private constructor(context: Context) {
     }
 
     private fun newActionId(): String = UUID.randomUUID().toString().replace("-", "").take(10)
+
+    private fun isPureShortEmoji(text: String): Boolean {
+        val trimmed = text.trim()
+        if (trimmed.isEmpty() || trimmed.length > 12) return false
+        return trimmed.none { it.isLetterOrDigit() || it.isWhitespace() }
+    }
 
     private fun formatCompactMs(ms: Long): String {
         val totalSec = (ms / 1000L).coerceAtLeast(0L)

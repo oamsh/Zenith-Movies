@@ -4,6 +4,7 @@ import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
+import android.content.res.Configuration
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.FastOutSlowInEasing
@@ -26,6 +27,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -78,12 +80,15 @@ import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardCapitalization
+import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntOffset
@@ -106,7 +111,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlin.math.roundToInt
 
-private val ReactionOptions = listOf("🔥", "😂", "😮", "😱", "❤️", "👏")
+private val ReactionOptions = listOf("🔥", "😂", "😮", "😱", "❤️", "👏", "👍")
 
 internal fun launchWatchTogetherPlayerActivity(
     context: Context,
@@ -971,14 +976,37 @@ fun WatchTogetherSheetDialog(
         return
     }
 
+    val isLandscape = LocalConfiguration.current.orientation == Configuration.ORIENTATION_LANDSCAPE
     val isDark = zenithColors.isDark
     val modalTextPrimary = if (isDark) Color.White else zenithColors.textPrimary
-    val modalTextSecondary = if (isDark) Color(0xFFA8A8BD) else zenithColors.textSecondary
-    val fieldBg = if (isDark) Color.White.copy(alpha = 0.08f) else zenithColors.surfaceVariant
+    val modalTextSecondary = if (isDark) Color(0xFFB4B4C8) else zenithColors.textSecondary
+    val chatContainerBg = if (isDark) Color(0xFF0E1018).copy(alpha = 0.78f) else zenithColors.surfaceVariant.copy(alpha = 0.92f)
+    val fieldBg = if (isDark) Color(0xFF1A1D29).copy(alpha = 0.86f) else zenithColors.surfaceVariant
     val fieldBorder = if (isDark) Color.White.copy(alpha = 0.16f) else zenithColors.cardBorder
 
-    var chatInput by remember { mutableStateOf("") }
+    var chatFieldValue by remember { mutableStateOf(TextFieldValue("")) }
     val chatListState = rememberLazyListState()
+
+    fun sendCurrentChatMessage() {
+        val trimmed = chatFieldValue.text.trim()
+        if (trimmed.isNotEmpty()) {
+            ZenithHaptics.tick(context)
+            wtManager.sendChatMessage(trimmed)
+            chatFieldValue = TextFieldValue("")
+        }
+    }
+
+    fun appendEmojiToInput(emoji: String) {
+        ZenithHaptics.tick(context)
+        val currentText = chatFieldValue.text
+        val selStart = chatFieldValue.selection.start.coerceIn(0, currentText.length)
+        val selEnd = chatFieldValue.selection.end.coerceIn(0, currentText.length)
+        val minIdx = minOf(selStart, selEnd)
+        val maxIdx = maxOf(selStart, selEnd)
+        val updated = (currentText.substring(0, minIdx) + emoji + currentText.substring(maxIdx)).take(240)
+        val nextCursor = (minIdx + emoji.length).coerceAtMost(updated.length)
+        chatFieldValue = TextFieldValue(text = updated, selection = TextRange(nextCursor))
+    }
 
     LaunchedEffect(roomState.chatMessages.size) {
         if (roomState.chatMessages.isNotEmpty()) {
@@ -995,77 +1023,27 @@ fun WatchTogetherSheetDialog(
         WatchTogetherConnectionStatus.IDLE -> Color(0xFF9CA3AF)
     }
 
-    LiquidGlassModalOverlay(
-        backdrop = backdrop,
-        onDismiss = onDismiss,
-        cardModifier = playerOptionDialogCardModifier()
-    ) { innerBackdrop ->
+    @Composable
+    fun ChatPanelContent(
+        innerBackdrop: LayerBackdrop,
+        showCloseInHeader: Boolean,
+        modifier: Modifier = Modifier
+    ) {
         Column(
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(horizontal = 16.dp, vertical = 12.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp)
+            modifier = modifier,
+            verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            // Header
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
+            if (showCloseInHeader) {
                 Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    modifier = Modifier.weight(1f)
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Box(
-                        modifier = Modifier
-                            .size(9.dp)
-                            .clip(CircleShape)
-                            .background(statusDotColor)
-                    )
                     Text(
-                        text = roomState.displayCode,
+                        text = "Party Chat",
                         color = modalTextPrimary,
-                        fontSize = 17.sp,
-                        fontWeight = FontWeight.ExtraBold,
-                        fontFamily = FontFamily.Monospace
-                    )
-                    Surface(
-                        shape = RoundedCornerShape(999.dp),
-                        color = zenithColors.accent.copy(alpha = 0.2f)
-                    ) {
-                        Text(
-                            text = "${roomState.participantCount} online",
-                            color = zenithColors.accent,
-                            fontSize = 11.sp,
-                            fontWeight = FontWeight.Bold,
-                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
-                        )
-                    }
-                }
-
-                Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
-                    LiquidGlassIconButton(
-                        icon = Icons.Rounded.ContentCopy,
-                        contentDescription = "Copy Code",
-                        backdrop = innerBackdrop,
-                        onClick = {
-                            ZenithHaptics.tick(context)
-                            copyRoomCodeToClipboard(context, roomState.displayCode)
-                        },
-                        size = 32.dp,
-                        iconSize = 16.dp
-                    )
-                    LiquidGlassIconButton(
-                        icon = Icons.Rounded.Share,
-                        contentDescription = "Share",
-                        backdrop = innerBackdrop,
-                        onClick = {
-                            ZenithHaptics.click(context)
-                            shareWatchTogetherInvite(context, roomState)
-                        },
-                        size = 32.dp,
-                        iconSize = 16.dp
+                        fontSize = 15.5.sp,
+                        fontWeight = FontWeight.Bold
                     )
                     LiquidGlassIconButton(
                         icon = Icons.Rounded.Close,
@@ -1073,98 +1051,29 @@ fun WatchTogetherSheetDialog(
                         backdrop = innerBackdrop,
                         onClick = onDismiss,
                         size = 32.dp,
-                        iconSize = 16.dp
+                        iconSize = 17.dp
                     )
                 }
             }
 
-            // Active Participants Row
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .horizontalScroll(rememberScrollState()),
-                horizontalArrangement = Arrangement.spacedBy(6.dp)
-            ) {
-                roomState.peers.forEach { peer ->
-                    val isSelf = peer.peerId == roomState.localPeerId
-                    Surface(
-                        shape = RoundedCornerShape(999.dp),
-                        color = if (peer.isHost) zenithColors.accent.copy(alpha = 0.16f) else fieldBg,
-                        border = BorderStroke(
-                            0.8.dp,
-                            if (peer.isHost) zenithColors.accent.copy(alpha = 0.45f) else fieldBorder
-                        )
-                    ) {
-                        Row(
-                            modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(4.dp)
-                        ) {
-                            Icon(
-                                imageVector = Icons.Rounded.Person,
-                                contentDescription = null,
-                                tint = if (peer.isHost) zenithColors.accent else modalTextSecondary,
-                                modifier = Modifier.size(13.dp)
-                            )
-                            Text(
-                                text = buildString {
-                                    append(peer.displayName)
-                                    if (isSelf) append(" (You)")
-                                    if (peer.isHost) append(" • Host")
-                                },
-                                color = modalTextPrimary,
-                                fontSize = 11.5.sp,
-                                fontWeight = if (peer.isHost || isSelf) FontWeight.SemiBold else FontWeight.Normal
-                            )
-                        }
-                    }
-                }
-            }
-
-            // Quick Emoji Reactions Bar
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .horizontalScroll(rememberScrollState()),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                ReactionOptions.forEach { emoji ->
-                    Surface(
-                        shape = RoundedCornerShape(12.dp),
-                        color = fieldBg,
-                        border = BorderStroke(0.8.dp, fieldBorder),
-                        modifier = Modifier.clickable {
-                            ZenithHaptics.tick(context)
-                            wtManager.sendReaction(emoji)
-                        }
-                    ) {
-                        Text(
-                            text = emoji,
-                            fontSize = 18.sp,
-                            modifier = Modifier.padding(horizontal = 11.dp, vertical = 5.dp)
-                        )
-                    }
-                }
-            }
-
-            // Live Chat List
+            // Priority Chat Log — spacious, crisp contrast, takes full remaining space
             LazyColumn(
                 state = chatListState,
                 modifier = Modifier
                     .weight(1f)
                     .fillMaxWidth()
-                    .clip(RoundedCornerShape(14.dp))
-                    .background(fieldBg)
-                    .border(0.8.dp, fieldBorder, RoundedCornerShape(14.dp))
-                    .padding(horizontal = 10.dp, vertical = 8.dp),
-                verticalArrangement = Arrangement.spacedBy(6.dp)
+                    .clip(RoundedCornerShape(16.dp))
+                    .background(chatContainerBg)
+                    .border(0.9.dp, fieldBorder, RoundedCornerShape(16.dp))
+                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 items(roomState.chatMessages, key = { it.id }) { msg ->
                     if (msg.isSystem) {
                         Text(
                             text = msg.text,
                             color = modalTextSecondary,
-                            fontSize = 11.sp,
+                            fontSize = 11.5.sp,
                             textAlign = TextAlign.Center,
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -1179,18 +1088,30 @@ fun WatchTogetherSheetDialog(
                             Text(
                                 text = if (isMine) "You" else msg.senderName,
                                 color = if (isMine) zenithColors.accent else modalTextSecondary,
-                                fontSize = 10.sp,
-                                fontWeight = FontWeight.SemiBold
+                                fontSize = 10.5.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                modifier = Modifier.padding(horizontal = 4.dp, vertical = 1.dp)
                             )
                             Surface(
-                                shape = RoundedCornerShape(12.dp),
-                                color = if (isMine) zenithColors.accent.copy(alpha = 0.24f) else Color.White.copy(alpha = 0.09f)
+                                shape = RoundedCornerShape(14.dp),
+                                color = if (isMine) {
+                                    zenithColors.accent.copy(alpha = 0.28f)
+                                } else if (isDark) {
+                                    Color.White.copy(alpha = 0.12f)
+                                } else {
+                                    Color.White
+                                },
+                                border = BorderStroke(
+                                    0.7.dp,
+                                    if (isMine) zenithColors.accent.copy(alpha = 0.45f) else fieldBorder
+                                )
                             ) {
                                 Text(
                                     text = msg.text,
                                     color = modalTextPrimary,
-                                    fontSize = 12.5.sp,
-                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
+                                    fontSize = 13.5.sp,
+                                    lineHeight = 18.sp,
+                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp)
                                 )
                             }
                         }
@@ -1198,7 +1119,30 @@ fun WatchTogetherSheetDialog(
                 }
             }
 
-            // Chat Input Row
+            // Tap-to-Type Emoji Strip (inserts directly into chat input box)
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                ReactionOptions.forEach { emoji ->
+                    Surface(
+                        shape = RoundedCornerShape(10.dp),
+                        color = fieldBg,
+                        border = BorderStroke(0.8.dp, fieldBorder),
+                        modifier = Modifier.clickable { appendEmojiToInput(emoji) }
+                    ) {
+                        Text(
+                            text = emoji,
+                            fontSize = 16.sp,
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+                        )
+                    }
+                }
+            }
+
+            // Chat Input + Send
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -1209,30 +1153,29 @@ fun WatchTogetherSheetDialog(
                         .weight(1f)
                         .clip(RoundedCornerShape(14.dp))
                         .background(fieldBg)
-                        .border(0.8.dp, fieldBorder, RoundedCornerShape(14.dp))
-                        .padding(horizontal = 12.dp, vertical = 9.dp)
+                        .border(0.9.dp, fieldBorder, RoundedCornerShape(14.dp))
+                        .padding(horizontal = 12.dp, vertical = 10.dp)
                 ) {
-                    if (chatInput.isEmpty()) {
+                    if (chatFieldValue.text.isEmpty()) {
                         Text(
-                            text = "Say something to friends...",
-                            color = modalTextSecondary.copy(alpha = 0.65f),
-                            fontSize = 13.sp
+                            text = "Type a message...",
+                            color = modalTextSecondary.copy(alpha = 0.7f),
+                            fontSize = 13.5.sp
                         )
                     }
                     BasicTextField(
-                        value = chatInput,
-                        onValueChange = { chatInput = it.take(240) },
+                        value = chatFieldValue,
+                        onValueChange = { next ->
+                            chatFieldValue = if (next.text.length <= 240) {
+                                next
+                            } else {
+                                next.copy(text = next.text.take(240))
+                            }
+                        },
                         singleLine = true,
                         keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
-                        keyboardActions = KeyboardActions(
-                            onSend = {
-                                if (chatInput.isNotBlank()) {
-                                    wtManager.sendChatMessage(chatInput)
-                                    chatInput = ""
-                                }
-                            }
-                        ),
-                        textStyle = TextStyle(color = modalTextPrimary, fontSize = 13.sp),
+                        keyboardActions = KeyboardActions(onSend = { sendCurrentChatMessage() }),
+                        textStyle = TextStyle(color = modalTextPrimary, fontSize = 13.5.sp),
                         cursorBrush = SolidColor(zenithColors.accent),
                         modifier = Modifier.fillMaxWidth()
                     )
@@ -1243,98 +1186,451 @@ fun WatchTogetherSheetDialog(
                     contentDescription = "Send",
                     backdrop = innerBackdrop,
                     tint = zenithColors.accent,
-                    onClick = {
-                        if (chatInput.isNotBlank()) {
-                            ZenithHaptics.tick(context)
-                            wtManager.sendChatMessage(chatInput)
-                            chatInput = ""
-                        }
-                    },
-                    size = 38.dp,
+                    onClick = { sendCurrentChatMessage() },
+                    size = 40.dp,
                     iconSize = 18.dp
                 )
             }
+        }
+    }
 
-            // Bottom Actions Row (Re-sync, Host Lock, Leave/End)
+    LiquidGlassModalOverlay(
+        backdrop = backdrop,
+        onDismiss = onDismiss,
+        cardModifier = playerOptionDialogCardModifier()
+    ) { innerBackdrop ->
+        if (isLandscape) {
+            // Clean 2-Column Landscape Layout: Left = Room & Controls, Right = Spacious Priority Chat
             Row(
                 modifier = Modifier
-                    .fillMaxWidth()
-                    .horizontalScroll(rememberScrollState()),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalAlignment = Alignment.CenterVertically
+                    .fillMaxSize()
+                    .padding(horizontal = 16.dp, vertical = 14.dp),
+                horizontalArrangement = Arrangement.spacedBy(14.dp)
             ) {
-                LiquidGlassPillButton(
-                    backdrop = innerBackdrop,
-                    onClick = {
-                        ZenithHaptics.click(context)
-                        wtManager.requestResync()
-                    },
-                    isPrimaryGlass = false,
-                    shape = RoundedCornerShape(12.dp),
-                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp)
+                Column(
+                    modifier = Modifier
+                        .width(214.dp)
+                        .fillMaxHeight(),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
-                    Icon(
-                        imageVector = Icons.Rounded.Sync,
-                        contentDescription = null,
-                        tint = modalTextPrimary,
-                        modifier = Modifier.size(16.dp)
-                    )
-                    Spacer(modifier = Modifier.width(5.dp))
-                    Text(
-                        text = if (roomState.role == WatchTogetherRole.HOST) "Push Sync" else "Re-sync",
-                        color = modalTextPrimary,
-                        fontSize = 12.5.sp,
-                        fontWeight = FontWeight.SemiBold
-                    )
-                }
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(7.dp)
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(9.dp)
+                                .clip(CircleShape)
+                                .background(statusDotColor)
+                        )
+                        Text(
+                            text = roomState.displayCode,
+                            color = modalTextPrimary,
+                            fontSize = 16.5.sp,
+                            fontWeight = FontWeight.ExtraBold,
+                            fontFamily = FontFamily.Monospace
+                        )
+                        Surface(
+                            shape = RoundedCornerShape(999.dp),
+                            color = zenithColors.accent.copy(alpha = 0.20f)
+                        ) {
+                            Text(
+                                text = "${roomState.participantCount} online",
+                                color = zenithColors.accent,
+                                fontSize = 10.5.sp,
+                                fontWeight = FontWeight.Bold,
+                                modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp)
+                            )
+                        }
+                    }
 
-                if (roomState.role == WatchTogetherRole.HOST) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        LiquidGlassPillButton(
+                            backdrop = innerBackdrop,
+                            onClick = {
+                                ZenithHaptics.tick(context)
+                                copyRoomCodeToClipboard(context, roomState.displayCode)
+                            },
+                            isPrimaryGlass = false,
+                            shape = RoundedCornerShape(12.dp),
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 7.dp),
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Icon(Icons.Rounded.ContentCopy, contentDescription = "Copy", tint = modalTextPrimary, modifier = Modifier.size(14.dp))
+                            Spacer(modifier = Modifier.width(4.dp))
+                            Text("Copy", color = modalTextPrimary, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                        }
+                        LiquidGlassPillButton(
+                            backdrop = innerBackdrop,
+                            onClick = {
+                                ZenithHaptics.click(context)
+                                shareWatchTogetherInvite(context, roomState)
+                            },
+                            isPrimaryGlass = false,
+                            shape = RoundedCornerShape(12.dp),
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 7.dp),
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Icon(Icons.Rounded.Share, contentDescription = "Share", tint = modalTextPrimary, modifier = Modifier.size(14.dp))
+                            Spacer(modifier = Modifier.width(4.dp))
+                            Text("Share", color = modalTextPrimary, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                        }
+                    }
+
+                    // Active Participants list
+                    Column(
+                        modifier = Modifier
+                            .weight(1f)
+                            .fillMaxWidth()
+                            .verticalScroll(rememberScrollState()),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Text(
+                            text = "Watching",
+                            color = modalTextSecondary,
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                        roomState.peers.forEach { peer ->
+                            val isSelf = peer.peerId == roomState.localPeerId
+                            Surface(
+                                shape = RoundedCornerShape(11.dp),
+                                color = if (peer.isHost) zenithColors.accent.copy(alpha = 0.16f) else fieldBg,
+                                border = BorderStroke(
+                                    0.8.dp,
+                                    if (peer.isHost) zenithColors.accent.copy(alpha = 0.42f) else fieldBorder
+                                ),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Person,
+                                        contentDescription = null,
+                                        tint = if (peer.isHost) zenithColors.accent else modalTextSecondary,
+                                        modifier = Modifier.size(14.dp)
+                                    )
+                                    Text(
+                                        text = buildString {
+                                            append(peer.displayName)
+                                            if (isSelf) append(" (You)")
+                                            if (peer.isHost) append(" • Host")
+                                        },
+                                        color = modalTextPrimary,
+                                        fontSize = 12.sp,
+                                        fontWeight = if (peer.isHost || isSelf) FontWeight.SemiBold else FontWeight.Normal,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                            }
+                        }
+                    }
+
+                    // Stacked Left-Panel Controls (Zero button squishing or overlapping)
                     LiquidGlassPillButton(
                         backdrop = innerBackdrop,
                         onClick = {
-                            ZenithHaptics.tick(context)
-                            wtManager.setHostOnlyControl(!roomState.hostOnlyControl)
+                            ZenithHaptics.click(context)
+                            wtManager.requestResync()
                         },
-                        isPrimaryGlass = roomState.hostOnlyControl,
+                        isPrimaryGlass = false,
                         shape = RoundedCornerShape(12.dp),
-                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp)
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                        modifier = Modifier.fillMaxWidth()
                     ) {
-                        Icon(
-                            imageVector = if (roomState.hostOnlyControl) Icons.Rounded.Lock else Icons.Rounded.LockOpen,
-                            contentDescription = null,
-                            tint = if (roomState.hostOnlyControl) Color.White else modalTextPrimary,
-                            modifier = Modifier.size(15.dp)
-                        )
-                        Spacer(modifier = Modifier.width(5.dp))
+                        Icon(Icons.Rounded.Sync, contentDescription = null, tint = modalTextPrimary, modifier = Modifier.size(15.dp))
+                        Spacer(modifier = Modifier.width(6.dp))
                         Text(
-                            text = if (roomState.hostOnlyControl) "Host-Only Lock" else "Everyone Controls",
-                            color = if (roomState.hostOnlyControl) Color.White else modalTextPrimary,
+                            text = if (roomState.role == WatchTogetherRole.HOST) "Push Sync" else "Re-sync",
+                            color = modalTextPrimary,
                             fontSize = 12.5.sp,
                             fontWeight = FontWeight.SemiBold
                         )
                     }
+
+                    if (roomState.role == WatchTogetherRole.HOST) {
+                        LiquidGlassPillButton(
+                            backdrop = innerBackdrop,
+                            onClick = {
+                                ZenithHaptics.tick(context)
+                                wtManager.setHostOnlyControl(!roomState.hostOnlyControl)
+                            },
+                            isPrimaryGlass = roomState.hostOnlyControl,
+                            shape = RoundedCornerShape(12.dp),
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Icon(
+                                imageVector = if (roomState.hostOnlyControl) Icons.Rounded.Lock else Icons.Rounded.LockOpen,
+                                contentDescription = null,
+                                tint = if (roomState.hostOnlyControl) Color.White else modalTextPrimary,
+                                modifier = Modifier.size(14.dp)
+                            )
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text(
+                                text = if (roomState.hostOnlyControl) "Host-Only Lock" else "Everyone Controls",
+                                color = if (roomState.hostOnlyControl) Color.White else modalTextPrimary,
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
+
+                    LiquidGlassPillButton(
+                        backdrop = innerBackdrop,
+                        onClick = {
+                            ZenithHaptics.click(context)
+                            wtManager.leaveRoom()
+                            ZenithToastManager.show(context, "Ended Watch Together for everyone")
+                            onDismiss()
+                        },
+                        isPrimaryGlass = false,
+                        surfaceTint = Color(0xFFE53935).copy(alpha = 0.24f),
+                        fallbackTint = Color(0xFFE53935).copy(alpha = 0.28f),
+                        shape = RoundedCornerShape(12.dp),
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text(
+                            text = "End Party",
+                            color = if (isDark) Color(0xFFFF8A80) else Color(0xFFC62828),
+                            fontSize = 12.5.sp,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
                 }
 
-                LiquidGlassPillButton(
-                    backdrop = innerBackdrop,
-                    onClick = {
-                        ZenithHaptics.click(context)
-                        wtManager.leaveRoom()
-                        ZenithToastManager.show(context, "Ended Watch Together for everyone")
-                        onDismiss()
-                    },
-                    isPrimaryGlass = false,
-                    surfaceTint = Color(0xFFE53935).copy(alpha = 0.22f),
-                    fallbackTint = Color(0xFFE53935).copy(alpha = 0.26f),
-                    shape = RoundedCornerShape(12.dp),
-                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp)
+                // Hairline separator between Sidebar and Priority Chat
+                Box(
+                    modifier = Modifier
+                        .width(1.dp)
+                        .fillMaxHeight()
+                        .background(fieldBorder)
+                )
+
+                ChatPanelContent(
+                    innerBackdrop = innerBackdrop,
+                    showCloseInHeader = true,
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxHeight()
+                )
+            }
+        } else {
+            // Portrait Layout: Compact Top Header + Peer Strip + Priority Full-Height Chat + Bottom Actions
+            Column(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(horizontal = 16.dp, vertical = 14.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Text(
-                        text = "End Party",
-                        color = if (isDark) Color(0xFFFF8A80) else Color(0xFFC62828),
-                        fontSize = 12.5.sp,
-                        fontWeight = FontWeight.Bold
-                    )
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(9.dp)
+                                .clip(CircleShape)
+                                .background(statusDotColor)
+                        )
+                        Text(
+                            text = roomState.displayCode,
+                            color = modalTextPrimary,
+                            fontSize = 17.sp,
+                            fontWeight = FontWeight.ExtraBold,
+                            fontFamily = FontFamily.Monospace
+                        )
+                        Surface(
+                            shape = RoundedCornerShape(999.dp),
+                            color = zenithColors.accent.copy(alpha = 0.2f)
+                        ) {
+                            Text(
+                                text = "${roomState.participantCount} online",
+                                color = zenithColors.accent,
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.Bold,
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
+                            )
+                        }
+                    }
+
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                        LiquidGlassIconButton(
+                            icon = Icons.Rounded.ContentCopy,
+                            contentDescription = "Copy Code",
+                            backdrop = innerBackdrop,
+                            onClick = {
+                                ZenithHaptics.tick(context)
+                                copyRoomCodeToClipboard(context, roomState.displayCode)
+                            },
+                            size = 32.dp,
+                            iconSize = 16.dp
+                        )
+                        LiquidGlassIconButton(
+                            icon = Icons.Rounded.Share,
+                            contentDescription = "Share",
+                            backdrop = innerBackdrop,
+                            onClick = {
+                                ZenithHaptics.click(context)
+                                shareWatchTogetherInvite(context, roomState)
+                            },
+                            size = 32.dp,
+                            iconSize = 16.dp
+                        )
+                        LiquidGlassIconButton(
+                            icon = Icons.Rounded.Close,
+                            contentDescription = "Close",
+                            backdrop = innerBackdrop,
+                            onClick = onDismiss,
+                            size = 32.dp,
+                            iconSize = 16.dp
+                        )
+                    }
+                }
+
+                // Active Participants Strip
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    roomState.peers.forEach { peer ->
+                        val isSelf = peer.peerId == roomState.localPeerId
+                        Surface(
+                            shape = RoundedCornerShape(999.dp),
+                            color = if (peer.isHost) zenithColors.accent.copy(alpha = 0.16f) else fieldBg,
+                            border = BorderStroke(
+                                0.8.dp,
+                                if (peer.isHost) zenithColors.accent.copy(alpha = 0.45f) else fieldBorder
+                            )
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Person,
+                                    contentDescription = null,
+                                    tint = if (peer.isHost) zenithColors.accent else modalTextSecondary,
+                                    modifier = Modifier.size(13.dp)
+                                )
+                                Text(
+                                    text = buildString {
+                                        append(peer.displayName)
+                                        if (isSelf) append(" (You)")
+                                        if (peer.isHost) append(" • Host")
+                                    },
+                                    color = modalTextPrimary,
+                                    fontSize = 11.5.sp,
+                                    fontWeight = if (peer.isHost || isSelf) FontWeight.SemiBold else FontWeight.Normal
+                                )
+                            }
+                        }
+                    }
+                }
+
+                ChatPanelContent(
+                    innerBackdrop = innerBackdrop,
+                    showCloseInHeader = false,
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxWidth()
+                )
+
+                // Bottom Controls Row
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    LiquidGlassPillButton(
+                        backdrop = innerBackdrop,
+                        onClick = {
+                            ZenithHaptics.click(context)
+                            wtManager.requestResync()
+                        },
+                        isPrimaryGlass = false,
+                        shape = RoundedCornerShape(12.dp),
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp)
+                    ) {
+                        Icon(Icons.Rounded.Sync, contentDescription = null, tint = modalTextPrimary, modifier = Modifier.size(16.dp))
+                        Spacer(modifier = Modifier.width(5.dp))
+                        Text(
+                            text = if (roomState.role == WatchTogetherRole.HOST) "Push Sync" else "Re-sync",
+                            color = modalTextPrimary,
+                            fontSize = 12.5.sp,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                    }
+
+                    if (roomState.role == WatchTogetherRole.HOST) {
+                        LiquidGlassPillButton(
+                            backdrop = innerBackdrop,
+                            onClick = {
+                                ZenithHaptics.tick(context)
+                                wtManager.setHostOnlyControl(!roomState.hostOnlyControl)
+                            },
+                            isPrimaryGlass = roomState.hostOnlyControl,
+                            shape = RoundedCornerShape(12.dp),
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp)
+                        ) {
+                            Icon(
+                                imageVector = if (roomState.hostOnlyControl) Icons.Rounded.Lock else Icons.Rounded.LockOpen,
+                                contentDescription = null,
+                                tint = if (roomState.hostOnlyControl) Color.White else modalTextPrimary,
+                                modifier = Modifier.size(15.dp)
+                            )
+                            Spacer(modifier = Modifier.width(5.dp))
+                            Text(
+                                text = if (roomState.hostOnlyControl) "Host-Only Lock" else "Everyone Controls",
+                                color = if (roomState.hostOnlyControl) Color.White else modalTextPrimary,
+                                fontSize = 12.5.sp,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                        }
+                    }
+
+                    LiquidGlassPillButton(
+                        backdrop = innerBackdrop,
+                        onClick = {
+                            ZenithHaptics.click(context)
+                            wtManager.leaveRoom()
+                            ZenithToastManager.show(context, "Ended Watch Together for everyone")
+                            onDismiss()
+                        },
+                        isPrimaryGlass = false,
+                        surfaceTint = Color(0xFFE53935).copy(alpha = 0.24f),
+                        fallbackTint = Color(0xFFE53935).copy(alpha = 0.28f),
+                        shape = RoundedCornerShape(12.dp),
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp)
+                    ) {
+                        Text(
+                            text = "End Party",
+                            color = if (isDark) Color(0xFFFF8A80) else Color(0xFFC62828),
+                            fontSize = 12.5.sp,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
                 }
             }
         }

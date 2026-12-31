@@ -1,15 +1,22 @@
 package com.oam.zenithmovies.data.livetv
 
+import android.content.ContextWrapper
 import com.google.gson.JsonParser
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Before
+import org.junit.Rule
 import org.junit.Test
+import org.junit.rules.TemporaryFolder
+import java.io.File
 import java.nio.charset.StandardCharsets
 
 class LiveTvRepositoryTest {
+
+    @get:Rule
+    val tempFolder = TemporaryFolder()
 
     @Before
     fun setUp() {
@@ -85,5 +92,68 @@ class LiveTvRepositoryTest {
         assertTrue(LiveTvRepository.isNewsChannel("CNBC TV18", "Business"))
         assertFalse(LiveTvRepository.isNewsChannel("Sony BBC Earth HD", "Infotainment"))
         assertFalse(LiveTvRepository.isNewsChannel("Sony SAB HD", "Entertainment"))
+    }
+
+    @Test
+    fun channelCache_invalidatesOnApkVersionOrUpdateTimeAndRejectsPartialInGeo() {
+        val cacheRoot = tempFolder.newFolder("cache")
+        val fakeContext = object : ContextWrapper(null) {
+            override fun getCacheDir(): File = cacheRoot
+        }
+
+        val partialSonyOnly = (1..5).map { idx ->
+            LiveChannel(
+                id = "sony-$idx",
+                name = "Sony Sports $idx",
+                logo = null,
+                category = "Sports",
+                streamUrl = "https://sliv.example/$idx.m3u8",
+                isJioTv = false
+            )
+        }
+        assertTrue(LiveTvRepository.isIncompleteChannelCache("IN_GEO", partialSonyOnly))
+
+        // Partial fetch must NOT persist as a fresh disk cache
+        LiveTvRepository.cacheVersionCodeOverrideForTest = 14
+        LiveTvRepository.appUpdateTimeOverrideForTest = 1_000L
+        LiveTvRepository.saveChannelsToCache(fakeContext, "IN_GEO", partialSonyOnly)
+        LiveTvRepository.clearMemoryCaches()
+        val afterPartial = LiveTvRepository.getCachedChannels(fakeContext, "IN_GEO")
+        assertTrue(afterPartial.channels.isEmpty())
+        assertFalse(afterPartial.isFresh)
+
+        // Complete IN_GEO fetch persists cleanly and reads back fresh
+        val completeChannels = (1..130).map { idx ->
+            LiveChannel(
+                id = "ch-$idx",
+                name = "Channel $idx",
+                logo = null,
+                category = if (idx <= 33) "Sports" else "Entertainment",
+                streamUrl = "https://cdn.example/$idx.m3u8",
+                isJioTv = idx <= 90
+            )
+        }
+        assertFalse(LiveTvRepository.isIncompleteChannelCache("IN_GEO", completeChannels))
+        LiveTvRepository.saveChannelsToCache(fakeContext, "IN_GEO", completeChannels)
+        LiveTvRepository.clearMemoryCaches()
+        val freshRead = LiveTvRepository.getCachedChannels(fakeContext, "IN_GEO")
+        assertEquals(130, freshRead.channels.size)
+        assertTrue(freshRead.isFresh)
+
+        // Updating APK with same VERSION_CODE (newer lastUpdateTime) invalidates cache
+        val futureInstallTime = System.currentTimeMillis() + 60_000L
+        LiveTvRepository.appUpdateTimeOverrideForTest = futureInstallTime
+        val afterSameVersionUpdate = LiveTvRepository.getCachedChannels(fakeContext, "IN_GEO")
+        assertTrue(afterSameVersionUpdate.channels.isEmpty())
+        assertFalse(afterSameVersionUpdate.isFresh)
+
+        // Re-save for build 14, then bump VERSION_CODE -> 15 and verify auto-invalidation
+        LiveTvRepository.appUpdateTimeOverrideForTest = 1_000L
+        LiveTvRepository.saveChannelsToCache(fakeContext, "IN_GEO", completeChannels)
+        LiveTvRepository.clearMemoryCaches()
+        LiveTvRepository.cacheVersionCodeOverrideForTest = 15
+        val afterVersionBump = LiveTvRepository.getCachedChannels(fakeContext, "IN_GEO")
+        assertTrue(afterVersionBump.channels.isEmpty())
+        assertFalse(afterVersionBump.isFresh)
     }
 }

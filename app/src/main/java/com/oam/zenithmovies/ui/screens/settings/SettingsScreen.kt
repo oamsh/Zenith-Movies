@@ -123,6 +123,8 @@ import com.oam.zenithmovies.core.haptics.HapticDuration
 import com.oam.zenithmovies.core.haptics.HapticLevel
 import com.oam.zenithmovies.core.haptics.HapticPreferencesManager
 import com.oam.zenithmovies.core.haptics.ZenithHaptics
+import com.oam.zenithmovies.ui.screens.main.BottomNavTab
+import com.oam.zenithmovies.ui.screens.main.FloatingGlassBottomBar
 import com.oam.zenithmovies.ui.screens.main.floatingBottomBarClearance
 import com.oam.zenithmovies.data.repository.AmbientBackdropPreferenceManager
 import com.oam.zenithmovies.data.repository.AmbientGlowIntensity
@@ -130,6 +132,7 @@ import com.oam.zenithmovies.data.repository.AmbientGlowStyle
 import com.oam.zenithmovies.data.repository.AppAccentMode
 import com.oam.zenithmovies.data.repository.AppThemeMode
 import com.oam.zenithmovies.data.repository.AppearancePreferencesManager
+import com.oam.zenithmovies.data.repository.BottomNavStyle
 import com.oam.zenithmovies.data.repository.ContentRegion
 import com.oam.zenithmovies.data.repository.GlassStylePreset
 import com.oam.zenithmovies.data.repository.PlayerSeekbarStyle
@@ -211,6 +214,7 @@ fun SettingsScreen() {
 
     var showRestartDialog by remember { mutableStateOf(false) }
     var lastRestoreSummary by remember { mutableStateOf<BackupRestoreResult?>(null) }
+    var showNavBarStyleDialog by remember { mutableStateOf(false) }
     var showSeekbarStyleDialog by remember { mutableStateOf(false) }
     var showAccentThemeDialog by remember { mutableStateOf(false) }
 
@@ -345,6 +349,7 @@ fun SettingsScreen() {
                     if (!appearanceConfig.performanceModeEnabled && appearanceConfig.scrollAnimationsEnabled) {
                         add(appearanceConfig.scrollAnimationStyle.displayName)
                     }
+                    add(appearanceConfig.navBarStyle.shortLabel)
                     if (appearanceConfig.onDeviceRecommendationsEnabled) add("For You AI")
                     if (appearanceConfig.showHomeModeSwitch) add("Home Switch On")
                 }.joinToString(" • ")
@@ -367,12 +372,16 @@ fun SettingsScreen() {
                 }
                 val aboutSummary = "Zenith Movies v${com.oam.zenithmovies.BuildConfig.VERSION_NAME} (Build ${com.oam.zenithmovies.BuildConfig.VERSION_CODE})"
 
-                val categoryEntries = listOf(
+                val personalizationCategories = listOf(
                     SettingsCategory.APPEARANCE to appearanceSummary,
-                    SettingsCategory.HAPTICS to hapticsSummary,
+                    SettingsCategory.HAPTICS to hapticsSummary
+                )
+                val mediaCategories = listOf(
                     SettingsCategory.STREAMING to streamingSummary,
                     SettingsCategory.NETWORK to networkSummary,
-                    SettingsCategory.DOWNLOADS to downloadsSummary,
+                    SettingsCategory.DOWNLOADS to downloadsSummary
+                )
+                val systemCategories = listOf(
                     SettingsCategory.BACKUP to backupSummaryText,
                     SettingsCategory.UPDATES to updatesSummary,
                     SettingsCategory.ABOUT to aboutSummary
@@ -391,7 +400,7 @@ fun SettingsScreen() {
                     verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
                     item {
-                        Column(modifier = Modifier.padding(bottom = 8.dp)) {
+                        Column(modifier = Modifier.padding(bottom = 4.dp)) {
                             com.oam.zenithmovies.ui.common.ScreenHeaderPill(
                                 title = "Settings",
                                 icon = Icons.Rounded.Settings
@@ -406,7 +415,75 @@ fun SettingsScreen() {
                         }
                     }
 
-                    items(categoryEntries, key = { it.first.name }) { (category, summary) ->
+                    item {
+                        SettingsSectionTitle(
+                            title = "Personalization",
+                            accentTint = SettingsCategory.APPEARANCE.tintColor,
+                            isFirst = true
+                        )
+                    }
+
+                    items(personalizationCategories, key = { it.first.name }) { (category, summary) ->
+                        Box(
+                            modifier = Modifier.animatedVerticalItem(
+                                listState = hubListState,
+                                itemKey = category.name,
+                                itemIndex = -1,
+                                motionState = hubMotion,
+                                enabled = scrollAnimConfig.enabled,
+                                style = scrollAnimConfig.style
+                            )
+                        ) {
+                            SettingsCategoryHubRow(
+                                category = category,
+                                subtitle = summary,
+                                performanceMode = zenithColors.performanceMode,
+                                onClick = {
+                                    ZenithHaptics.click(context)
+                                    selectedCategory = category
+                                }
+                            )
+                        }
+                    }
+
+                    item {
+                        SettingsSectionTitle(
+                            title = "Media & Connectivity",
+                            accentTint = SettingsCategory.STREAMING.tintColor
+                        )
+                    }
+
+                    items(mediaCategories, key = { it.first.name }) { (category, summary) ->
+                        Box(
+                            modifier = Modifier.animatedVerticalItem(
+                                listState = hubListState,
+                                itemKey = category.name,
+                                itemIndex = -1,
+                                motionState = hubMotion,
+                                enabled = scrollAnimConfig.enabled,
+                                style = scrollAnimConfig.style
+                            )
+                        ) {
+                            SettingsCategoryHubRow(
+                                category = category,
+                                subtitle = summary,
+                                performanceMode = zenithColors.performanceMode,
+                                onClick = {
+                                    ZenithHaptics.click(context)
+                                    selectedCategory = category
+                                }
+                            )
+                        }
+                    }
+
+                    item {
+                        SettingsSectionTitle(
+                            title = "Data & Application",
+                            accentTint = SettingsCategory.BACKUP.tintColor
+                        )
+                    }
+
+                    items(systemCategories, key = { it.first.name }) { (category, summary) ->
                         Box(
                             modifier = Modifier.animatedVerticalItem(
                                 listState = hubListState,
@@ -435,15 +512,14 @@ fun SettingsScreen() {
                 }
             } else {
                 val subListState = rememberLazyListState()
-                val scrollAnimConfig = rememberEffectiveScrollAnimationConfig()
-                val subMotion = rememberScrollMotionState(subListState.isScrollInProgress, scrollAnimConfig.enabled)
 
                 LazyColumn(
                     state = subListState,
                     modifier = Modifier
                         .fillMaxSize()
                         .statusBarsPadding(),
-                    contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp)
+                    contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
                     item {
                         SettingsSubPageHeader(
@@ -457,69 +533,84 @@ fun SettingsScreen() {
                     }
 
                     when (activeCategory) {
-                        SettingsCategory.BACKUP -> item {
-                            Card(
-                                shape = RoundedCornerShape(12.dp),
-                                colors = CardDefaults.cardColors(containerColor = zenithColors.surface),
-                                border = if (zenithColors.isDark) null else BorderStroke(0.75.dp, zenithColors.cardBorder),
-                                modifier = Modifier.fillMaxWidth()
-                            ) {
-                                Column {
-                                    val createSubtitle = if (backupSummary.lastBackupTimestamp > 0L) {
-                                        val dateText = remember(backupSummary.lastBackupTimestamp) {
-                                            SimpleDateFormat("MMM dd, yyyy • hh:mm a", Locale.getDefault())
-                                                .format(Date(backupSummary.lastBackupTimestamp))
-                                        }
-                                        val sizeText = UserDataSyncManager.formatBytes(backupSummary.lastBackupSizeBytes)
-                                        "Last saved: $dateText ($sizeText) • Tap to create a new backup"
-                                    } else {
-                                        "Save all watch history, server preferences & app settings into a local file"
-                                    }
+                        SettingsCategory.BACKUP -> {
+                            item {
+                                SettingsSectionTitle(
+                                    title = "Manual Backup & Restore",
+                                    accentTint = activeCategory.tintColor,
+                                    isFirst = true
+                                )
+                            }
 
+                            item {
+                                val createSubtitle = if (backupSummary.lastBackupTimestamp > 0L) {
+                                    val dateText = remember(backupSummary.lastBackupTimestamp) {
+                                        SimpleDateFormat("MMM dd, yyyy • hh:mm a", Locale.getDefault())
+                                            .format(Date(backupSummary.lastBackupTimestamp))
+                                    }
+                                    val sizeText = UserDataSyncManager.formatBytes(backupSummary.lastBackupSizeBytes)
+                                    "Last saved: $dateText ($sizeText) • Tap to create a new backup"
+                                } else {
+                                    "Save all watch history, server preferences & app settings into a local file"
+                                }
+
+                                SettingsOptionCard(accentTint = activeCategory.tintColor) {
                                     SettingsClickableRow(
                                         icon = Icons.Default.SaveAlt,
                                         title = "Create Backup",
                                         subtitle = createSubtitle,
+                                        iconTint = activeCategory.tintColor,
                                         onClick = {
                                             ZenithHaptics.tick(context)
                                             exportLauncher.launch(UserDataSyncManager.defaultBackupFileName())
                                         }
                                     )
+                                }
+                            }
 
-                                    HorizontalDivider(color = zenithColors.divider, thickness = 0.8.dp)
-
+                            item {
+                                SettingsOptionCard(accentTint = Color(0xFF0EA5E9)) {
                                     SettingsClickableRow(
                                         icon = Icons.Default.FileUpload,
                                         title = "Restore Backup",
                                         subtitle = "Choose a previously saved Zenith .json backup file to restore everything",
+                                        iconTint = Color(0xFF0EA5E9),
                                         onClick = {
                                             ZenithHaptics.tick(context)
                                             importLauncher.launch(arrayOf("application/json", "application/octet-stream", "*/*"))
                                         }
                                     )
+                                }
+                            }
 
-                                    HorizontalDivider(color = zenithColors.divider, thickness = 0.8.dp)
+                            item {
+                                SettingsSectionTitle(
+                                    title = "Auto-Snapshot Status",
+                                    accentTint = Color(0xFF00C853)
+                                )
+                            }
 
+                            item {
+                                SettingsOptionCard(accentTint = Color(0xFF00C853)) {
                                     Row(
                                         modifier = Modifier
                                             .fillMaxWidth()
                                             .padding(horizontal = 16.dp, vertical = 14.dp),
                                         verticalAlignment = Alignment.CenterVertically
                                     ) {
-                                        Icon(
-                                            imageVector = Icons.Default.Storage,
-                                            contentDescription = null,
-                                            tint = Color(0xFF00C853),
-                                            modifier = Modifier.size(22.dp)
+                                        SettingsIconBadge(
+                                            icon = Icons.Default.Storage,
+                                            tintColor = Color(0xFF00C853)
                                         )
                                         Spacer(modifier = Modifier.width(14.dp))
                                         Column(modifier = Modifier.weight(1f)) {
                                             Text(
                                                 text = "Local Auto-Backup Snapshot",
                                                 color = zenithColors.textPrimary,
-                                                fontSize = 14.sp,
-                                                fontWeight = FontWeight.Medium
+                                                fontSize = 14.5.sp,
+                                                fontWeight = FontWeight.SemiBold
                                             )
+                                            Spacer(modifier = Modifier.height(3.dp))
                                             Text(
                                                 text = "${backupSummary.watchItemCount} watched items • ${backupSummary.serverPrefCount} server prefs • All settings included\nAuto-saved in /Documents & /Download/ZenithMovies",
                                                 color = Color(0xFF00C853),
@@ -532,15 +623,23 @@ fun SettingsScreen() {
                             }
                         }
 
-                        SettingsCategory.APPEARANCE -> item {
-                            Card(
-                                shape = RoundedCornerShape(14.dp),
-                                colors = CardDefaults.cardColors(containerColor = zenithColors.surface),
-                                border = if (zenithColors.isDark) null else BorderStroke(0.75.dp, zenithColors.cardBorder),
-                                modifier = Modifier.fillMaxWidth()
-                            ) {
-                                Column {
-                                    // Theme Mode Selector (Auto · Dark · Light)
+                        SettingsCategory.APPEARANCE -> {
+                            item {
+                                SettingsSectionTitle(
+                                    title = "Theme & Accent",
+                                    accentTint = Color(0xFF6366F1),
+                                    isFirst = true
+                                )
+                            }
+
+                            // 1. Theme Mode Card
+                            item {
+                                val themeBadgeColor = when (appearanceConfig.themeMode) {
+                                    AppThemeMode.AUTO -> Color(0xFF6366F1)
+                                    AppThemeMode.DARK -> Color(0xFFF59E0B)
+                                    AppThemeMode.LIGHT -> Color(0xFF0EA5E9)
+                                }
+                                SettingsOptionCard(accentTint = themeBadgeColor) {
                                     Column(
                                         modifier = Modifier
                                             .fillMaxWidth()
@@ -551,39 +650,50 @@ fun SettingsScreen() {
                                             horizontalArrangement = Arrangement.SpaceBetween,
                                             verticalAlignment = Alignment.CenterVertically
                                         ) {
-                                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                                Icon(
-                                                    imageVector = when (appearanceConfig.themeMode) {
+                                            Row(
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                modifier = Modifier.weight(1f)
+                                            ) {
+                                                SettingsIconBadge(
+                                                    icon = when (appearanceConfig.themeMode) {
                                                         AppThemeMode.AUTO -> Icons.Rounded.BrightnessAuto
                                                         AppThemeMode.DARK -> Icons.Rounded.DarkMode
                                                         AppThemeMode.LIGHT -> Icons.Rounded.LightMode
                                                     },
-                                                    contentDescription = null,
-                                                    tint = zenithColors.accent,
-                                                    modifier = Modifier.size(20.dp)
+                                                    tintColor = themeBadgeColor
                                                 )
                                                 Spacer(modifier = Modifier.width(12.dp))
+                                                Column {
+                                                    Text(
+                                                        text = "Theme Mode",
+                                                        color = zenithColors.textPrimary,
+                                                        fontSize = 14.5.sp,
+                                                        fontWeight = FontWeight.SemiBold
+                                                    )
+                                                    Spacer(modifier = Modifier.height(2.dp))
+                                                    Text(
+                                                        text = appearanceConfig.themeMode.description,
+                                                        color = zenithColors.textSecondary,
+                                                        fontSize = 12.sp,
+                                                        lineHeight = 16.sp
+                                                    )
+                                                }
+                                            }
+                                            Spacer(modifier = Modifier.width(8.dp))
+                                            Surface(
+                                                shape = RoundedCornerShape(999.dp),
+                                                color = zenithColors.accentSoft,
+                                                border = BorderStroke(0.75.dp, zenithColors.accentBorder)
+                                            ) {
                                                 Text(
-                                                    text = "Theme Mode",
-                                                    color = zenithColors.textPrimary,
-                                                    fontSize = 14.sp,
-                                                    fontWeight = FontWeight.SemiBold
+                                                    text = appearanceConfig.themeMode.displayName,
+                                                    color = zenithColors.accent,
+                                                    fontSize = 11.sp,
+                                                    fontWeight = FontWeight.Bold,
+                                                    modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp)
                                                 )
                                             }
-                                            Text(
-                                                text = appearanceConfig.themeMode.displayName,
-                                                color = zenithColors.accent,
-                                                fontSize = 12.sp,
-                                                fontWeight = FontWeight.Bold
-                                            )
                                         }
-
-                                        Spacer(modifier = Modifier.height(4.dp))
-                                        Text(
-                                            text = appearanceConfig.themeMode.description,
-                                            color = zenithColors.textSecondary,
-                                            fontSize = 12.sp
-                                        )
 
                                         Spacer(modifier = Modifier.height(12.dp))
 
@@ -638,9 +748,80 @@ fun SettingsScreen() {
                                             }
                                         }
                                     }
+                                }
+                            }
 
-                                    HorizontalDivider(color = zenithColors.divider, thickness = 0.8.dp)
+                            // 2. App Accent & Material You Card
+                            item {
+                                val accentSubtitle = when (appearanceConfig.accentMode) {
+                                    AppAccentMode.DEFAULT_RED -> "Zenith Red (Default) • #E50914"
+                                    AppAccentMode.MATERIAL_YOU -> {
+                                        val oem = MaterialYouAccentResolver.detectOemUiLabel()
+                                        "Material You • Live wallpaper colors ($oem)"
+                                    }
+                                    AppAccentMode.CUSTOM -> {
+                                        "Custom Color • ${MaterialYouAccentResolver.formatHexRgb(appearanceConfig.customAccentArgb)}"
+                                    }
+                                }
+                                SettingsOptionCard(accentTint = zenithColors.accent) {
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .clickable {
+                                                ZenithHaptics.tick(context)
+                                                showAccentThemeDialog = true
+                                            }
+                                            .padding(horizontal = 16.dp, vertical = 14.dp),
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        SettingsIconBadge(
+                                            icon = Icons.Default.Palette,
+                                            tintColor = zenithColors.accent
+                                        )
+                                        Spacer(modifier = Modifier.width(14.dp))
+                                        Column(modifier = Modifier.weight(1f)) {
+                                            Text(
+                                                text = "App Accent & Material You",
+                                                color = zenithColors.textPrimary,
+                                                fontSize = 14.5.sp,
+                                                fontWeight = FontWeight.SemiBold
+                                            )
+                                            Spacer(modifier = Modifier.height(2.dp))
+                                            Text(
+                                                text = accentSubtitle,
+                                                color = zenithColors.textSecondary,
+                                                fontSize = 12.sp,
+                                                lineHeight = 16.sp
+                                            )
+                                        }
+                                        Box(
+                                            modifier = Modifier
+                                                .size(22.dp)
+                                                .clip(CircleShape)
+                                                .background(zenithColors.accent)
+                                                .border(1.5.dp, Color.White.copy(alpha = 0.6f), CircleShape)
+                                        )
+                                        Spacer(modifier = Modifier.width(8.dp))
+                                        Icon(
+                                            imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
+                                            contentDescription = null,
+                                            tint = zenithColors.textMuted,
+                                            modifier = Modifier.size(18.dp)
+                                        )
+                                    }
+                                }
+                            }
 
+                            item {
+                                SettingsSectionTitle(
+                                    title = "Performance & Glass Studio",
+                                    accentTint = Color(0xFF06B6D4)
+                                )
+                            }
+
+                            // 3. Performance Mode Card
+                            item {
+                                SettingsOptionCard(accentTint = Color(0xFFF59E0B)) {
                                     SettingsSwitchRow(
                                         icon = Icons.Default.Speed,
                                         title = "Performance Mode (Low-End Devices)",
@@ -652,15 +833,19 @@ fun SettingsScreen() {
                                             else ->
                                                 "Off • Auto-optimizes RAM, removes GPU blurs & caps video/image buffers for smoother playback"
                                         },
+                                        iconTint = Color(0xFFF59E0B),
                                         checked = appearanceConfig.performanceModeEnabled,
                                         onCheckedChange = { enabled ->
                                             ZenithHaptics.tick(context)
                                             appearanceManager.setPerformanceModeEnabled(enabled)
                                         }
                                     )
+                                }
+                            }
 
-                                    HorizontalDivider(color = zenithColors.divider, thickness = 0.8.dp)
-
+                            // 4. Liquid Glass Effects Card
+                            item {
+                                SettingsOptionCard(accentTint = Color(0xFF06B6D4)) {
                                     SettingsSwitchRow(
                                         icon = Icons.Default.BlurOn,
                                         title = "Liquid Glass Effects",
@@ -672,22 +857,26 @@ fun SettingsScreen() {
                                             else ->
                                                 "Off • Matte blur mode enabled to save battery & improve performance"
                                         },
+                                        iconTint = Color(0xFF06B6D4),
                                         checked = appearanceConfig.liquidGlassEnabled,
                                         onCheckedChange = { enabled ->
                                             ZenithHaptics.tick(context)
                                             appearanceManager.setLiquidGlassEnabled(enabled)
                                         }
                                     )
+                                }
+                            }
 
-                                    if (!appearanceConfig.performanceModeEnabled) {
-                                        HorizontalDivider(color = zenithColors.divider, thickness = 0.8.dp)
+                            // 5. Blur & Glass Studio Card
+                            if (!appearanceConfig.performanceModeEnabled) {
+                                item {
+                                    val previewBackdrop = rememberLayerBackdrop()
+                                    val isDefaultGlass =
+                                        appearanceConfig.glassPreset == GlassStylePreset.FROSTED_SILK &&
+                                            kotlin.math.abs(appearanceConfig.blurAmount - GlassStylePreset.FROSTED_SILK.blurAmount) <= 0.02f &&
+                                            kotlin.math.abs(appearanceConfig.glassEffectAmount - GlassStylePreset.FROSTED_SILK.glassEffectAmount) <= 0.02f
 
-                                        val previewBackdrop = rememberLayerBackdrop()
-                                        val isDefaultGlass =
-                                            appearanceConfig.glassPreset == GlassStylePreset.FROSTED_SILK &&
-                                                kotlin.math.abs(appearanceConfig.blurAmount - GlassStylePreset.FROSTED_SILK.blurAmount) <= 0.02f &&
-                                                kotlin.math.abs(appearanceConfig.glassEffectAmount - GlassStylePreset.FROSTED_SILK.glassEffectAmount) <= 0.02f
-
+                                    SettingsOptionCard(accentTint = Color(0xFF14B8A6)) {
                                         Column(
                                             modifier = Modifier
                                                 .fillMaxWidth()
@@ -698,19 +887,31 @@ fun SettingsScreen() {
                                                 horizontalArrangement = Arrangement.SpaceBetween,
                                                 verticalAlignment = Alignment.CenterVertically
                                             ) {
-                                                Column(modifier = Modifier.weight(1f)) {
-                                                    Text(
-                                                        text = "Blur & Glass Studio",
-                                                        color = zenithColors.textPrimary,
-                                                        fontSize = 14.sp,
-                                                        fontWeight = FontWeight.SemiBold
+                                                Row(
+                                                    verticalAlignment = Alignment.CenterVertically,
+                                                    modifier = Modifier.weight(1f)
+                                                ) {
+                                                    SettingsIconBadge(
+                                                        icon = Icons.Default.AutoAwesome,
+                                                        tintColor = Color(0xFF14B8A6)
                                                     )
-                                                    Text(
-                                                        text = appearanceConfig.glassPreset.description,
-                                                        color = zenithColors.textSecondary,
-                                                        fontSize = 11.5.sp,
-                                                        maxLines = 2
-                                                    )
+                                                    Spacer(modifier = Modifier.width(12.dp))
+                                                    Column {
+                                                        Text(
+                                                            text = "Blur & Glass Studio",
+                                                            color = zenithColors.textPrimary,
+                                                            fontSize = 14.5.sp,
+                                                            fontWeight = FontWeight.SemiBold
+                                                        )
+                                                        Spacer(modifier = Modifier.height(2.dp))
+                                                        Text(
+                                                            text = appearanceConfig.glassPreset.description,
+                                                            color = zenithColors.textSecondary,
+                                                            fontSize = 11.5.sp,
+                                                            maxLines = 2,
+                                                            lineHeight = 15.sp
+                                                        )
+                                                    }
                                                 }
                                                 Spacer(modifier = Modifier.width(8.dp))
                                                 Row(
@@ -749,7 +950,7 @@ fun SettingsScreen() {
                                                 }
                                             }
 
-                                            Spacer(modifier = Modifier.height(10.dp))
+                                            Spacer(modifier = Modifier.height(12.dp))
 
                                             // Live Blur & Glass Preview Canvas (works in both Dark & Light Mode)
                                             Box(
@@ -835,7 +1036,7 @@ fun SettingsScreen() {
                                                 }
                                             }
 
-                                            Spacer(modifier = Modifier.height(12.dp))
+                                            Spacer(modifier = Modifier.height(14.dp))
 
                                             Text(
                                                 text = "PREMADE PRESETS",
@@ -883,7 +1084,7 @@ fun SettingsScreen() {
                                                 }
                                             }
 
-                                            Spacer(modifier = Modifier.height(12.dp))
+                                            Spacer(modifier = Modifier.height(14.dp))
 
                                             // Blur Amount Slider
                                             Row(
@@ -970,9 +1171,77 @@ fun SettingsScreen() {
                                             )
                                         }
                                     }
+                                }
+                            }
 
-                                    HorizontalDivider(color = zenithColors.divider, thickness = 0.8.dp)
+                            item {
+                                SettingsSectionTitle(
+                                    title = "Home & Interface",
+                                    accentTint = Color(0xFF8B5CF6)
+                                )
+                            }
 
+                            // Navigation Bar Style Card
+                            item {
+                                SettingsOptionCard(accentTint = Color(0xFF8B5CF6)) {
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .clickable {
+                                                ZenithHaptics.tick(context)
+                                                showNavBarStyleDialog = true
+                                            }
+                                            .padding(horizontal = 16.dp, vertical = 14.dp),
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        SettingsIconBadge(
+                                            icon = Icons.Default.AutoAwesome,
+                                            tintColor = Color(0xFF8B5CF6)
+                                        )
+                                        Spacer(modifier = Modifier.width(14.dp))
+                                        Column(modifier = Modifier.weight(1f)) {
+                                            Text(
+                                                text = "Navigation Bar Style",
+                                                color = zenithColors.textPrimary,
+                                                fontSize = 14.5.sp,
+                                                fontWeight = FontWeight.SemiBold
+                                            )
+                                            Spacer(modifier = Modifier.height(2.dp))
+                                            Text(
+                                                text = "${appearanceConfig.navBarStyle.displayName} • ${appearanceConfig.navBarStyle.tagline}",
+                                                color = zenithColors.textSecondary,
+                                                fontSize = 12.sp,
+                                                lineHeight = 16.sp
+                                            )
+                                        }
+                                        Spacer(modifier = Modifier.width(8.dp))
+                                        Surface(
+                                            shape = RoundedCornerShape(999.dp),
+                                            color = zenithColors.accentSoft,
+                                            border = BorderStroke(0.75.dp, zenithColors.accentBorder)
+                                        ) {
+                                            Text(
+                                                text = appearanceConfig.navBarStyle.shortLabel,
+                                                color = zenithColors.accent,
+                                                fontSize = 11.sp,
+                                                fontWeight = FontWeight.Bold,
+                                                modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp)
+                                            )
+                                        }
+                                        Spacer(modifier = Modifier.width(6.dp))
+                                        Icon(
+                                            imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
+                                            contentDescription = null,
+                                            tint = zenithColors.textMuted,
+                                            modifier = Modifier.size(18.dp)
+                                        )
+                                    }
+                                }
+                            }
+
+                            // 6. Home OTT / Default Quick Switch Card
+                            item {
+                                SettingsOptionCard(accentTint = Color(0xFF0EA5E9)) {
                                     SettingsSwitchRow(
                                         icon = TablerIcons.DeviceTv,
                                         title = "Home OTT / Default Quick Switch",
@@ -981,15 +1250,19 @@ fun SettingsScreen() {
                                         } else {
                                             "Off • Floating switch hidden from Home screen (switch modes in Streaming & Playback)"
                                         },
+                                        iconTint = Color(0xFF0EA5E9),
                                         checked = appearanceConfig.showHomeModeSwitch,
                                         onCheckedChange = { enabled ->
                                             ZenithHaptics.tick(context)
                                             appearanceManager.setShowHomeModeSwitch(enabled)
                                         }
                                     )
+                                }
+                            }
 
-                                    HorizontalDivider(color = zenithColors.divider, thickness = 0.8.dp)
-
+                            // 7. On-Device "For You" Recommendations Card
+                            item {
+                                SettingsOptionCard(accentTint = Color(0xFFA855F7)) {
                                     SettingsSwitchRow(
                                         icon = Icons.Default.AutoAwesome,
                                         title = "On-Device \"For You\" Recommendations",
@@ -998,15 +1271,19 @@ fun SettingsScreen() {
                                         } else {
                                             "Off • Personalized \"For You\" & Mood row hidden from Home screen"
                                         },
+                                        iconTint = Color(0xFFA855F7),
                                         checked = appearanceConfig.onDeviceRecommendationsEnabled,
                                         onCheckedChange = { enabled ->
                                             ZenithHaptics.tick(context)
                                             appearanceManager.setOnDeviceRecommendationsEnabled(enabled)
                                         }
                                     )
+                                }
+                            }
 
-                                    HorizontalDivider(color = zenithColors.divider, thickness = 0.8.dp)
-
+                            // 8. Immersive Sticky Scroll Card
+                            item {
+                                SettingsOptionCard(accentTint = Color(0xFF3B82F6)) {
                                     SettingsSwitchRow(
                                         icon = Icons.Default.Tune,
                                         title = "Immersive Sticky Scroll",
@@ -1018,108 +1295,129 @@ fun SettingsScreen() {
                                             else ->
                                                 "Off (Classic stock scrolling)"
                                         },
+                                        iconTint = Color(0xFF3B82F6),
                                         checked = appearanceConfig.immersiveStickyScroll,
                                         onCheckedChange = { enabled ->
                                             ZenithHaptics.tick(context)
                                             appearanceManager.setImmersiveStickyScroll(enabled)
                                         }
                                     )
+                                }
+                            }
 
-                                    HorizontalDivider(color = zenithColors.divider, thickness = 0.8.dp)
+                            // 9. Scroll Animations (+ inline Style Picker) Card
+                            item {
+                                SettingsOptionCard(accentTint = Color(0xFFEC4899)) {
+                                    Column {
+                                        SettingsSwitchRow(
+                                            icon = Icons.Default.SwapVert,
+                                            title = "Scroll Animations",
+                                            subtitle = when {
+                                                appearanceConfig.performanceModeEnabled ->
+                                                    "Disabled automatically while Performance Mode is active"
+                                                appearanceConfig.scrollAnimationsEnabled ->
+                                                    "${appearanceConfig.scrollAnimationStyle.displayName} • ${appearanceConfig.scrollAnimationStyle.description}"
+                                                else ->
+                                                    "Off • Standard flat scrolling across all tabs"
+                                            },
+                                            iconTint = Color(0xFFEC4899),
+                                            checked = appearanceConfig.scrollAnimationsEnabled,
+                                            onCheckedChange = { enabled ->
+                                                ZenithHaptics.tick(context)
+                                                appearanceManager.setScrollAnimationsEnabled(enabled)
+                                            }
+                                        )
 
-                                    SettingsSwitchRow(
-                                        icon = Icons.Default.SwapVert,
-                                        title = "Scroll Animations",
-                                        subtitle = when {
-                                            appearanceConfig.performanceModeEnabled ->
-                                                "Disabled automatically while Performance Mode is active"
-                                            appearanceConfig.scrollAnimationsEnabled ->
-                                                "${appearanceConfig.scrollAnimationStyle.displayName} • ${appearanceConfig.scrollAnimationStyle.description}"
-                                            else ->
-                                                "Off • Standard flat scrolling across all tabs"
-                                        },
-                                        checked = appearanceConfig.scrollAnimationsEnabled,
-                                        onCheckedChange = { enabled ->
-                                            ZenithHaptics.tick(context)
-                                            appearanceManager.setScrollAnimationsEnabled(enabled)
-                                        }
-                                    )
+                                        if (appearanceConfig.scrollAnimationsEnabled && !appearanceConfig.performanceModeEnabled) {
+                                            HorizontalDivider(
+                                                color = zenithColors.divider,
+                                                thickness = 0.75.dp,
+                                                modifier = Modifier.padding(horizontal = 16.dp)
+                                            )
 
-                                    if (appearanceConfig.scrollAnimationsEnabled && !appearanceConfig.performanceModeEnabled) {
-                                        HorizontalDivider(color = zenithColors.divider, thickness = 0.8.dp)
-
-                                        Column(
-                                            modifier = Modifier
-                                                .fillMaxWidth()
-                                                .padding(horizontal = 16.dp, vertical = 12.dp)
-                                        ) {
-                                            Row(
-                                                modifier = Modifier.fillMaxWidth(),
-                                                horizontalArrangement = Arrangement.SpaceBetween,
-                                                verticalAlignment = Alignment.CenterVertically
+                                            Column(
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .padding(horizontal = 16.dp, vertical = 12.dp)
                                             ) {
-                                                Row(verticalAlignment = Alignment.CenterVertically) {
-                                                    Icon(
-                                                        imageVector = Icons.Default.AutoAwesome,
-                                                        contentDescription = null,
-                                                        tint = zenithColors.accent,
-                                                        modifier = Modifier.size(18.dp)
-                                                    )
-                                                    Spacer(modifier = Modifier.width(8.dp))
+                                                Row(
+                                                    modifier = Modifier.fillMaxWidth(),
+                                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                                    verticalAlignment = Alignment.CenterVertically
+                                                ) {
+                                                    Row(verticalAlignment = Alignment.CenterVertically) {
+                                                        Icon(
+                                                            imageVector = Icons.Default.AutoAwesome,
+                                                            contentDescription = null,
+                                                            tint = zenithColors.accent,
+                                                            modifier = Modifier.size(16.dp)
+                                                        )
+                                                        Spacer(modifier = Modifier.width(8.dp))
+                                                        Text(
+                                                            text = "Scroll Animation Style",
+                                                            color = zenithColors.textPrimary,
+                                                            fontSize = 13.5.sp,
+                                                            fontWeight = FontWeight.Medium
+                                                        )
+                                                    }
                                                     Text(
-                                                        text = "Scroll Animation Style",
-                                                        color = zenithColors.textPrimary,
-                                                        fontSize = 14.sp,
-                                                        fontWeight = FontWeight.Medium
+                                                        text = appearanceConfig.scrollAnimationStyle.displayName,
+                                                        color = zenithColors.accent,
+                                                        fontSize = 12.sp,
+                                                        fontWeight = FontWeight.Bold
                                                     )
                                                 }
-                                                Text(
-                                                    text = appearanceConfig.scrollAnimationStyle.displayName,
-                                                    color = zenithColors.accent,
-                                                    fontSize = 12.sp,
-                                                    fontWeight = FontWeight.Bold
-                                                )
-                                            }
 
-                                            Spacer(modifier = Modifier.height(10.dp))
+                                                Spacer(modifier = Modifier.height(10.dp))
 
-                                            Row(
-                                                modifier = Modifier.fillMaxWidth(),
-                                                horizontalArrangement = Arrangement.spacedBy(8.dp)
-                                            ) {
-                                                ScrollAnimationStyle.entries.forEach { styleOption ->
-                                                    val isSelected = appearanceConfig.scrollAnimationStyle == styleOption
-                                                    Surface(
-                                                        onClick = {
-                                                            ZenithHaptics.tick(context)
-                                                            appearanceManager.setScrollAnimationStyle(styleOption)
-                                                        },
-                                                        shape = RoundedCornerShape(8.dp),
-                                                        color = if (isSelected) zenithColors.accent else zenithColors.chipUnselected,
-                                                        border = if (isSelected) null else BorderStroke(1.dp, zenithColors.chipBorder),
-                                                        modifier = Modifier.weight(1f)
-                                                    ) {
-                                                        Box(
-                                                            modifier = Modifier.padding(vertical = 9.dp),
-                                                            contentAlignment = Alignment.Center
+                                                Row(
+                                                    modifier = Modifier.fillMaxWidth(),
+                                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                                ) {
+                                                    ScrollAnimationStyle.entries.forEach { styleOption ->
+                                                        val isSelected = appearanceConfig.scrollAnimationStyle == styleOption
+                                                        Surface(
+                                                            onClick = {
+                                                                ZenithHaptics.tick(context)
+                                                                appearanceManager.setScrollAnimationStyle(styleOption)
+                                                            },
+                                                            shape = RoundedCornerShape(9.dp),
+                                                            color = if (isSelected) zenithColors.accent else zenithColors.chipUnselected,
+                                                            border = if (isSelected) null else BorderStroke(0.9.dp, zenithColors.chipBorder),
+                                                            modifier = Modifier.weight(1f)
                                                         ) {
-                                                            Text(
-                                                                text = styleOption.shortLabel,
-                                                                color = if (isSelected) zenithColors.onAccent else zenithColors.textSecondary,
-                                                                fontSize = 12.sp,
-                                                                fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Normal,
-                                                                maxLines = 1,
-                                                                overflow = TextOverflow.Ellipsis
-                                                            )
+                                                            Box(
+                                                                modifier = Modifier.padding(vertical = 9.dp),
+                                                                contentAlignment = Alignment.Center
+                                                            ) {
+                                                                Text(
+                                                                    text = styleOption.shortLabel,
+                                                                    color = if (isSelected) zenithColors.onAccent else zenithColors.textSecondary,
+                                                                    fontSize = 12.sp,
+                                                                    fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Normal,
+                                                                    maxLines = 1,
+                                                                    overflow = TextOverflow.Ellipsis
+                                                                )
+                                                            }
                                                         }
                                                     }
                                                 }
                                             }
                                         }
                                     }
+                                }
+                            }
 
-                                    HorizontalDivider(color = zenithColors.divider, thickness = 0.8.dp)
+                            item {
+                                SettingsSectionTitle(
+                                    title = "Playback & Visual Effects",
+                                    accentTint = Color(0xFF10B981)
+                                )
+                            }
 
+                            // 10. Cinema Frame-Rate Matching Card
+                            item {
+                                SettingsOptionCard(accentTint = Color(0xFF10B981)) {
                                     SettingsSwitchRow(
                                         icon = Icons.Default.Speed,
                                         title = "Cinema Frame-Rate Matching",
@@ -1128,265 +1426,220 @@ fun SettingsScreen() {
                                         } else {
                                             "Off • Uses default system display refresh rate during playback"
                                         },
+                                        iconTint = Color(0xFF10B981),
                                         checked = appearanceConfig.cinemaFrameRateMatching,
                                         onCheckedChange = { enabled ->
                                             ZenithHaptics.tick(context)
                                             appearanceManager.setCinemaFrameRateMatching(enabled)
                                         }
                                     )
+                                }
+                            }
 
-                                    HorizontalDivider(color = zenithColors.divider, thickness = 0.8.dp)
-
-                                    SettingsSwitchRow(
-                                        icon = Icons.Default.AutoAwesome,
-                                        title = "Poster Ambient Glow & Reflection",
-                                        subtitle = when {
-                                            appearanceConfig.performanceModeEnabled ->
-                                                "Paused while Performance Mode is active"
-                                            ambientConfig.enabled ->
-                                                "${ambientConfig.style.displayName} • ${ambientConfig.intensity.displayName}"
-                                            else ->
-                                                "Off (Clean solid background)"
-                                        },
-                                        checked = ambientConfig.enabled,
-                                        onCheckedChange = { enabled ->
-                                            ZenithHaptics.tick(context)
-                                            ambientPrefManager.setEnabled(enabled)
-                                        }
-                                    )
-
-                                    if (ambientConfig.enabled) {
-                                        HorizontalDivider(color = zenithColors.divider, thickness = 0.8.dp)
-
-                                        Column(
-                                            modifier = Modifier
-                                                .fillMaxWidth()
-                                                .padding(horizontal = 16.dp, vertical = 12.dp)
-                                        ) {
-                                            Row(
-                                                modifier = Modifier.fillMaxWidth(),
-                                                horizontalArrangement = Arrangement.SpaceBetween,
-                                                verticalAlignment = Alignment.CenterVertically
-                                            ) {
-                                                Row(verticalAlignment = Alignment.CenterVertically) {
-                                                    Icon(
-                                                        imageVector = Icons.Default.Tune,
-                                                        contentDescription = null,
-                                                        tint = zenithColors.accent,
-                                                        modifier = Modifier.size(18.dp)
-                                                    )
-                                                    Spacer(modifier = Modifier.width(8.dp))
-                                                    Text(
-                                                        text = "Glow Style",
-                                                        color = zenithColors.textPrimary,
-                                                        fontSize = 14.sp,
-                                                        fontWeight = FontWeight.Medium
-                                                    )
-                                                }
-                                                Text(
-                                                    text = ambientConfig.style.displayName,
-                                                    color = zenithColors.accent,
-                                                    fontSize = 12.sp,
-                                                    fontWeight = FontWeight.Bold
-                                                )
+                            // 11. Poster Ambient Glow & Reflection Card (+ Glow Style & Intensity)
+                            item {
+                                SettingsOptionCard(accentTint = Color(0xFFF97316)) {
+                                    Column {
+                                        SettingsSwitchRow(
+                                            icon = Icons.Default.AutoAwesome,
+                                            title = "Poster Ambient Glow & Reflection",
+                                            subtitle = when {
+                                                appearanceConfig.performanceModeEnabled ->
+                                                    "Paused while Performance Mode is active"
+                                                ambientConfig.enabled ->
+                                                    "${ambientConfig.style.displayName} • ${ambientConfig.intensity.displayName}"
+                                                else ->
+                                                    "Off (Clean solid background)"
+                                            },
+                                            iconTint = Color(0xFFF97316),
+                                            checked = ambientConfig.enabled,
+                                            onCheckedChange = { enabled ->
+                                                ZenithHaptics.tick(context)
+                                                ambientPrefManager.setEnabled(enabled)
                                             }
+                                        )
 
-                                            Spacer(modifier = Modifier.height(4.dp))
-                                            Text(
-                                                text = ambientConfig.style.subtitle,
-                                                color = zenithColors.textSecondary,
-                                                fontSize = 11.sp
+                                        if (ambientConfig.enabled) {
+                                            HorizontalDivider(
+                                                color = zenithColors.divider,
+                                                thickness = 0.75.dp,
+                                                modifier = Modifier.padding(horizontal = 16.dp)
                                             )
 
-                                            Spacer(modifier = Modifier.height(10.dp))
-
-                                            Row(
-                                                modifier = Modifier.fillMaxWidth(),
-                                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                            Column(
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .padding(horizontal = 16.dp, vertical = 12.dp)
                                             ) {
-                                                AmbientGlowStyle.entries.forEach { styleOption ->
-                                                    val isSelected = ambientConfig.style == styleOption
-                                                    Surface(
-                                                        onClick = {
-                                                            ZenithHaptics.tick(context)
-                                                            ambientPrefManager.setStyle(styleOption)
-                                                        },
-                                                        shape = RoundedCornerShape(8.dp),
-                                                        color = if (isSelected) zenithColors.accent else zenithColors.chipUnselected,
-                                                        border = if (isSelected) null else BorderStroke(1.dp, zenithColors.chipBorder),
-                                                        modifier = Modifier.weight(1f)
-                                                    ) {
-                                                        Box(
-                                                            modifier = Modifier.padding(vertical = 9.dp),
-                                                            contentAlignment = Alignment.Center
+                                                Row(
+                                                    modifier = Modifier.fillMaxWidth(),
+                                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                                    verticalAlignment = Alignment.CenterVertically
+                                                ) {
+                                                    Row(verticalAlignment = Alignment.CenterVertically) {
+                                                        Icon(
+                                                            imageVector = Icons.Default.Tune,
+                                                            contentDescription = null,
+                                                            tint = zenithColors.accent,
+                                                            modifier = Modifier.size(16.dp)
+                                                        )
+                                                        Spacer(modifier = Modifier.width(8.dp))
+                                                        Text(
+                                                            text = "Glow Style",
+                                                            color = zenithColors.textPrimary,
+                                                            fontSize = 13.5.sp,
+                                                            fontWeight = FontWeight.Medium
+                                                        )
+                                                    }
+                                                    Text(
+                                                        text = ambientConfig.style.displayName,
+                                                        color = zenithColors.accent,
+                                                        fontSize = 12.sp,
+                                                        fontWeight = FontWeight.Bold
+                                                    )
+                                                }
+
+                                                Spacer(modifier = Modifier.height(4.dp))
+                                                Text(
+                                                    text = ambientConfig.style.subtitle,
+                                                    color = zenithColors.textSecondary,
+                                                    fontSize = 11.5.sp
+                                                )
+
+                                                Spacer(modifier = Modifier.height(10.dp))
+
+                                                Row(
+                                                    modifier = Modifier.fillMaxWidth(),
+                                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                                ) {
+                                                    AmbientGlowStyle.entries.forEach { styleOption ->
+                                                        val isSelected = ambientConfig.style == styleOption
+                                                        Surface(
+                                                            onClick = {
+                                                                ZenithHaptics.tick(context)
+                                                                ambientPrefManager.setStyle(styleOption)
+                                                            },
+                                                            shape = RoundedCornerShape(9.dp),
+                                                            color = if (isSelected) zenithColors.accent else zenithColors.chipUnselected,
+                                                            border = if (isSelected) null else BorderStroke(0.9.dp, zenithColors.chipBorder),
+                                                            modifier = Modifier.weight(1f)
                                                         ) {
-                                                            Text(
-                                                                text = styleOption.shortLabel,
-                                                                color = if (isSelected) zenithColors.onAccent else zenithColors.textSecondary,
-                                                                fontSize = 12.sp,
-                                                                fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Normal
-                                                            )
+                                                            Box(
+                                                                modifier = Modifier.padding(vertical = 9.dp),
+                                                                contentAlignment = Alignment.Center
+                                                            ) {
+                                                                Text(
+                                                                    text = styleOption.shortLabel,
+                                                                    color = if (isSelected) zenithColors.onAccent else zenithColors.textSecondary,
+                                                                    fontSize = 12.sp,
+                                                                    fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Normal
+                                                                )
+                                                            }
                                                         }
                                                     }
                                                 }
-                                            }
-                                        }
 
-                                        HorizontalDivider(color = zenithColors.divider, thickness = 0.8.dp)
+                                                Spacer(modifier = Modifier.height(14.dp))
 
-                                        Column(
-                                            modifier = Modifier
-                                                .fillMaxWidth()
-                                                .padding(horizontal = 16.dp, vertical = 12.dp)
-                                        ) {
-                                            Row(
-                                                modifier = Modifier.fillMaxWidth(),
-                                                horizontalArrangement = Arrangement.SpaceBetween,
-                                                verticalAlignment = Alignment.CenterVertically
-                                            ) {
-                                                Row(verticalAlignment = Alignment.CenterVertically) {
-                                                    Icon(
-                                                        imageVector = Icons.Default.AutoAwesome,
-                                                        contentDescription = null,
-                                                        tint = zenithColors.accent,
-                                                        modifier = Modifier.size(18.dp)
-                                                    )
-                                                    Spacer(modifier = Modifier.width(8.dp))
+                                                Row(
+                                                    modifier = Modifier.fillMaxWidth(),
+                                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                                    verticalAlignment = Alignment.CenterVertically
+                                                ) {
+                                                    Row(verticalAlignment = Alignment.CenterVertically) {
+                                                        Icon(
+                                                            imageVector = Icons.Default.AutoAwesome,
+                                                            contentDescription = null,
+                                                            tint = zenithColors.accent,
+                                                            modifier = Modifier.size(16.dp)
+                                                        )
+                                                        Spacer(modifier = Modifier.width(8.dp))
+                                                        Text(
+                                                            text = "Glow Intensity",
+                                                            color = zenithColors.textPrimary,
+                                                            fontSize = 13.5.sp,
+                                                            fontWeight = FontWeight.Medium
+                                                        )
+                                                    }
                                                     Text(
-                                                        text = "Glow Intensity",
-                                                        color = zenithColors.textPrimary,
-                                                        fontSize = 14.sp,
-                                                        fontWeight = FontWeight.Medium
+                                                        text = ambientConfig.intensity.displayName,
+                                                        color = zenithColors.accent,
+                                                        fontSize = 12.sp,
+                                                        fontWeight = FontWeight.Bold
                                                     )
                                                 }
-                                                Text(
-                                                    text = ambientConfig.intensity.displayName,
-                                                    color = zenithColors.accent,
-                                                    fontSize = 12.sp,
-                                                    fontWeight = FontWeight.Bold
-                                                )
-                                            }
 
-                                            Spacer(modifier = Modifier.height(10.dp))
+                                                Spacer(modifier = Modifier.height(10.dp))
 
-                                            Row(
-                                                modifier = Modifier.fillMaxWidth(),
-                                                horizontalArrangement = Arrangement.spacedBy(8.dp)
-                                            ) {
-                                                AmbientGlowIntensity.entries.forEach { preset ->
-                                                    val isSelected = ambientConfig.intensity == preset
-                                                    Surface(
-                                                        onClick = {
-                                                            ZenithHaptics.tick(context)
-                                                            ambientPrefManager.setIntensity(preset)
-                                                        },
-                                                        shape = RoundedCornerShape(8.dp),
-                                                        color = if (isSelected) zenithColors.accent else zenithColors.chipUnselected,
-                                                        border = if (isSelected) null else BorderStroke(1.dp, zenithColors.chipBorder),
-                                                        modifier = Modifier.weight(1f)
-                                                    ) {
-                                                        Box(
-                                                            modifier = Modifier.padding(vertical = 9.dp),
-                                                            contentAlignment = Alignment.Center
+                                                Row(
+                                                    modifier = Modifier.fillMaxWidth(),
+                                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                                ) {
+                                                    AmbientGlowIntensity.entries.forEach { preset ->
+                                                        val isSelected = ambientConfig.intensity == preset
+                                                        Surface(
+                                                            onClick = {
+                                                                ZenithHaptics.tick(context)
+                                                                ambientPrefManager.setIntensity(preset)
+                                                            },
+                                                            shape = RoundedCornerShape(9.dp),
+                                                            color = if (isSelected) zenithColors.accent else zenithColors.chipUnselected,
+                                                            border = if (isSelected) null else BorderStroke(0.9.dp, zenithColors.chipBorder),
+                                                            modifier = Modifier.weight(1f)
                                                         ) {
-                                                            Text(
-                                                                text = preset.displayName,
-                                                                color = if (isSelected) zenithColors.onAccent else zenithColors.textSecondary,
-                                                                fontSize = 12.sp,
-                                                                fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Normal
-                                                            )
+                                                            Box(
+                                                                modifier = Modifier.padding(vertical = 9.dp),
+                                                                contentAlignment = Alignment.Center
+                                                            ) {
+                                                                Text(
+                                                                    text = preset.displayName,
+                                                                    color = if (isSelected) zenithColors.onAccent else zenithColors.textSecondary,
+                                                                    fontSize = 12.sp,
+                                                                    fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Normal
+                                                                )
+                                                            }
                                                         }
                                                     }
                                                 }
                                             }
                                         }
                                     }
+                                }
+                            }
 
-                                    HorizontalDivider(color = zenithColors.divider, thickness = 0.8.dp)
-
+                            // 12. Player Seekbar Style Card
+                            item {
+                                SettingsOptionCard(accentTint = Color(0xFFEF4444)) {
                                     SettingsClickableRow(
                                         icon = Icons.Default.LinearScale,
                                         title = "Player Seekbar Style",
                                         subtitle = "${appearanceConfig.seekbarStyle.displayName} • ${appearanceConfig.seekbarStyle.description}",
+                                        iconTint = Color(0xFFEF4444),
                                         onClick = {
                                             ZenithHaptics.tick(context)
                                             showSeekbarStyleDialog = true
                                         }
                                     )
-
-                                    HorizontalDivider(color = zenithColors.divider, thickness = 0.8.dp)
-
-                                    val accentSubtitle = when (appearanceConfig.accentMode) {
-                                        AppAccentMode.DEFAULT_RED -> "Zenith Red (Default) • #E50914"
-                                        AppAccentMode.MATERIAL_YOU -> {
-                                            val oem = MaterialYouAccentResolver.detectOemUiLabel()
-                                            "Material You • Live wallpaper colors ($oem)"
-                                        }
-                                        AppAccentMode.CUSTOM -> {
-                                            "Custom Color • ${MaterialYouAccentResolver.formatHexRgb(appearanceConfig.customAccentArgb)}"
-                                        }
-                                    }
-                                    Row(
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .clickable {
-                                                ZenithHaptics.tick(context)
-                                                showAccentThemeDialog = true
-                                            }
-                                            .padding(horizontal = 16.dp, vertical = 14.dp),
-                                        verticalAlignment = Alignment.CenterVertically
-                                    ) {
-                                        Icon(
-                                            imageVector = Icons.Default.Palette,
-                                            contentDescription = null,
-                                            tint = zenithColors.textSecondary,
-                                            modifier = Modifier.size(22.dp)
-                                        )
-                                        Spacer(modifier = Modifier.width(14.dp))
-                                        Column(modifier = Modifier.weight(1f)) {
-                                            Text(
-                                                text = "App Accent & Material You",
-                                                color = zenithColors.textPrimary,
-                                                fontSize = 14.sp,
-                                                fontWeight = FontWeight.Medium
-                                            )
-                                            Text(
-                                                text = accentSubtitle,
-                                                color = zenithColors.textSecondary,
-                                                fontSize = 12.sp
-                                            )
-                                        }
-                                        Box(
-                                            modifier = Modifier
-                                                .size(20.dp)
-                                                .clip(CircleShape)
-                                                .background(zenithColors.accent)
-                                                .border(1.5.dp, Color.White.copy(alpha = 0.55f), CircleShape)
-                                        )
-                                        Spacer(modifier = Modifier.width(8.dp))
-                                        Icon(
-                                            imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
-                                            contentDescription = null,
-                                            tint = zenithColors.textMuted,
-                                            modifier = Modifier.size(18.dp)
-                                        )
-                                    }
                                 }
                             }
                         }
 
-                        SettingsCategory.HAPTICS -> item {
-                            Card(
-                                shape = RoundedCornerShape(12.dp),
-                                colors = CardDefaults.cardColors(containerColor = zenithColors.surface),
-                                border = if (zenithColors.isDark) null else BorderStroke(0.75.dp, zenithColors.cardBorder),
-                                modifier = Modifier.fillMaxWidth()
-                            ) {
-                                Column {
+                        SettingsCategory.HAPTICS -> {
+                            item {
+                                SettingsSectionTitle(
+                                    title = "Master Control",
+                                    accentTint = activeCategory.tintColor,
+                                    isFirst = true
+                                )
+                            }
+
+                            item {
+                                SettingsOptionCard(accentTint = activeCategory.tintColor) {
                                     SettingsSwitchRow(
                                         icon = Icons.Default.Vibration,
                                         title = "Haptic Feedback",
                                         subtitle = if (hapticConfig.isEnabled) "Tactile response active across buttons, gestures & player" else "Vibrations disabled throughout the app",
+                                        iconTint = activeCategory.tintColor,
                                         checked = hapticConfig.isEnabled,
                                         onCheckedChange = { enabled ->
                                             hapticManager.setEnabled(enabled)
@@ -1395,14 +1648,23 @@ fun SettingsScreen() {
                                             }
                                         }
                                     )
+                                }
+                            }
 
-                                    if (hapticConfig.isEnabled) {
-                                        HorizontalDivider(color = zenithColors.divider, thickness = 0.8.dp)
+                            if (hapticConfig.isEnabled) {
+                                item {
+                                    SettingsSectionTitle(
+                                        title = "Tactile Tuning",
+                                        accentTint = Color(0xFF8B5CF6)
+                                    )
+                                }
 
+                                item {
+                                    SettingsOptionCard(accentTint = Color(0xFF8B5CF6)) {
                                         Column(
                                             modifier = Modifier
                                                 .fillMaxWidth()
-                                                .padding(horizontal = 16.dp, vertical = 12.dp)
+                                                .padding(horizontal = 16.dp, vertical = 14.dp)
                                         ) {
                                             Row(
                                                 modifier = Modifier.fillMaxWidth(),
@@ -1410,18 +1672,16 @@ fun SettingsScreen() {
                                                 verticalAlignment = Alignment.CenterVertically
                                             ) {
                                                 Row(verticalAlignment = Alignment.CenterVertically) {
-                                                    Icon(
-                                                        imageVector = Icons.Default.Tune,
-                                                        contentDescription = null,
-                                                        tint = zenithColors.textSecondary,
-                                                        modifier = Modifier.size(20.dp)
+                                                    SettingsIconBadge(
+                                                        icon = Icons.Default.Tune,
+                                                        tintColor = Color(0xFF8B5CF6)
                                                     )
                                                     Spacer(modifier = Modifier.width(12.dp))
                                                     Text(
                                                         text = "Vibration Strength",
                                                         color = zenithColors.textPrimary,
-                                                        fontSize = 14.sp,
-                                                        fontWeight = FontWeight.Medium
+                                                        fontSize = 14.5.sp,
+                                                        fontWeight = FontWeight.SemiBold
                                                     )
                                                 }
                                                 Text(
@@ -1432,7 +1692,7 @@ fun SettingsScreen() {
                                                 )
                                             }
 
-                                            Spacer(modifier = Modifier.height(10.dp))
+                                            Spacer(modifier = Modifier.height(12.dp))
 
                                             Row(
                                                 modifier = Modifier.fillMaxWidth(),
@@ -1445,9 +1705,9 @@ fun SettingsScreen() {
                                                             hapticManager.setLevel(level)
                                                             ZenithHaptics.testPulse(context, level, hapticConfig.duration)
                                                         },
-                                                        shape = RoundedCornerShape(8.dp),
+                                                        shape = RoundedCornerShape(9.dp),
                                                         color = if (isSelected) zenithColors.accent else zenithColors.chipUnselected,
-                                                        border = if (isSelected) null else BorderStroke(1.dp, zenithColors.chipBorder),
+                                                        border = if (isSelected) null else BorderStroke(0.9.dp, zenithColors.chipBorder),
                                                         modifier = Modifier.weight(1f)
                                                     ) {
                                                         Box(
@@ -1465,13 +1725,15 @@ fun SettingsScreen() {
                                                 }
                                             }
                                         }
+                                    }
+                                }
 
-                                        HorizontalDivider(color = zenithColors.divider, thickness = 0.8.dp)
-
+                                item {
+                                    SettingsOptionCard(accentTint = Color(0xFFEC4899)) {
                                         Column(
                                             modifier = Modifier
                                                 .fillMaxWidth()
-                                                .padding(horizontal = 16.dp, vertical = 12.dp)
+                                                .padding(horizontal = 16.dp, vertical = 14.dp)
                                         ) {
                                             Row(
                                                 modifier = Modifier.fillMaxWidth(),
@@ -1479,18 +1741,16 @@ fun SettingsScreen() {
                                                 verticalAlignment = Alignment.CenterVertically
                                             ) {
                                                 Row(verticalAlignment = Alignment.CenterVertically) {
-                                                    Icon(
-                                                        imageVector = Icons.Default.Schedule,
-                                                        contentDescription = null,
-                                                        tint = zenithColors.textSecondary,
-                                                        modifier = Modifier.size(20.dp)
+                                                    SettingsIconBadge(
+                                                        icon = Icons.Default.Schedule,
+                                                        tintColor = Color(0xFFEC4899)
                                                     )
                                                     Spacer(modifier = Modifier.width(12.dp))
                                                     Text(
                                                         text = "Vibration Duration",
                                                         color = zenithColors.textPrimary,
-                                                        fontSize = 14.sp,
-                                                        fontWeight = FontWeight.Medium
+                                                        fontSize = 14.5.sp,
+                                                        fontWeight = FontWeight.SemiBold
                                                     )
                                                 }
                                                 Text(
@@ -1501,7 +1761,7 @@ fun SettingsScreen() {
                                                 )
                                             }
 
-                                            Spacer(modifier = Modifier.height(10.dp))
+                                            Spacer(modifier = Modifier.height(12.dp))
 
                                             Row(
                                                 modifier = Modifier.fillMaxWidth(),
@@ -1514,9 +1774,9 @@ fun SettingsScreen() {
                                                             hapticManager.setDuration(dur)
                                                             ZenithHaptics.testPulse(context, hapticConfig.level, dur)
                                                         },
-                                                        shape = RoundedCornerShape(8.dp),
+                                                        shape = RoundedCornerShape(9.dp),
                                                         color = if (isSelected) zenithColors.accent else zenithColors.chipUnselected,
-                                                        border = if (isSelected) null else BorderStroke(1.dp, zenithColors.chipBorder),
+                                                        border = if (isSelected) null else BorderStroke(0.9.dp, zenithColors.chipBorder),
                                                         modifier = Modifier.weight(1f)
                                                     ) {
                                                         Box(
@@ -1534,48 +1794,66 @@ fun SettingsScreen() {
                                                 }
                                             }
                                         }
+                                    }
+                                }
 
-                                        HorizontalDivider(color = zenithColors.divider, thickness = 0.8.dp)
+                                item {
+                                    SettingsSectionTitle(
+                                        title = "Feedback Surfaces & Test",
+                                        accentTint = Color(0xFF0EA5E9)
+                                    )
+                                }
 
+                                item {
+                                    SettingsOptionCard(accentTint = Color(0xFF0EA5E9)) {
                                         SettingsSwitchRow(
                                             icon = Icons.Default.TouchApp,
                                             title = "Navigation & Button Haptics",
                                             subtitle = "Feel subtle ticks when switching tabs, chips, or pressing buttons",
+                                            iconTint = Color(0xFF0EA5E9),
                                             checked = hapticConfig.navigationHaptics,
                                             onCheckedChange = {
                                                 hapticManager.setNavigationHaptics(it)
                                                 if (it) ZenithHaptics.tick(context)
                                             }
                                         )
+                                    }
+                                }
 
-                                        HorizontalDivider(color = zenithColors.divider, thickness = 0.8.dp)
-
+                                item {
+                                    SettingsOptionCard(accentTint = Color(0xFF10B981)) {
                                         SettingsSwitchRow(
                                             icon = Icons.Default.PlayArrow,
                                             title = "Player & Gesture Haptics",
                                             subtitle = "Tactile feedback for 10s seek, play/pause and swipe limits",
+                                            iconTint = Color(0xFF10B981),
                                             checked = hapticConfig.playerHaptics,
                                             onCheckedChange = {
                                                 hapticManager.setPlayerHaptics(it)
                                                 if (it) ZenithHaptics.click(context)
                                             }
                                         )
+                                    }
+                                }
 
-                                        HorizontalDivider(color = zenithColors.divider, thickness = 0.8.dp)
-
+                                item {
+                                    SettingsOptionCard(accentTint = Color(0xFFF59E0B)) {
                                         SettingsSwitchRow(
                                             icon = Icons.Default.SwapVert,
                                             title = "Scroll Haptics",
                                             subtitle = "Feel subtle tactile ticks while scrolling through lists and carousels",
+                                            iconTint = Color(0xFFF59E0B),
                                             checked = hapticConfig.scrollHaptics,
                                             onCheckedChange = {
                                                 hapticManager.setScrollHaptics(it)
                                                 if (it) ZenithHaptics.tick(context)
                                             }
                                         )
+                                    }
+                                }
 
-                                        HorizontalDivider(color = zenithColors.divider, thickness = 0.8.dp)
-
+                                item {
+                                    SettingsOptionCard(accentTint = zenithColors.accent) {
                                         Row(
                                             modifier = Modifier
                                                 .fillMaxWidth()
@@ -1585,39 +1863,54 @@ fun SettingsScreen() {
                                                 .padding(horizontal = 16.dp, vertical = 14.dp),
                                             verticalAlignment = Alignment.CenterVertically
                                         ) {
-                                            Icon(
-                                                imageVector = Icons.Default.Vibration,
-                                                contentDescription = null,
-                                                tint = zenithColors.accent,
-                                                modifier = Modifier.size(20.dp)
+                                            SettingsIconBadge(
+                                                icon = Icons.Default.Vibration,
+                                                tintColor = zenithColors.accent
                                             )
-                                            Spacer(modifier = Modifier.width(12.dp))
-                                            Text(
-                                                text = "Test Haptic Pulse",
-                                                color = zenithColors.textPrimary,
-                                                fontSize = 14.sp,
-                                                fontWeight = FontWeight.Medium,
-                                                modifier = Modifier.weight(1f)
-                                            )
-                                            Text(
-                                                text = "Tap to feel",
-                                                color = zenithColors.textSecondary,
-                                                fontSize = 12.sp
-                                            )
+                                            Spacer(modifier = Modifier.width(14.dp))
+                                            Column(modifier = Modifier.weight(1f)) {
+                                                Text(
+                                                    text = "Test Haptic Pulse",
+                                                    color = zenithColors.textPrimary,
+                                                    fontSize = 14.5.sp,
+                                                    fontWeight = FontWeight.SemiBold
+                                                )
+                                                Text(
+                                                    text = "Preview current strength & duration instantly",
+                                                    color = zenithColors.textSecondary,
+                                                    fontSize = 12.sp
+                                                )
+                                            }
+                                            Surface(
+                                                shape = RoundedCornerShape(999.dp),
+                                                color = zenithColors.accentSoft,
+                                                border = BorderStroke(0.75.dp, zenithColors.accentBorder)
+                                            ) {
+                                                Text(
+                                                    text = "Tap to feel",
+                                                    color = zenithColors.accent,
+                                                    fontSize = 11.sp,
+                                                    fontWeight = FontWeight.Bold,
+                                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
+                                                )
+                                            }
                                         }
                                     }
                                 }
                             }
                         }
 
-                        SettingsCategory.STREAMING -> item {
-                            Card(
-                                shape = RoundedCornerShape(12.dp),
-                                colors = CardDefaults.cardColors(containerColor = zenithColors.surface),
-                                border = if (zenithColors.isDark) null else BorderStroke(0.75.dp, zenithColors.cardBorder),
-                                modifier = Modifier.fillMaxWidth()
-                            ) {
-                                Column {
+                        SettingsCategory.STREAMING -> {
+                            item {
+                                SettingsSectionTitle(
+                                    title = "Source & Catalog",
+                                    accentTint = activeCategory.tintColor,
+                                    isFirst = true
+                                )
+                            }
+
+                            item {
+                                SettingsOptionCard(accentTint = activeCategory.tintColor) {
                                     SettingsClickableRow(
                                         icon = Icons.Default.Dns,
                                         title = "Streaming Source Mode",
@@ -1626,20 +1919,24 @@ fun SettingsScreen() {
                                         } else {
                                             streamingSourceMode.displayName
                                         },
+                                        iconTint = activeCategory.tintColor,
                                         enabled = !isSingleProviderMode,
                                         onClick = {
                                             ZenithHaptics.tick(context)
                                             showStreamingSourceModeDialog = true
                                         }
                                     )
+                                }
+                            }
 
-                                    if (!isSingleProviderMode && streamingSourceMode == StreamingSourceMode.MULTI_CLOUD) {
-                                        HorizontalDivider(color = zenithColors.divider, thickness = 0.8.dp)
-
+                            if (!isSingleProviderMode && streamingSourceMode == StreamingSourceMode.MULTI_CLOUD) {
+                                item {
+                                    SettingsOptionCard(accentTint = Color(0xFF8B5CF6)) {
                                         SettingsSwitchRow(
                                             icon = Icons.Default.AutoAwesome,
                                             title = "Auto-Fallback to OTT Mirrors",
                                             subtitle = "Switch automatically to OTT Mirror HLS servers if Multi-Cloud finds 0 streams",
+                                            iconTint = Color(0xFF8B5CF6),
                                             checked = autoFallbackToOtt,
                                             onCheckedChange = { enabled ->
                                                 ZenithHaptics.click(context)
@@ -1654,63 +1951,34 @@ fun SettingsScreen() {
                                             }
                                         )
                                     }
+                                }
+                            }
 
-                                    HorizontalDivider(color = zenithColors.divider, thickness = 0.8.dp)
-
-                                    SettingsClickableRow(
-                                        icon = Icons.Default.HighQuality,
-                                        title = "Default Video Quality",
-                                        subtitle = selectedQuality,
-                                        onClick = {
-                                            ZenithHaptics.tick(context)
-                                            selectedQuality = when (selectedQuality) {
-                                                "Auto (Adaptive)" -> "1080p Full HD"
-                                                "1080p Full HD" -> "720p HD"
-                                                "720p HD" -> "480p SD"
-                                                else -> "Auto (Adaptive)"
-                                            }
-                                        }
-                                    )
-
-                                    HorizontalDivider(color = zenithColors.divider, thickness = 0.8.dp)
-
-                                    SettingsClickableRow(
-                                        icon = Icons.Default.Subtitles,
-                                        title = "Preferred Subtitle Language",
-                                        subtitle = selectedSubtitleLang,
-                                        onClick = {
-                                            ZenithHaptics.tick(context)
-                                            selectedSubtitleLang = when (selectedSubtitleLang) {
-                                                "English" -> "Hindi"
-                                                "Hindi" -> "Spanish"
-                                                "Spanish" -> "French"
-                                                else -> "English"
-                                            }
-                                        }
-                                    )
-
-                                    HorizontalDivider(color = zenithColors.divider, thickness = 0.8.dp)
-
-                                    val selectedCatalogName = if (isSingleProviderMode) {
-                                        "${CatalogProviderManager.getProviderInfo(selectedCatalogProviderId)?.displayName ?: selectedCatalogProviderId} only"
-                                    } else if (streamingSourceMode == StreamingSourceMode.OTT_MIRRORS) {
-                                        "OTT Mirrors (Netflix · Prime Video · Disney+)"
-                                    } else {
-                                        "All Providers (Default · Unified TMDB catalog)"
-                                    }
+                            item {
+                                val selectedCatalogName = if (isSingleProviderMode) {
+                                    "${CatalogProviderManager.getProviderInfo(selectedCatalogProviderId)?.displayName ?: selectedCatalogProviderId} only"
+                                } else if (streamingSourceMode == StreamingSourceMode.OTT_MIRRORS) {
+                                    "OTT Mirrors (Netflix · Prime Video · Disney+)"
+                                } else {
+                                    "All Providers (Default · Unified TMDB catalog)"
+                                }
+                                SettingsOptionCard(accentTint = Color(0xFF0EA5E9)) {
                                     SettingsClickableRow(
                                         icon = Icons.Default.Apps,
                                         title = "Content Provider",
                                         subtitle = selectedCatalogName,
+                                        iconTint = Color(0xFF0EA5E9),
                                         onClick = {
                                             ZenithHaptics.tick(context)
                                             showCatalogProviderDialog = true
                                         }
                                     )
+                                }
+                            }
 
-                                    HorizontalDivider(color = zenithColors.divider, thickness = 0.8.dp)
-
-                                    val regionDisabled = isSingleProviderMode || streamingSourceMode == StreamingSourceMode.OTT_MIRRORS
+                            item {
+                                val regionDisabled = isSingleProviderMode || streamingSourceMode == StreamingSourceMode.OTT_MIRRORS
+                                SettingsOptionCard(accentTint = Color(0xFF10B981)) {
                                     SettingsClickableRow(
                                         icon = Icons.Default.Public,
                                         title = "Content Region",
@@ -1725,52 +1993,113 @@ fun SettingsScreen() {
                                                 else -> "${selectedContentRegion.displayName} (70% Regional / 30% Global)"
                                             }
                                         },
+                                        iconTint = Color(0xFF10B981),
                                         enabled = !regionDisabled,
                                         onClick = {
                                             ZenithHaptics.tick(context)
                                             showRegionDialog = true
                                         }
                                     )
+                                }
+                            }
 
-                                    HorizontalDivider(color = zenithColors.divider, thickness = 0.8.dp)
+                            item {
+                                SettingsSectionTitle(
+                                    title = "Video & Subtitles",
+                                    accentTint = Color(0xFFF59E0B)
+                                )
+                            }
 
-                                    val excludedSummary = if (excludedQualities.isEmpty()) {
-                                        "None (All resolutions shown)"
-                                    } else {
-                                        "Hidden: ${excludedQualities.sorted().joinToString(", ")}"
-                                    }
+                            item {
+                                SettingsOptionCard(accentTint = Color(0xFFF59E0B)) {
+                                    SettingsClickableRow(
+                                        icon = Icons.Default.HighQuality,
+                                        title = "Default Video Quality",
+                                        subtitle = selectedQuality,
+                                        iconTint = Color(0xFFF59E0B),
+                                        onClick = {
+                                            ZenithHaptics.tick(context)
+                                            selectedQuality = when (selectedQuality) {
+                                                "Auto (Adaptive)" -> "1080p Full HD"
+                                                "1080p Full HD" -> "720p HD"
+                                                "720p HD" -> "480p SD"
+                                                else -> "Auto (Adaptive)"
+                                            }
+                                        }
+                                    )
+                                }
+                            }
+
+                            item {
+                                SettingsOptionCard(accentTint = Color(0xFF06B6D4)) {
+                                    SettingsClickableRow(
+                                        icon = Icons.Default.Subtitles,
+                                        title = "Preferred Subtitle Language",
+                                        subtitle = selectedSubtitleLang,
+                                        iconTint = Color(0xFF06B6D4),
+                                        onClick = {
+                                            ZenithHaptics.tick(context)
+                                            selectedSubtitleLang = when (selectedSubtitleLang) {
+                                                "English" -> "Hindi"
+                                                "Hindi" -> "Spanish"
+                                                "Spanish" -> "French"
+                                                else -> "English"
+                                            }
+                                        }
+                                    )
+                                }
+                            }
+
+                            item {
+                                SettingsSectionTitle(
+                                    title = "Stream Filtering & Priority",
+                                    accentTint = Color(0xFFEC4899)
+                                )
+                            }
+
+                            item {
+                                val excludedSummary = if (excludedQualities.isEmpty()) {
+                                    "None (All resolutions shown)"
+                                } else {
+                                    "Hidden: ${excludedQualities.sorted().joinToString(", ")}"
+                                }
+                                SettingsOptionCard(accentTint = Color(0xFFEC4899)) {
                                     SettingsClickableRow(
                                         icon = Icons.Default.FilterAlt,
                                         title = "Hide Bad Qualities",
                                         subtitle = excludedSummary,
+                                        iconTint = Color(0xFFEC4899),
                                         onClick = {
                                             ZenithHaptics.tick(context)
                                             showExcludedQualitiesDialog = true
                                         }
                                     )
+                                }
+                            }
 
-                                    HorizontalDivider(color = zenithColors.divider, thickness = 0.8.dp)
-
-                                    val enabledProviderNames = com.oam.zenithmovies.data.repository.StreamPreferencePolicy
-                                        .effectiveEnabledProviders(providerOrder, disabledProviders)
-                                        .take(3)
-                                        .mapNotNull { id ->
-                                            com.oam.zenithmovies.data.repository.StreamPreferencePolicy.ALL_PROVIDERS
-                                                .firstOrNull { it.id == id }?.displayName?.substringBefore(" &")
-                                        }
-                                    val providerSummary = if (isSingleProviderMode) {
-                                        "Locked to ${CatalogProviderManager.getProviderInfo(selectedCatalogProviderId)?.displayName ?: selectedCatalogProviderId}"
-                                    } else if (streamingSourceMode == StreamingSourceMode.OTT_MIRRORS) {
-                                        "Paused while OTT Mirror Servers (HLS) mode is active"
-                                    } else if (disabledProviders.isEmpty() && providerOrder == com.oam.zenithmovies.data.repository.StreamPreferencePolicy.DEFAULT_PROVIDER_ORDER) {
-                                        "Auto priority: ${enabledProviderNames.joinToString(" → ")}"
-                                    } else {
-                                        "Priority: ${enabledProviderNames.joinToString(" → ")} (${disabledProviders.size} hidden)"
+                            item {
+                                val enabledProviderNames = com.oam.zenithmovies.data.repository.StreamPreferencePolicy
+                                    .effectiveEnabledProviders(providerOrder, disabledProviders)
+                                    .take(3)
+                                    .mapNotNull { id ->
+                                        com.oam.zenithmovies.data.repository.StreamPreferencePolicy.ALL_PROVIDERS
+                                            .firstOrNull { it.id == id }?.displayName?.substringBefore(" &")
                                     }
+                                val providerSummary = if (isSingleProviderMode) {
+                                    "Locked to ${CatalogProviderManager.getProviderInfo(selectedCatalogProviderId)?.displayName ?: selectedCatalogProviderId}"
+                                } else if (streamingSourceMode == StreamingSourceMode.OTT_MIRRORS) {
+                                    "Paused while OTT Mirror Servers (HLS) mode is active"
+                                } else if (disabledProviders.isEmpty() && providerOrder == com.oam.zenithmovies.data.repository.StreamPreferencePolicy.DEFAULT_PROVIDER_ORDER) {
+                                    "Auto priority: ${enabledProviderNames.joinToString(" → ")}"
+                                } else {
+                                    "Priority: ${enabledProviderNames.joinToString(" → ")} (${disabledProviders.size} hidden)"
+                                }
+                                SettingsOptionCard(accentTint = Color(0xFF6366F1)) {
                                     SettingsClickableRow(
                                         icon = Icons.Default.Tune,
                                         title = "Stream Providers & Priority",
                                         subtitle = providerSummary,
+                                        iconTint = Color(0xFF6366F1),
                                         enabled = !isSingleProviderMode && streamingSourceMode == StreamingSourceMode.MULTI_CLOUD,
                                         onClick = {
                                             ZenithHaptics.tick(context)
@@ -1781,30 +2110,44 @@ fun SettingsScreen() {
                             }
                         }
 
-                        SettingsCategory.NETWORK -> item {
-                            Card(
-                                shape = RoundedCornerShape(12.dp),
-                                colors = CardDefaults.cardColors(containerColor = zenithColors.surface),
-                                border = if (zenithColors.isDark) null else BorderStroke(0.75.dp, zenithColors.cardBorder),
-                                modifier = Modifier.fillMaxWidth()
-                            ) {
-                                Column {
+                        SettingsCategory.NETWORK -> {
+                            item {
+                                SettingsSectionTitle(
+                                    title = "DNS & Routing",
+                                    accentTint = activeCategory.tintColor,
+                                    isFirst = true
+                                )
+                            }
+
+                            item {
+                                SettingsOptionCard(accentTint = activeCategory.tintColor) {
                                     SettingsClickableRow(
                                         icon = Icons.Default.Dns,
                                         title = "DNS over HTTPS (DoH)",
                                         subtitle = activeDnsProvider.displayName,
+                                        iconTint = activeCategory.tintColor,
                                         onClick = {
                                             ZenithHaptics.tick(context)
                                             showDnsDialog = true
                                         }
                                     )
+                                }
+                            }
 
-                                    HorizontalDivider(color = zenithColors.divider, thickness = 0.8.dp)
+                            item {
+                                SettingsSectionTitle(
+                                    title = "Speed & Anti-Block Protection",
+                                    accentTint = Color(0xFF10B981)
+                                )
+                            }
 
+                            item {
+                                SettingsOptionCard(accentTint = Color(0xFFF59E0B)) {
                                     SettingsSwitchRow(
                                         icon = Icons.Default.Speed,
                                         title = "Faster Playback on Slow Servers",
                                         subtitle = "Uses up to 4 parallel HTTP Range connections when single-connection speed drops below 1.5 MB/s",
+                                        iconTint = Color(0xFFF59E0B),
                                         checked = parallelStreamingEnabled,
                                         onCheckedChange = { enabled ->
                                             ZenithHaptics.click(context)
@@ -1812,13 +2155,16 @@ fun SettingsScreen() {
                                             serverPrefMgr.setParallelStreamingEnabled(enabled)
                                         }
                                     )
+                                }
+                            }
 
-                                    HorizontalDivider(color = zenithColors.divider, thickness = 0.8.dp)
-
+                            item {
+                                SettingsOptionCard(accentTint = Color(0xFF10B981)) {
                                     SettingsSwitchRow(
                                         icon = Icons.Default.Security,
                                         title = "Automated Cloudflare / WAF Solver",
                                         subtitle = "Bypasses anti-bot challenges and 403 blocks during stream extraction",
+                                        iconTint = Color(0xFF10B981),
                                         checked = true,
                                         onCheckedChange = {
                                             ZenithHaptics.click(context)
@@ -1829,21 +2175,17 @@ fun SettingsScreen() {
                             }
                         }
 
-                        SettingsCategory.DOWNLOADS -> item {
-                            var appCacheBytes by remember { mutableStateOf<Long?>(null) }
-                            var clearingCache by remember { mutableStateOf(false) }
-                            LaunchedEffect(selectedCategory) {
-                                appCacheBytes = withContext(Dispatchers.IO) {
-                                    CacheMaintenanceManager.computeAppCacheSizeBytes(context)
-                                }
+                        SettingsCategory.DOWNLOADS -> {
+                            item {
+                                SettingsSectionTitle(
+                                    title = "Download Preferences",
+                                    accentTint = activeCategory.tintColor,
+                                    isFirst = true
+                                )
                             }
-                            Card(
-                                shape = RoundedCornerShape(12.dp),
-                                colors = CardDefaults.cardColors(containerColor = zenithColors.surface),
-                                border = if (zenithColors.isDark) null else BorderStroke(0.75.dp, zenithColors.cardBorder),
-                                modifier = Modifier.fillMaxWidth()
-                            ) {
-                                Column {
+
+                            item {
+                                SettingsOptionCard(accentTint = activeCategory.tintColor) {
                                     SettingsSwitchRow(
                                         icon = Icons.Default.Wifi,
                                         title = "Download on Wi-Fi Only",
@@ -1852,24 +2194,43 @@ fun SettingsScreen() {
                                         } else {
                                             "Off • Allows downloading on both Wi-Fi and mobile data"
                                         },
+                                        iconTint = activeCategory.tintColor,
                                         checked = appearanceConfig.wifiOnlyDownloads,
                                         onCheckedChange = {
                                             ZenithHaptics.click(context)
                                             appearanceManager.setWifiOnlyDownloads(it)
                                         }
                                     )
+                                }
+                            }
 
-                                    HorizontalDivider(color = zenithColors.divider, thickness = 0.8.dp)
+                            item {
+                                SettingsSectionTitle(
+                                    title = "Cache & Storage",
+                                    accentTint = Color(0xFFF97316)
+                                )
+                            }
 
-                                    val cacheSubtitle = when {
-                                        clearingCache -> "Clearing image, WebView & temporary caches..."
-                                        appCacheBytes != null -> "${InternalStorageHelper.formatSiStorageBytes(appCacheBytes!!)} cached • Clears images, WebView & temp files (keeps downloads)"
-                                        else -> "Frees up space without deleting downloaded movies"
+                            item {
+                                var appCacheBytes by remember { mutableStateOf<Long?>(null) }
+                                var clearingCache by remember { mutableStateOf(false) }
+                                LaunchedEffect(selectedCategory) {
+                                    appCacheBytes = withContext(Dispatchers.IO) {
+                                        CacheMaintenanceManager.computeAppCacheSizeBytes(context)
                                     }
+                                }
+                                val cacheSubtitle = when {
+                                    clearingCache -> "Clearing image, WebView & temporary caches..."
+                                    appCacheBytes != null -> "${InternalStorageHelper.formatSiStorageBytes(appCacheBytes!!)} cached • Clears images, WebView & temp files (keeps downloads)"
+                                    else -> "Frees up space without deleting downloaded movies"
+                                }
+
+                                SettingsOptionCard(accentTint = Color(0xFFF97316)) {
                                     SettingsClickableRow(
                                         icon = Icons.Default.CleaningServices,
                                         title = "Clear Cache & Temporary Files",
                                         subtitle = cacheSubtitle,
+                                        iconTint = Color(0xFFF97316),
                                         onClick = {
                                             if (clearingCache) return@SettingsClickableRow
                                             ZenithHaptics.heavyClick(context)
@@ -1894,35 +2255,39 @@ fun SettingsScreen() {
                             }
                         }
 
-                        SettingsCategory.UPDATES -> item {
-                            Card(
-                                shape = RoundedCornerShape(12.dp),
-                                colors = CardDefaults.cardColors(containerColor = zenithColors.surface),
-                                border = if (zenithColors.isDark) null else BorderStroke(0.75.dp, zenithColors.cardBorder),
-                                modifier = Modifier.fillMaxWidth()
-                            ) {
-                                Column(modifier = Modifier.fillMaxWidth()) {
-                                    val lastCheckMs = otaManager.getLastCheckedAtMs()
-                                    val lastCheckText = remember(lastCheckMs, otaUiState) {
-                                        if (lastCheckMs <= 0L) "Never checked"
-                                        else java.text.DateFormat.getDateTimeInstance(
-                                            java.text.DateFormat.SHORT,
-                                            java.text.DateFormat.SHORT
-                                        ).format(java.util.Date(lastCheckMs))
-                                    }
-                                    val updateSubtitle = when (val state = otaUiState) {
-                                        is com.oam.zenithmovies.data.update.OtaUiState.Checking -> "Checking for updates..."
-                                        is com.oam.zenithmovies.data.update.OtaUiState.Downloading -> "Downloading v${state.manifest.versionName}..."
-                                        is com.oam.zenithmovies.data.update.OtaUiState.Verifying -> "Verifying APK integrity..."
-                                        is com.oam.zenithmovies.data.update.OtaUiState.ReadyToInstall -> "Verified v${state.manifest.versionName} ready to install"
-                                        is com.oam.zenithmovies.data.update.OtaUiState.Available -> "Update v${state.manifest.versionName} available"
-                                        else -> "Current: v${com.oam.zenithmovies.BuildConfig.VERSION_NAME} (Build ${com.oam.zenithmovies.BuildConfig.VERSION_CODE}) • $lastCheckText"
-                                    }
+                        SettingsCategory.UPDATES -> {
+                            item {
+                                SettingsSectionTitle(
+                                    title = "App Updates",
+                                    accentTint = activeCategory.tintColor,
+                                    isFirst = true
+                                )
+                            }
 
+                            item {
+                                val lastCheckMs = otaManager.getLastCheckedAtMs()
+                                val lastCheckText = remember(lastCheckMs, otaUiState) {
+                                    if (lastCheckMs <= 0L) "Never checked"
+                                    else java.text.DateFormat.getDateTimeInstance(
+                                        java.text.DateFormat.SHORT,
+                                        java.text.DateFormat.SHORT
+                                    ).format(java.util.Date(lastCheckMs))
+                                }
+                                val updateSubtitle = when (val state = otaUiState) {
+                                    is com.oam.zenithmovies.data.update.OtaUiState.Checking -> "Checking for updates..."
+                                    is com.oam.zenithmovies.data.update.OtaUiState.Downloading -> "Downloading v${state.manifest.versionName}..."
+                                    is com.oam.zenithmovies.data.update.OtaUiState.Verifying -> "Verifying APK integrity..."
+                                    is com.oam.zenithmovies.data.update.OtaUiState.ReadyToInstall -> "Verified v${state.manifest.versionName} ready to install"
+                                    is com.oam.zenithmovies.data.update.OtaUiState.Available -> "Update v${state.manifest.versionName} available"
+                                    else -> "Current: v${com.oam.zenithmovies.BuildConfig.VERSION_NAME} (Build ${com.oam.zenithmovies.BuildConfig.VERSION_CODE}) • $lastCheckText"
+                                }
+
+                                SettingsOptionCard(accentTint = activeCategory.tintColor) {
                                     SettingsClickableRow(
                                         icon = Icons.Default.SystemUpdate,
                                         title = "Check for Updates",
                                         subtitle = updateSubtitle,
+                                        iconTint = activeCategory.tintColor,
                                         onClick = {
                                             ZenithHaptics.click(context)
                                             coroutineScope.launch {
@@ -1943,26 +2308,39 @@ fun SettingsScreen() {
                                             }
                                         }
                                     )
+                                }
+                            }
 
-                                    HorizontalDivider(color = zenithColors.divider, thickness = 0.8.dp)
-
+                            item {
+                                SettingsOptionCard(accentTint = Color(0xFF0EA5E9)) {
                                     SettingsSwitchRow(
                                         icon = Icons.Default.Update,
                                         title = "Automatic Update Checks",
                                         subtitle = "Check GitHub Releases on launch and periodically in background",
+                                        iconTint = Color(0xFF0EA5E9),
                                         checked = autoUpdateCheckEnabled,
                                         onCheckedChange = { enabled ->
                                             ZenithHaptics.tick(context)
                                             otaManager.setAutoCheckEnabled(enabled)
                                         }
                                     )
+                                }
+                            }
 
-                                    HorizontalDivider(color = zenithColors.divider, thickness = 0.8.dp)
+                            item {
+                                SettingsSectionTitle(
+                                    title = "Remote Configuration",
+                                    accentTint = Color(0xFF8B5CF6)
+                                )
+                            }
 
+                            item {
+                                SettingsOptionCard(accentTint = Color(0xFF8B5CF6)) {
                                     SettingsClickableRow(
                                         icon = Icons.Default.Sync,
                                         title = "Sync Remote Configuration",
                                         subtitle = "Config v${remoteConfig.configVersion} • Server mirrors, sections & accent theme",
+                                        iconTint = Color(0xFF8B5CF6),
                                         onClick = {
                                             ZenithHaptics.click(context)
                                             coroutineScope.launch {
@@ -1982,80 +2360,93 @@ fun SettingsScreen() {
                             }
                         }
 
-                        SettingsCategory.ABOUT -> item {
-                            Card(
-                                shape = RoundedCornerShape(12.dp),
-                                colors = CardDefaults.cardColors(containerColor = zenithColors.surface),
-                                border = if (zenithColors.isDark) null else BorderStroke(0.75.dp, zenithColors.cardBorder),
-                                modifier = Modifier.fillMaxWidth()
-                            ) {
-                                Row(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .padding(16.dp),
-                                    verticalAlignment = Alignment.CenterVertically
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Default.Info,
-                                        contentDescription = null,
-                                        tint = zenithColors.accent,
-                                        modifier = Modifier.size(20.dp)
-                                    )
-                                    Spacer(modifier = Modifier.width(10.dp))
-                                    Text(
-                                        text = "Zenith Movies v${com.oam.zenithmovies.BuildConfig.VERSION_NAME} (Build ${com.oam.zenithmovies.BuildConfig.VERSION_CODE})",
-                                        color = zenithColors.textPrimary,
-                                        fontSize = 15.sp,
-                                        fontWeight = FontWeight.Bold
-                                    )
+                        SettingsCategory.ABOUT -> {
+                            item {
+                                SettingsSectionTitle(
+                                    title = "Application Info",
+                                    accentTint = activeCategory.tintColor,
+                                    isFirst = true
+                                )
+                            }
+
+                            item {
+                                SettingsOptionCard(accentTint = activeCategory.tintColor) {
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(horizontal = 16.dp, vertical = 16.dp),
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        SettingsIconBadge(
+                                            icon = Icons.Default.Info,
+                                            tintColor = activeCategory.tintColor
+                                        )
+                                        Spacer(modifier = Modifier.width(14.dp))
+                                        Column(modifier = Modifier.weight(1f)) {
+                                            Text(
+                                                text = "Zenith Movies",
+                                                color = zenithColors.textPrimary,
+                                                fontSize = 15.sp,
+                                                fontWeight = FontWeight.Bold
+                                            )
+                                            Spacer(modifier = Modifier.height(2.dp))
+                                            Text(
+                                                text = "Version ${com.oam.zenithmovies.BuildConfig.VERSION_NAME} (Build ${com.oam.zenithmovies.BuildConfig.VERSION_CODE})",
+                                                color = zenithColors.textSecondary,
+                                                fontSize = 12.5.sp
+                                            )
+                                        }
+                                    }
                                 }
                             }
 
-                            Spacer(modifier = Modifier.height(22.dp))
+                            item {
+                                Spacer(modifier = Modifier.height(10.dp))
 
-                            val heartScale: Float = if (zenithColors.performanceMode) {
-                                1f
-                            } else {
-                                val heartTransition = rememberInfiniteTransition(label = "madeWithHeartPulse")
-                                val animatedHeartScale by heartTransition.animateFloat(
-                                    initialValue = 0.88f,
-                                    targetValue = 1.24f,
-                                    animationSpec = infiniteRepeatable(
-                                        animation = tween(durationMillis = 700, easing = FastOutSlowInEasing),
-                                        repeatMode = RepeatMode.Reverse
-                                    ),
-                                    label = "heartScale"
-                                )
-                                animatedHeartScale
-                            }
+                                val heartScale: Float = if (zenithColors.performanceMode) {
+                                    1f
+                                } else {
+                                    val heartTransition = rememberInfiniteTransition(label = "madeWithHeartPulse")
+                                    val animatedHeartScale by heartTransition.animateFloat(
+                                        initialValue = 0.88f,
+                                        targetValue = 1.24f,
+                                        animationSpec = infiniteRepeatable(
+                                            animation = tween(durationMillis = 700, easing = FastOutSlowInEasing),
+                                            repeatMode = RepeatMode.Reverse
+                                        ),
+                                        label = "heartScale"
+                                    )
+                                    animatedHeartScale
+                                }
 
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(vertical = 8.dp),
-                                horizontalArrangement = Arrangement.Center,
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Text(
-                                    text = "Made with ",
-                                    color = zenithColors.textSecondary,
-                                    fontSize = 13.sp,
-                                    fontWeight = FontWeight.Medium
-                                )
-                                Icon(
-                                    imageVector = Icons.Default.Favorite,
-                                    contentDescription = "Heart",
-                                    tint = zenithColors.accent,
+                                Row(
                                     modifier = Modifier
-                                        .size(16.dp)
-                                        .scale(heartScale)
-                                )
-                                Text(
-                                    text = " By Oam",
-                                    color = zenithColors.textSecondary,
-                                    fontSize = 13.sp,
-                                    fontWeight = FontWeight.Medium
-                                )
+                                        .fillMaxWidth()
+                                        .padding(vertical = 8.dp),
+                                    horizontalArrangement = Arrangement.Center,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Text(
+                                        text = "Made with ",
+                                        color = zenithColors.textSecondary,
+                                        fontSize = 13.sp,
+                                        fontWeight = FontWeight.Medium
+                                    )
+                                    Icon(
+                                        imageVector = Icons.Default.Favorite,
+                                        contentDescription = "Heart",
+                                        tint = zenithColors.accent,
+                                        modifier = Modifier
+                                            .size(16.dp)
+                                            .scale(heartScale)
+                                    )
+                                    Text(
+                                        text = " By Oam",
+                                        color = zenithColors.textSecondary,
+                                        fontSize = 13.sp,
+                                        fontWeight = FontWeight.Medium
+                                    )
+                                }
                             }
                         }
                     }
@@ -2193,6 +2584,20 @@ fun SettingsScreen() {
                 ZenithToastManager.show(context, "Catalog switched to $label")
             },
             onDismiss = { showCatalogProviderDialog = false }
+        )
+    }
+
+    if (showNavBarStyleDialog) {
+        NavBarStyleSelectionDialog(
+            currentStyle = appearanceConfig.navBarStyle,
+            backdrop = settingsBackdrop,
+            onSelect = { style ->
+                ZenithHaptics.click(context)
+                appearanceManager.setNavBarStyle(style)
+                showNavBarStyleDialog = false
+                ZenithToastManager.show(context, "Navigation bar set to ${style.displayName}")
+            },
+            onDismiss = { showNavBarStyleDialog = false }
         )
     }
 
@@ -3528,10 +3933,142 @@ private fun SettingsSubPageHeader(
 }
 
 @Composable
+private fun SettingsSectionTitle(
+    title: String,
+    accentTint: Color,
+    isFirst: Boolean = false
+) {
+    val zenithColors = ZenithTheme.colors
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(
+                start = 4.dp,
+                end = 4.dp,
+                top = if (isFirst) 2.dp else 10.dp,
+                bottom = 2.dp
+            )
+    ) {
+        Box(
+            modifier = Modifier
+                .size(width = 3.dp, height = 13.dp)
+                .clip(RoundedCornerShape(999.dp))
+                .background(accentTint)
+        )
+        Spacer(modifier = Modifier.width(8.dp))
+        Text(
+            text = title.uppercase(Locale.getDefault()),
+            color = zenithColors.textMuted,
+            fontSize = 11.sp,
+            fontWeight = FontWeight.Bold,
+            letterSpacing = 0.9.sp
+        )
+    }
+}
+
+@Composable
+private fun SettingsOptionCard(
+    accentTint: Color = ZenithTheme.colors.accent,
+    modifier: Modifier = Modifier,
+    content: @Composable () -> Unit
+) {
+    val zenithColors = ZenithTheme.colors
+    val cardShape = RoundedCornerShape(18.dp)
+    Box(
+        modifier = modifier
+            .fillMaxWidth()
+            .then(
+                if (zenithColors.isDark || zenithColors.performanceMode) {
+                    Modifier
+                } else {
+                    Modifier.shadow(
+                        elevation = 4.dp,
+                        shape = cardShape,
+                        ambientColor = Color(0xFF0F172A).copy(alpha = 0.06f),
+                        spotColor = Color(0xFF0F172A).copy(alpha = 0.06f)
+                    )
+                }
+            )
+            .clip(cardShape)
+            .background(
+                brush = Brush.verticalGradient(
+                    colors = if (zenithColors.isDark) {
+                        listOf(
+                            zenithColors.surface.copy(alpha = 0.96f),
+                            zenithColors.surface.copy(alpha = 0.88f)
+                        )
+                    } else {
+                        listOf(
+                            Color.White,
+                            Color(0xFFFAFBFD)
+                        )
+                    }
+                ),
+                shape = cardShape
+            )
+            .border(
+                BorderStroke(
+                    0.9.dp,
+                    Brush.verticalGradient(
+                        colors = if (zenithColors.isDark) {
+                            listOf(
+                                Color.White.copy(alpha = 0.12f),
+                                accentTint.copy(alpha = 0.18f)
+                            )
+                        } else {
+                            listOf(
+                                zenithColors.cardBorder,
+                                accentTint.copy(alpha = 0.24f)
+                            )
+                        }
+                    )
+                ),
+                cardShape
+            )
+    ) {
+        content()
+    }
+}
+
+@Composable
+private fun SettingsIconBadge(
+    icon: ImageVector,
+    tintColor: Color,
+    modifier: Modifier = Modifier
+) {
+    val zenithColors = ZenithTheme.colors
+    val badgeShape = RoundedCornerShape(11.dp)
+    Box(
+        contentAlignment = Alignment.Center,
+        modifier = modifier
+            .size(36.dp)
+            .clip(badgeShape)
+            .background(
+                color = tintColor.copy(alpha = if (zenithColors.isDark) 0.16f else 0.12f),
+                shape = badgeShape
+            )
+            .border(
+                width = 0.8.dp,
+                color = tintColor.copy(alpha = if (zenithColors.isDark) 0.30f else 0.24f),
+                shape = badgeShape
+            )
+    ) {
+        Icon(
+            imageVector = icon,
+            contentDescription = null,
+            tint = tintColor,
+            modifier = Modifier.size(19.dp)
+        )
+    }
+}
+
+@Composable
 private fun SettingsClickableRow(
     icon: ImageVector,
     title: String,
     subtitle: String,
+    iconTint: Color = ZenithTheme.colors.accent,
     enabled: Boolean = true,
     onClick: () -> Unit
 ) {
@@ -3544,11 +4081,9 @@ private fun SettingsClickableRow(
             .padding(horizontal = 16.dp, vertical = 14.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
-        Icon(
-            imageVector = icon,
-            contentDescription = null,
-            tint = zenithColors.textSecondary,
-            modifier = Modifier.size(22.dp)
+        SettingsIconBadge(
+            icon = icon,
+            tintColor = iconTint
         )
 
         Spacer(modifier = Modifier.width(14.dp))
@@ -3557,15 +4092,19 @@ private fun SettingsClickableRow(
             Text(
                 text = title,
                 color = zenithColors.textPrimary,
-                fontSize = 14.sp,
-                fontWeight = FontWeight.Medium
+                fontSize = 14.5.sp,
+                fontWeight = FontWeight.SemiBold
             )
+            Spacer(modifier = Modifier.height(2.dp))
             Text(
                 text = subtitle,
                 color = zenithColors.textSecondary,
-                fontSize = 12.sp
+                fontSize = 12.sp,
+                lineHeight = 16.sp
             )
         }
+
+        Spacer(modifier = Modifier.width(8.dp))
 
         Icon(
             imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
@@ -3582,6 +4121,7 @@ private fun SettingsSwitchRow(
     title: String,
     subtitle: String,
     checked: Boolean,
+    iconTint: Color = ZenithTheme.colors.accent,
     onCheckedChange: (Boolean) -> Unit
 ) {
     val zenithColors = ZenithTheme.colors
@@ -3591,11 +4131,9 @@ private fun SettingsSwitchRow(
             .padding(horizontal = 16.dp, vertical = 14.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
-        Icon(
-            imageVector = icon,
-            contentDescription = null,
-            tint = zenithColors.textSecondary,
-            modifier = Modifier.size(22.dp)
+        SettingsIconBadge(
+            icon = icon,
+            tintColor = iconTint
         )
 
         Spacer(modifier = Modifier.width(14.dp))
@@ -3604,15 +4142,19 @@ private fun SettingsSwitchRow(
             Text(
                 text = title,
                 color = zenithColors.textPrimary,
-                fontSize = 14.sp,
-                fontWeight = FontWeight.Medium
+                fontSize = 14.5.sp,
+                fontWeight = FontWeight.SemiBold
             )
+            Spacer(modifier = Modifier.height(2.dp))
             Text(
                 text = subtitle,
                 color = zenithColors.textSecondary,
-                fontSize = 12.sp
+                fontSize = 12.sp,
+                lineHeight = 16.sp
             )
         }
+
+        Spacer(modifier = Modifier.width(10.dp))
 
         Switch(
             checked = checked,
@@ -3986,6 +4528,225 @@ private fun StreamProvidersPreferenceDialog(
 /**
  * Liquid Glass picker modal for choosing among the 6 player seekbar styles with live previews.
  */
+@Composable
+private fun NavBarStyleSelectionDialog(
+    currentStyle: BottomNavStyle,
+    backdrop: LayerBackdrop? = null,
+    onSelect: (BottomNavStyle) -> Unit,
+    onDismiss: () -> Unit
+) {
+    val zenithColors = ZenithTheme.colors
+    val previewTabs = remember {
+        listOf(
+            BottomNavTab.HOME,
+            BottomNavTab.MOVIES,
+            BottomNavTab.TV_SHOWS,
+            BottomNavTab.LIVE_TV,
+            BottomNavTab.SETTINGS
+        )
+    }
+    var previewStep by remember { androidx.compose.runtime.mutableIntStateOf(0) }
+    LaunchedEffect(zenithColors.performanceMode) {
+        if (!zenithColors.performanceMode) {
+            while (true) {
+                kotlinx.coroutines.delay(1650L)
+                previewStep = (previewStep + 1) % previewTabs.size
+            }
+        }
+    }
+
+    SettingsGlassModal(
+        backdrop = backdrop,
+        onDismiss = onDismiss,
+        widthFraction = 0.94f
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(20.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(36.dp)
+                        .background(zenithColors.accent.copy(alpha = 0.15f), CircleShape),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.AutoAwesome,
+                        contentDescription = null,
+                        tint = zenithColors.accent,
+                        modifier = Modifier.size(20.dp)
+                    )
+                }
+                Spacer(modifier = Modifier.width(12.dp))
+                Text(
+                    text = "Navigation Bar Style",
+                    color = zenithColors.textPrimary,
+                    fontSize = 17.sp,
+                    fontWeight = FontWeight.Bold,
+                    modifier = Modifier.weight(1f)
+                )
+                IconButton(onClick = onDismiss, modifier = Modifier.size(32.dp)) {
+                    Icon(
+                        imageVector = Icons.Default.Close,
+                        contentDescription = "Close",
+                        tint = zenithColors.textSecondary,
+                        modifier = Modifier.size(20.dp)
+                    )
+                }
+            }
+
+            Spacer(modifier = Modifier.height(6.dp))
+
+            Text(
+                text = "Pick a bottom navigation dock with its own silhouette, animation & transitions",
+                color = zenithColors.textSecondary,
+                fontSize = 12.sp
+            )
+
+            Spacer(modifier = Modifier.height(14.dp))
+
+            LazyColumn(
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(max = 470.dp)
+            ) {
+                items(BottomNavStyle.entries, key = { it.id }) { style ->
+                    val isSelected = style == currentStyle
+                    val previewBackdrop = rememberLayerBackdrop()
+                    val previewTab = previewTabs[previewStep % previewTabs.size]
+
+                    Surface(
+                        shape = RoundedCornerShape(16.dp),
+                        color = if (isSelected) zenithColors.accent.copy(alpha = 0.13f) else zenithColors.surfaceElevated.copy(alpha = 0.58f),
+                        border = BorderStroke(
+                            if (isSelected) 1.3.dp else 0.9.dp,
+                            if (isSelected) zenithColors.accent else zenithColors.cardBorder
+                        ),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable { onSelect(style) }
+                    ) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 14.dp, vertical = 12.dp)
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    Text(
+                                        text = style.displayName,
+                                        color = zenithColors.textPrimary,
+                                        fontSize = 14.5.sp,
+                                        fontWeight = FontWeight.SemiBold
+                                    )
+                                    if (style == BottomNavStyle.LIQUID_GLASS_DOCK) {
+                                        Surface(
+                                            shape = RoundedCornerShape(999.dp),
+                                            color = zenithColors.chipUnselected,
+                                            border = BorderStroke(0.75.dp, zenithColors.chipBorder)
+                                        ) {
+                                            Text(
+                                                text = "Default",
+                                                color = zenithColors.textSecondary,
+                                                fontSize = 10.sp,
+                                                fontWeight = FontWeight.SemiBold,
+                                                modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp)
+                                            )
+                                        }
+                                    }
+                                }
+                                if (isSelected) {
+                                    Icon(
+                                        imageVector = Icons.Default.CheckCircle,
+                                        contentDescription = "Selected",
+                                        tint = zenithColors.accent,
+                                        modifier = Modifier.size(19.dp)
+                                    )
+                                }
+                            }
+
+                            Spacer(modifier = Modifier.height(3.dp))
+
+                            Text(
+                                text = style.tagline,
+                                color = zenithColors.textSecondary,
+                                fontSize = 11.5.sp,
+                                lineHeight = 15.sp
+                            )
+
+                            Spacer(modifier = Modifier.height(10.dp))
+
+                            // Live animated miniature dock showcase (tap card anywhere to apply)
+                            Box(
+                                contentAlignment = Alignment.Center,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(94.dp)
+                                    .clip(RoundedCornerShape(14.dp))
+                                    .border(0.8.dp, zenithColors.cardBorder, RoundedCornerShape(14.dp))
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .matchParentSize()
+                                        .layerBackdrop(previewBackdrop)
+                                        .background(
+                                            Brush.linearGradient(
+                                                colors = if (zenithColors.isDark) {
+                                                    listOf(
+                                                        Color(0xFF0E1019),
+                                                        zenithColors.accent.copy(alpha = 0.24f),
+                                                        Color(0xFF101827)
+                                                    )
+                                                } else {
+                                                    listOf(
+                                                        Color(0xFFE2E8F0),
+                                                        zenithColors.accent.copy(alpha = 0.16f),
+                                                        Color(0xFFDBEAFE)
+                                                    )
+                                                }
+                                            )
+                                        )
+                                )
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 8.dp)
+                                        .graphicsLayer {
+                                            scaleX = 0.90f
+                                            scaleY = 0.90f
+                                        }
+                                ) {
+                                    FloatingGlassBottomBar(
+                                        selectedTab = previewTab,
+                                        backdrop = previewBackdrop,
+                                        onTabSelected = { onSelect(style) },
+                                        tabs = previewTabs,
+                                        style = style,
+                                        applySystemBarInsets = false
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
 @Composable
 private fun PlayerSeekbarStyleSelectionDialog(
     currentStyle: PlayerSeekbarStyle,

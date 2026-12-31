@@ -90,7 +90,14 @@ import com.kyant.backdrop.highlight.Highlight
 import com.kyant.backdrop.highlight.HighlightStyle
 import com.kyant.backdrop.shadow.InnerShadow
 import com.kyant.backdrop.shadow.Shadow
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.togetherWith
 import com.oam.zenithmovies.core.haptics.ZenithHaptics
+import com.oam.zenithmovies.data.repository.BottomNavStyle
 import com.oam.zenithmovies.ui.theme.ZenithTheme
 import kotlinx.coroutines.launch
 import kotlin.math.PI
@@ -112,7 +119,77 @@ private val GlassDockLightFallbackTint = Color(0xFFFDFEFE).copy(alpha = 0.96f)
  */
 @Composable
 fun floatingBottomBarClearance(): Dp =
-    WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding() + 92.dp
+    WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding() + 96.dp
+
+/**
+ * Floating adaptive bottom navigation dock supporting multiple distinct animated styles,
+ * defaulting to [BottomNavStyle.LIQUID_GLASS_DOCK] (the original iOS 26-style Liquid Glass dock).
+ */
+@Composable
+fun FloatingGlassBottomBar(
+    selectedTab: BottomNavTab,
+    backdrop: LayerBackdrop,
+    onTabSelected: (BottomNavTab) -> Unit,
+    modifier: Modifier = Modifier,
+    tabs: List<BottomNavTab> = BottomNavTab.entries,
+    style: BottomNavStyle = BottomNavStyle.LIQUID_GLASS_DOCK,
+    applySystemBarInsets: Boolean = true
+) {
+    AnimatedContent(
+        targetState = style,
+        transitionSpec = {
+            (fadeIn(tween(240, easing = FastOutSlowInEasing)) +
+                scaleIn(initialScale = 0.94f, animationSpec = tween(240)))
+                .togetherWith(fadeOut(tween(160)))
+        },
+        label = "BottomNavStyleTransition",
+        modifier = modifier
+    ) { activeStyle ->
+        when (activeStyle) {
+            BottomNavStyle.LIQUID_GLASS_DOCK -> LiquidGlassDockBar(
+                selectedTab = selectedTab,
+                backdrop = backdrop,
+                onTabSelected = onTabSelected,
+                tabs = tabs,
+                applySystemBarInsets = applySystemBarInsets
+            )
+            BottomNavStyle.AURORA_CAPSULE -> AuroraCapsuleBottomBar(
+                selectedTab = selectedTab,
+                backdrop = backdrop,
+                onTabSelected = onTabSelected,
+                tabs = tabs,
+                applySystemBarInsets = applySystemBarInsets
+            )
+            BottomNavStyle.SPATIAL_TILES -> SpatialGlassTilesBottomBar(
+                selectedTab = selectedTab,
+                backdrop = backdrop,
+                onTabSelected = onTabSelected,
+                tabs = tabs,
+                applySystemBarInsets = applySystemBarInsets
+            )
+            BottomNavStyle.CYBER_BEAM -> SpotlightBeamBottomBar(
+                selectedTab = selectedTab,
+                backdrop = backdrop,
+                onTabSelected = onTabSelected,
+                tabs = tabs,
+                applySystemBarInsets = applySystemBarInsets
+            )
+            BottomNavStyle.ORBIT_BAR -> OrbitalHaloBottomBar(
+                selectedTab = selectedTab,
+                backdrop = backdrop,
+                onTabSelected = onTabSelected,
+                tabs = tabs,
+                applySystemBarInsets = applySystemBarInsets
+            )
+            BottomNavStyle.MATERIAL_CLASSIC -> ClassicMaterialBottomBar(
+                selectedTab = selectedTab,
+                onTabSelected = onTabSelected,
+                tabs = tabs,
+                applySystemBarInsets = applySystemBarInsets
+            )
+        }
+    }
+}
 
 /**
  * Floating iOS 26-style Liquid Glass bottom navigation dock backed by [Backdrop].
@@ -122,12 +199,13 @@ fun floatingBottomBarClearance(): Dp =
  * versions (`minSdk = 24`).
  */
 @Composable
-fun FloatingGlassBottomBar(
+private fun LiquidGlassDockBar(
     selectedTab: BottomNavTab,
     backdrop: LayerBackdrop,
     onTabSelected: (BottomNavTab) -> Unit,
     modifier: Modifier = Modifier,
-    tabs: List<BottomNavTab> = BottomNavTab.entries
+    tabs: List<BottomNavTab> = BottomNavTab.entries,
+    applySystemBarInsets: Boolean = true
 ) {
     val context = LocalContext.current
     val coroutineScope = rememberCoroutineScope()
@@ -204,11 +282,17 @@ fun FloatingGlassBottomBar(
         }
     }
 
-    Box(
-        modifier = modifier
+    val outerModifier = if (applySystemBarInsets) {
+        modifier
             .fillMaxWidth()
             .windowInsetsPadding(WindowInsets.navigationBars)
-            .padding(horizontal = 16.dp, vertical = 10.dp),
+            .padding(horizontal = 16.dp, vertical = 10.dp)
+    } else {
+        modifier.fillMaxWidth()
+    }
+
+    Box(
+        modifier = outerModifier,
         contentAlignment = Alignment.Center
     ) {
         Box(
@@ -743,13 +827,16 @@ private fun FloatingGlassNavItem(
  * crisp duotone highlight with subtle ambient glow when active inside the glass droplet.
  */
 @Composable
-private fun FloatingNavDuotoneIcon(
+internal fun FloatingNavDuotoneIcon(
     tab: BottomNavTab,
     selectionProgress: Float,
     isDark: Boolean,
     accent: Color,
     performanceMode: Boolean,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    inactiveBaseOverride: Color? = null,
+    inactiveInnerOverride: Color? = null,
+    activeInnerOverride: Color? = null
 ) {
     val activeTop = remember(accent, isDark) {
         if (isDark) colorLerp(accent, Color.White, 0.30f) else colorLerp(accent, Color.White, 0.14f)
@@ -757,17 +844,17 @@ private fun FloatingNavDuotoneIcon(
     val activeBottom = remember(accent, isDark) {
         if (isDark) accent else colorLerp(accent, Color.Black, 0.14f)
     }
-    val inactiveBase = if (isDark) {
-        Color.White.copy(alpha = 0.36f)
+    val inactiveBase = inactiveBaseOverride ?: if (isDark) {
+        Color.White.copy(alpha = 0.42f)
     } else {
-        Color(0xFF475069).copy(alpha = 0.30f)
+        Color(0xFF475069).copy(alpha = 0.36f)
     }
-    val inactiveInner = if (isDark) {
-        Color.White.copy(alpha = 0.90f)
+    val inactiveInner = inactiveInnerOverride ?: if (isDark) {
+        Color.White.copy(alpha = 0.92f)
     } else {
-        Color(0xFF1A2033).copy(alpha = 0.86f)
+        Color(0xFF1A2033).copy(alpha = 0.88f)
     }
-    val activeInner = Color.White.copy(alpha = 0.97f)
+    val activeInner = activeInnerOverride ?: Color.White.copy(alpha = 0.97f)
 
     val startColor = colorLerp(inactiveBase, activeTop, selectionProgress)
     val endColor = colorLerp(inactiveBase, activeBottom, selectionProgress)

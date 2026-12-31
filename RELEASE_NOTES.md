@@ -1,29 +1,22 @@
-### What's New (v1.1.3)
-- **Inline Portrait Player & Seamless Fullscreen Transition**:
-  - Tapping **Play** on movie and TV show details now launches a smooth inline portrait player right inside the hero card with Play/Pause, ±10s skip, seekbar with live timestamps, close button, and an inline fullscreen landscape toggle.
-  - Smoothly hides Resume/Start Over/Trailer buttons and poster reflections during inline playback, then restores them cleanly on exit.
-  - Preserves live playback state and timestamp seamlessly when switching between portrait and fullscreen landscape without reloading.
-- **New High-Speed Multi-Quality Streaming Providers**:
-  - Added **VidRift**, **CineSrc**, **BingeAPI**, **VidSrc.mov**, **FMovies**, and **ZxcStream** for movies and TV series with 4K/1080p/720p/480p quality discovery, multi-audio track selection, and multi-language subtitles.
-  - Added **HDHub4u** for both streaming and dedicated multi-quality direct downloads (with per-title caching and a **Fallback** toggle inside the Download dialog to load alternate providers on demand).
-- **Light Mode, Liquid Glass Presets & UI Overhaul**:
-  - Added **Auto / Dark / Light** theme mode in Settings with redesigned Light Mode styling, blur support, and readable surfaces across Home, Details, Downloads, Search, Settings, and Player menus.
-  - Added adjustable **Blur Intensity** and **Glass Opacity** sliders plus curated visual presets for both Dark and Light modes.
-  - Added a **Long-Press Poster Quick Menu** (Liquid Glass sheet with *Play Immediately*, *Download*, *View Details*, and *Remove from Continue Watching*).
-  - Updated bottom navigation bar icons with colorful filled pill icons, modernized Settings icons, applied matching rounded container styling to the Player in Dark Mode, and introduced the custom orbital buffering animation (**ZenithBufferingIndicator**).
-- **Redesigned Downloads & Storage Management**:
-  - Added a segmented **Internal Storage** card on the **Downloads** tab displaying accurate total, consumed, Zenith download allocation (physical disk blocks), and available space.
-  - Redesigned the **Download Video** dialog and **Active Download** cards with compact spacing, multi-audio/size badges, mirror health probing, and automatic mirror failover.
-  - Added automatic startup cache maintenance (capping WebView HTTP cache, crash dumps, subtitle/diagnostics temp folders, and image disk cache) plus a live cached-size readout and full clear action in *Settings → Downloads & Storage*.
+### What's New (v1.1.4)
+- **Watch Together (Synced Watch Parties)**:
+  - Host or join real-time synced movie & TV watch parties using a shareable 6-character room code (`XXX-XXX`), supporting deep links, synced Play/Pause/Seek, automatic title switching when the host starts another movie or episode, automatic teardown when ended, and an inline live chat drawer with quick emoji reactions.
+- **Dedicated Live TV Tab**:
+  - Added a **Live TV** tab to the bottom navigation bar with country selection, instant channel search, category filtering (Sports, Entertainment, expanded News channels, Movies, Kids, Music, and more), ClearKey DRM playback, and full **Zenith ExoPlayer** integration inheriting all player gestures and track controls.
+- **Zenith Assistant (Smart Movie & TV Discovery)**:
+  - Accessible from the Home screen's new 3-dot Liquid Glass menu: search movies and series naturally by genre, mood, country, release year/decade, actor, director, exclusions, and conversational follow-ups (*"show more of him"*, *"only after 2020"*).
+- **Live "X-Ray" Cast Drawer & Actor Filmography**:
+  - Landscape ExoPlayer pause overlay / **X-Ray** frosted glass sheet showing cast, characters, director, finish-time estimate, and 1-tap **Actor Filmography** browsing.
+- **Selectable Navigation Bar Styles & Morphing Glass Menus**:
+  - Added **6 Navigation Bar styles** under *Settings → Appearance & Behavior → Navigation Bar Style* with live animated previews: **Liquid Glass Dock** *(Default)*, **Aurora Capsule**, **Spatial Glass Tiles**, **Spotlight Beam**, **Orbital Halo**, and **Classic Material** — plus full backup/restore support.
+  - Added smooth circle-to-card morphing **3-dot Liquid Glass menus** on Home (*Watch Together*, *Zenith Assistant*) and Details (*Download*, *Watch Together*).
+- **Redesigned Categorized Settings Experience**:
+  - Reorganized every Settings screen into clearly labeled sections where each control sits in its own rounded card with tinted icon badges, improved Dark/Light contrast, and clean bottom navigation clearance.
+- **New High-Speed Streaming Providers**:
+  - Added **VidRock** and **VidPrime** with multi-quality streams and multi-language subtitle tracks, alongside faster metadata & poster pre-warming across Home, Movies, and TV Shows.
 
-### What's Fixed
-- **Material You Dynamic Accent on Custom ROMs**: Fixed wallpaper dynamic color extraction failing on custom Android skins such as HyperOS and OEM ROMs.
-- **"Because You Watched" Recommendation Shelf Freeze**: Fixed `"Because you watched"` staying stuck on older titles by tracking watch-anchored signals from inline portrait playback, prioritizing recent watches over stale accumulated weights, and preserving original timestamps during background enrichment.
-- **Player Controls & Playback Reliability**:
-  - Fixed the player **Resize** control (`Fit` / `Fill` / `Zoom`) so changing aspect ratio updates the video surface immediately.
-  - Fixed crashes when opening quality, audio, or subtitle sheets from the inline portrait player.
-  - Fixed **Resume** starting from `00:00` in inline portrait mode instead of jumping to saved watch progress.
-  - Fixed video surface freeze (audio continuing with frozen video) when switching servers mid-playback.
-- **Provider & Stream Stability Fixes**:
-  - Filtered short notice/promo clips and improved session recovery in **Freekz StreamHub** and **MovieBox Web**.
-  - Improved multi-server extraction, rate-limit handling, and faster stream probing across **CineSrc**, **BingeAPI**, **VidRift**, and **ZxcStream**.
+### What's Fixed (from v1.1.3)
+- **Live TV Incomplete Channel List on App Updates**: Fixed an issue where updating the APK over an existing installation could display only a partial set of cached Live TV channels (e.g., Sports showing only 4–5 channels) by invalidating stale schema caches across app versions and guarding against partial cache writes.
+- **Watch Together Stability, Chat UX & Guest Sync Status**: Fixed the host crash when starting a watch party, fixed the `"Joining..."` status banner remaining stuck on guest devices after joining, redesigned the party chat drawer for clearer message visibility, and fixed emoji buttons not inserting into the message input.
+- **Streaming & OTT Mirror Reliability**: Improved VidSrc.mov search latency and buffering stability, enhanced DNS/WAF handling, and stabilized OTT Mirror session recovery and fallback behavior.
+- **UI & Control Refinements**: Compacted landscape player action pills for cleaner video visibility and improved contrast across animated bottom navigation bar styles over bright poster artwork.

@@ -172,9 +172,14 @@ fun LiveTvScreen() {
     var reloadTrigger by remember { mutableIntStateOf(0) }
     var channels by remember(selectedCountryCode) {
         val memTime = LiveTvRepository.channelsMemoryFetchTime[selectedCountryCode] ?: 0L
-        val isMemValid = (System.currentTimeMillis() - memTime) <= LiveTvRepository.CHANNELS_CACHE_EXPIRY_MS
-        val initialList = if (isMemValid) {
-            LiveTvRepository.cachedChannelsByCountry[selectedCountryCode] ?: emptyList()
+        val appUpdateMs = LiveTvRepository.resolveAppLastUpdateTimeMs(context)
+        val memAfterUpdate = appUpdateMs <= 0L || memTime >= appUpdateMs
+        val isMemValid = memAfterUpdate &&
+            memTime > 0L &&
+            (System.currentTimeMillis() - memTime) <= LiveTvRepository.CHANNELS_CACHE_EXPIRY_MS
+        val memList = LiveTvRepository.cachedChannelsByCountry[selectedCountryCode].orEmpty()
+        val initialList = if (isMemValid && !LiveTvRepository.isIncompleteChannelCache(selectedCountryCode, memList)) {
+            memList
         } else {
             emptyList()
         }
@@ -235,7 +240,10 @@ fun LiveTvScreen() {
                 )
             }
             if (fetchedChannels.isNotEmpty()) {
-                channels = fetchedChannels
+                val isIncomplete = LiveTvRepository.isIncompleteChannelCache(selectedCountryCode, fetchedChannels)
+                if (!isIncomplete || fetchedChannels.size >= channels.size) {
+                    channels = fetchedChannels
+                }
                 withContext(Dispatchers.IO) {
                     LiveTvRepository.saveChannelsToCache(context, selectedCountryCode, fetchedChannels)
                 }
